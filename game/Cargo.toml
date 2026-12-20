@@ -97,6 +97,7 @@ psx-telemetry = { path = "../.psoxide/sdk/crates/psx-telemetry" }
 psx-rt   = { path = "../.psoxide/sdk/crates/psx-rt" }
 psx-sfx  = { path = "../.psoxide/sdk/crates/psx-sfx" }
 psx-gpu  = { path = "../.psoxide/sdk/crates/psx-gpu" }
+psx-display = { path = "../.psoxide/sdk/crates/psx-display" }
 psx-io   = { path = "../.psoxide/sdk/crates/psx-io" }
 psx-hw   = { path = "../.psoxide/crates/psx-hw" }
 psx-pad  = { path = "../.psoxide/sdk/crates/psx-pad" }
