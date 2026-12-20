@@ -12097,7 +12097,7 @@ const HUD_ROW_Y: i16 = HUD_XP_Y - 10; // hearts + hunger (7px)
 const HUD_ROW2_Y: i16 = HUD_ROW_Y - 9; // armour (7px)
 const HUD_ROW3_Y: i16 = HUD_ROW2_Y - 9; // air bubbles (5px)
 const HUD_NAME_Y: i16 = HUD_ROW3_Y - 12; // item-name popup, clear of every pip row
-const HUD_CHUNK_Y: i16 = HUD_NAME_Y - 24; // chunk coordinates above the HUD stack
+const HUD_CHUNK_Y: i16 = HUD_ROW_Y; // centered between hearts/hunger, above the XP bar
                                          // Hotbar tray geometry, shared so the XP bar can line up with it.
 const HOTBAR_SLOT: i16 = 18;
 const HOTBAR_W: i16 = HOTBAR_VIS as i16 * HOTBAR_SLOT;
