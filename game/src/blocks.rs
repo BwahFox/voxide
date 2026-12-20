@@ -329,6 +329,8 @@ pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
         }
     } else if matches!(crate::kind_of(was), PISTON | PISTON_HEAD) {
         piston_partner(x, y, z, was);
+    } else if was == crate::OBSIDIAN {
+        crate::break_portals_around_obsidian(x, y, z);
     }
     settle(x, y, z);
     crate::redstone::mark_dirty();
