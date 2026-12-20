@@ -5937,6 +5937,10 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             let p = fslot as usize;
             let cx = unsafe { CHUNKS[s].cx };
             let cz = unsafe { CHUNKS[s].cz };
+            if !crate::regions::chunk_shown(cx, cz) {
+                s += 1;
+                continue;
+            }
             let ccx = (cx * CW + CW / 2) * BLOCK;
             let ccz = (cz * CW + CW / 2) * BLOCK;
             let dxb = ccx - cam.x;
@@ -6265,6 +6269,10 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, sprite_far: i32, mu
             if npl != 0 {
                 let cx = unsafe { CHUNKS[s].cx };
                 let cz = unsafe { CHUNKS[s].cz };
+                if !crate::regions::chunk_shown(cx, cz) {
+                    s += 1;
+                    continue;
+                }
                 let ccx = (cx * CW + CW / 2) * BLOCK;
                 let ccz = (cz * CW + CW / 2) * BLOCK;
                 let dxb = ccx - cam.x;

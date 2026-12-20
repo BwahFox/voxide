@@ -50,6 +50,8 @@ mod redstone;
 mod save;
 mod screen;
 mod seal;
+mod newworld;
+mod regions;
 mod settings_menu;
 mod sfx;
 mod sfxdata;
@@ -1869,7 +1871,7 @@ pub fn edit_log_clear() {
 /// Would an edit of the cell at (x, y, z) be lost for want of room? A cell
 /// already edited always fits.
 pub fn edit_blocked(x: i32, y: i32, z: i32) -> bool {
-    unsafe { EDITS.room() == 0 && EDITS.get(world::dimension(), x, y, z).is_none() }
+    !regions::inside(x, z) || unsafe { EDITS.room() == 0 && EDITS.get(world::dimension(), x, y, z).is_none() }
 }
 
 /// `edit_blocked` turned around, with the toast: may the player edit this cell?
@@ -1888,7 +1890,7 @@ fn edit_ok(x: i32, y: i32, z: i32) -> bool {
 /// The toast a full store puts up when it refuses an edit.
 pub(crate) fn edit_full_toast() {
     unsafe {
-        EQUIP_MSG = "WORLD EDIT LIMIT";
+        EQUIP_MSG = regions::refusal().unwrap_or("WORLD EDIT LIMIT");
         EQUIP_T = 100;
     }
     sfx::blip();
@@ -3254,6 +3256,8 @@ fn main() {
             if save::busy() {
                 save_step(&mut pad, previous);
             }
+            let go = menu == 0 && pad.pressed_since(previous, button::SELECT);
+            regions::step(&mut player, go, day, &mut fb, &font);
             if menus::quit_ready() {
                 break;
             }
@@ -3348,7 +3352,23 @@ fn main() {
                         // A death in the Inferno or the Void respawns in the
                         // overworld, as Java's does, not at the overworld spawn's
                         // coordinates inside the other dimension.
-                        if world::dimension() != world::DIM_OVERWORLD {
+                        let away = world::dimension() != world::DIM_OVERWORLD;
+                        // Without the overworld's file there is nowhere to wake
+                        // up: the death screen waits for the card.
+                        if away
+                            && !regions::leave_for(
+                                &player,
+                                world::DIM_OVERWORLD,
+                                true,
+                                day,
+                                &mut fb,
+                                &font,
+                            )
+                        {
+                            previous = pad;
+                            continue;
+                        }
+                        if away {
                             let (rbx, rbz) = unsafe { (RESPAWN_BX, RESPAWN_BZ) };
                             mob::leave_dimension();
                             enter_dimension(world::DIM_OVERWORLD, rbx, rbz, &mut fb, &font);
@@ -3361,6 +3381,9 @@ fn main() {
                         let off = player.offhand;
                         player = spawn_player();
                         player.offhand = off;
+                        if away {
+                            regions::arrived(&player, day, &mut fb, &font);
+                        }
                         menu = 0;
                     }
                 } else if menu == MENU_INV || menu == MENU_CONTROLS {
@@ -3414,13 +3437,13 @@ fn main() {
                             day += (target + DAY_LEN - day % DAY_LEN) % DAY_LEN;
                         }
                         cheat::Act::Travel(to) => {
-                            travel_to(&mut player, to, &mut fb, &font);
+                            travel_to(&mut player, to, day, &mut fb, &font);
                             portal_dwell = PORTAL_IMMUNE;
                             menu = 0;
                         }
                         cheat::Act::Home => {
                             if world::dimension() != world::DIM_OVERWORLD {
-                                travel_to(&mut player, world::DIM_OVERWORLD, &mut fb, &font);
+                                travel_to(&mut player, world::DIM_OVERWORLD, day, &mut fb, &font);
                             }
                             let sp = spawn_player();
                             player.x = sp.x;
@@ -3577,7 +3600,7 @@ fn main() {
                 &mut portal_dwell,
                 if paused { 0 } else { sim_n },
             ) {
-                portal_travel(&mut player, &mut fb, &font);
+                portal_travel(&mut player, day, &mut fb, &font);
             }
             sleep::tick(sim_n);
             if sleep::take_skip() {
@@ -4341,6 +4364,7 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
+    save::set_world(0);
     clear_world_entities(); // drops, blast kick, TNT, blast queue
     reset_game_state(); // inventory, hotbar, edits, chests, furnaces, crops, saplings, tutorial, weather, mobs, cheats
     mob::reset_session();
@@ -4537,9 +4561,15 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             }
             sfx::blip();
         } else if go && sel == 2 {
+            sfx::confirm();
+            let Some(new_regions) = newworld::run(fb, font) else {
+                prev = poll_pad().buttons;
+                continue;
+            };
             // NEW WORLD: reseed from the menu timing (honest entropy, the PS1
             // has no clock) and let the pump regenerate behind the menu.
             clear_world_entities();
+            save::set_world(new_regions);
             world::prepare_new_world(t as i32 | 1);
             let (bx, bz) = if SPAWN_GREEN {
                 world::pick_spawn(SPAWN_BX, SPAWN_BZ)
@@ -5656,6 +5686,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
                 save::Outcome::NoCard => "NO MEMORY CARD IN SLOT 1",
                 save::Outcome::CardChanged => CARD_CHANGED,
                 save::Outcome::Full => "MEMORY CARD FULL",
+                save::Outcome::WrongCard => "WRONG CARD FOR THIS WORLD",
                 save::Outcome::Removed => "CARD REMOVED - NOT SAVED",
                 save::Outcome::Failed => "SAVE FAILED - CHECK THE CARD",
             };
@@ -5938,7 +5969,7 @@ fn portal_tick(player: &Player, dwell: &mut u16) -> bool {
 /// needs the framebuffer and font for a loading screen.
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
-fn portal_travel(player: &mut Player, fb: &mut screen::Screen, font: &FontAtlas) {
+fn portal_travel(player: &mut Player, day: u32, fb: &mut screen::Screen, font: &FontAtlas) {
     let bx = world_to_block_x(player.x);
     let bz = world_to_block_z(player.z);
     // Which sheet you are standing in decides where you go; from anywhere but
@@ -5959,7 +5990,7 @@ fn portal_travel(player: &mut Player, fb: &mut screen::Screen, font: &FontAtlas)
     } else {
         world::DIM_INFERNO
     };
-    travel_to(player, to, fb, font);
+    travel_to(player, to, day, fb, font);
 }
 
 /// Cross to dimension `to` from wherever the player stands, as a portal
@@ -5967,7 +5998,7 @@ fn portal_travel(player: &mut Player, fb: &mut screen::Screen, font: &FontAtlas)
 /// ground at the scaled position, a return portal built there.
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
-fn travel_to(player: &mut Player, to: u8, fb: &mut screen::Screen, font: &FontAtlas) {
+fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, font: &FontAtlas) {
     let bx = world_to_block_x(player.x);
     let bz = world_to_block_z(player.z);
     let here = world::dimension();
@@ -5983,6 +6014,14 @@ fn travel_to(player: &mut Player, to: u8, fb: &mut screen::Screen, font: &FontAt
     } else {
         (bx * 8, bz * 8)
     };
+    let (nx, nz) = if to == world::DIM_OVERWORLD {
+        regions::keep_inside(nx, nz)
+    } else {
+        (nx, nz)
+    };
+    if !regions::leave_for(player, to, false, day, fb, font) {
+        return;
+    }
     // The mobs belong to the dimension being left; tamed wolves are parked
     // there and come back when you do.
     mob::leave_dimension();
@@ -6004,6 +6043,7 @@ fn travel_to(player: &mut Player, to: u8, fb: &mut screen::Screen, font: &FontAt
     player.fall_peak = player.y;
     mob::settle_dragon(to == world::DIM_VOID, player.x, player.z);
     sfx::splash();
+    regions::arrived(player, day, fb, font);
 }
 
 /// Obsidian frame + sheet at the arrival point, with the ground under it made
@@ -7977,7 +8017,9 @@ fn render_mobs(cam: &Camera, tick: u32) {
         if m.alive {
             let dx = (m.x - cam.x).abs();
             let dz = (m.z - cam.z).abs();
-            if dx + dz <= FAR_Z + 4 * BLOCK {
+            if dx + dz <= FAR_Z + 4 * BLOCK
+                && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
+            {
                 render_mob(cam, m, &mut count);
             }
         }
@@ -9593,12 +9635,10 @@ fn render_near_block_shell(cam: &Camera) {
             // One run walk per column. (Same line count as the per-cell
             // loop it replaced: the PGO profile is keyed by line offsets.)
             let mut col = [AIR; 6];
-            world::get_span(
-                shell_x0 + ix as i32 - 1,
-                cby - 3,
-                shell_z0 + iz as i32 - 1,
-                &mut col,
-            );
+            let (x, z) = (shell_x0 + ix as i32 - 1, shell_z0 + iz as i32 - 1);
+            if regions::column_shown(x, z) {
+                world::get_span(x, cby - 3, z, &mut col);
+            }
             let mut iy = 0usize;
             while iy < 6 {
                 cells[iy][iz][ix] = col[iy];
@@ -12470,6 +12510,7 @@ fn screen_tint(player: &Player) {
 #[inline(never)]
 fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     sleep_fade();
+    regions::draw_notice(font);
     if menu == 0 {
         // Vanilla drops the crosshair whenever a GUI is up; ours used to sit in
         // the middle of every menu.

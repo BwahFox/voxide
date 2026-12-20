@@ -25,9 +25,10 @@
 pub const CAP: usize = 4096;
 /// Chunks that can hold edits at once.
 pub const CHUNKS: usize = 256;
-/// 11/8 of the edits: a probe is short at that load, and 4,096 u16 slots would
-/// be a store with no empty cell to end a search on.
-const POS_SLOTS: usize = CAP + CAP * 3 / 8;
+const _: () = assert!(CHUNKS <= 1 + u8::MAX as usize);
+/// 5/4 of the edits: probes stay short enough at that load, and 4,096 u16 slots
+/// would be a store with no empty cell to end a search on.
+const POS_SLOTS: usize = CAP + CAP / 4;
 const CK_SLOTS: usize = 2 * CHUNKS;
 
 /// The card record sizes: a chunk header, then a record per edit.
@@ -36,12 +37,16 @@ pub const EDIT_REC: usize = 3;
 
 pub struct Edits {
     // Per edit: cell index in its chunk (ly << 8 | lz << 4 | lx), block, the
-    // next edit of the same chunk (index + 1, 0 ends the chain), and the chunk.
+    // next edit of the same chunk (index + 1, 0 ends the chain), and the chunk
+    // (a byte: there are no more than CHUNKS = 256).
     idx: [u16; CAP],
     blk: [u8; CAP],
     next: [u16; CAP],
-    ck: [u16; CAP],
+    ck: [u8; CAP],
     n: usize,
+    /// Entries of `CAP` this load of the store may not use. Zero is all of it,
+    /// so that an empty store stays all zeroes.
+    pub held_back: usize,
     // Per chunk: where it is, the head of its chain and how many it holds.
     cx: [i16; CHUNKS],
     cz: [i16; CHUNKS],
@@ -91,6 +96,7 @@ impl Edits {
             next: [0; CAP],
             ck: [0; CAP],
             n: 0,
+            held_back: 0,
             cx: [0; CHUNKS],
             cz: [0; CHUNKS],
             dim: [0; CHUNKS],
@@ -115,7 +121,7 @@ impl Edits {
 
     /// Edits that can still be added.
     pub fn room(&self) -> usize {
-        CAP - self.n
+        (CAP - self.held_back).saturating_sub(self.n)
     }
 
     pub fn chunks(&self) -> usize {
@@ -189,7 +195,7 @@ impl Edits {
         let ck = match self.find_chunk(cx, cz, dim) {
             Some(c) => c,
             None => {
-                if self.n >= CAP {
+                if self.room() == 0 {
                     return false;
                 }
                 match self.add_chunk(cx, cz, dim) {
@@ -203,14 +209,14 @@ impl Edits {
             self.blk[i] = b;
             return true;
         }
-        if self.n >= CAP {
+        if self.room() == 0 {
             return false;
         }
         let i = self.n;
         self.n += 1;
         self.idx[i] = idx;
         self.blk[i] = b;
-        self.ck[i] = ck as u16;
+        self.ck[i] = ck as u8;
         self.next[i] = self.head[ck];
         self.head[ck] = (i + 1) as u16;
         self.cnt[ck] += 1;
@@ -405,6 +411,140 @@ impl Edits {
     }
 }
 
+/// Top bit of a packed record's cell: a length byte follows the block.
+const RUN: u16 = 0x8000;
+
+impl Edits {
+    /// `write_card` with each chunk's edits sorted by cell and neighbours of
+    /// one block joined (version 14). A record is a cell u16 and a block u8; a
+    /// run sets the cell's top bit and adds the length less one. A run stands
+    /// for two or more edits in 4 bytes, so this is never longer than
+    /// `write_card`, and it packs in place: `out` needs no scratch.
+    pub fn write_packed(&self, out: &mut [u8]) -> usize {
+        let end = self.write_card(out);
+        let cell = |o: &[u8], at: usize| o[at] as u16 | (o[at + 1] as u16) << 8;
+        let (mut src, mut dst) = (2, 2);
+        while src < end {
+            let n = cell(out, src + 5) as usize;
+            out.copy_within(src..src + 5, dst);
+            let count_at = dst + 5;
+            src += CHUNK_REC;
+            dst += CHUNK_REC;
+            // Shell sort of the 3-byte records, by cell.
+            let mut gap = n / 2;
+            while gap > 0 {
+                let mut i = gap;
+                while i < n {
+                    let at = src + i * EDIT_REC;
+                    let rec = [out[at], out[at + 1], out[at + 2]];
+                    let key = cell(out, at);
+                    let mut j = i;
+                    while j >= gap && cell(out, src + (j - gap) * EDIT_REC) > key {
+                        let from = src + (j - gap) * EDIT_REC;
+                        out.copy_within(from..from + EDIT_REC, src + j * EDIT_REC);
+                        j -= gap;
+                    }
+                    out[src + j * EDIT_REC..][..EDIT_REC].copy_from_slice(&rec);
+                    i += 1;
+                }
+                gap /= 2;
+            }
+            let (mut i, mut records) = (0, 0u16);
+            while i < n {
+                let at = src + i * EDIT_REC;
+                let (first, b) = (cell(out, at), out[at + 2]);
+                let mut len = 1;
+                while len < 256
+                    && i + len < n
+                    && out[at + len * EDIT_REC + 2] == b
+                    && cell(out, at + len * EDIT_REC) == first + len as u16
+                {
+                    len += 1;
+                }
+                let tag = if len > 1 { first | RUN } else { first };
+                out[dst] = tag as u8;
+                out[dst + 1] = (tag >> 8) as u8;
+                out[dst + 2] = b;
+                dst += EDIT_REC;
+                if len > 1 {
+                    out[dst] = (len - 1) as u8;
+                    dst += 1;
+                }
+                records += 1;
+                i += len;
+            }
+            out[count_at] = records as u8;
+            out[count_at + 1] = (records >> 8) as u8;
+            src += n * EDIT_REC;
+        }
+        dst
+    }
+
+    /// Walk the bytes of `write_packed`, calling `f(dim, x, y, z, block)` for
+    /// each edit: their length, or None if they are short, out of range, hold
+    /// more than the store does, or `f` refuses one.
+    fn walk_packed<F: FnMut(u8, i32, i32, i32, u8) -> bool>(
+        src: &[u8],
+        mut f: F,
+    ) -> Option<usize> {
+        let get16 = |at: usize| -> Option<u16> {
+            Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
+        };
+        let chunks = get16(0)? as usize;
+        if chunks > CHUNKS {
+            return None;
+        }
+        let (mut at, mut total) = (2, 0);
+        let mut c = 0;
+        while c < chunks {
+            let dim = *src.get(at)?;
+            let cx = get16(at + 1)? as i16 as i32;
+            let cz = get16(at + 3)? as i16 as i32;
+            let records = get16(at + 5)?;
+            at += CHUNK_REC;
+            if dim > 2 {
+                return None;
+            }
+            let mut r = 0;
+            while r < records {
+                let tag = get16(at)?;
+                let b = *src.get(at + 2)?;
+                at += EDIT_REC;
+                let mut len = 1;
+                if tag & RUN != 0 {
+                    len += *src.get(at)? as usize;
+                    at += 1;
+                }
+                let first = (tag & !RUN) as usize;
+                total += len;
+                if first + len > 64 * 256 || total > CAP {
+                    return None;
+                }
+                for idx in first..first + len {
+                    let x = cx * 16 + (idx & 15) as i32;
+                    let z = cz * 16 + ((idx >> 4) & 15) as i32;
+                    if !f(dim, x, (idx >> 8) as i32, z, b) {
+                        return None;
+                    }
+                }
+                r += 1;
+            }
+            c += 1;
+        }
+        Some(at)
+    }
+
+    /// `validate_card` for the packed layout.
+    pub fn validate_packed(src: &[u8]) -> Option<usize> {
+        Self::walk_packed(src, |_, _, _, _, _| true)
+    }
+
+    /// `read_card` for the packed layout.
+    pub fn read_packed<F: Fn(u8) -> u8>(&mut self, src: &[u8], fix: F) -> Option<usize> {
+        Self::walk_packed(src, |d, x, y, z, b| self.record(d, x, y, z, fix(b)))
+    }
+}
+
 /// The most bytes the edits can take on the card.
 pub const CARD_MAX: usize = 2 + CHUNKS * CHUNK_REC + CAP * EDIT_REC;
 
@@ -524,6 +664,51 @@ mod tests {
         bad[2 + 6] = 255; // first chunk claims 65,535 edits
         assert_eq!(Box::new(Edits::new()).read_card(&bad, |b| b), None);
         assert_eq!(Edits::validate_card(&bad), None);
+    }
+
+    #[test]
+    fn packed_edits_round_trip_and_shrink_runs() {
+        let mut e = Box::new(Edits::new());
+        // A 32 x 32 floor, newest first and across chunks, plus scattered cells.
+        for i in (0..1024i32).rev() {
+            e.record(0, i % 32 - 16, 10, i / 32, 3);
+        }
+        for i in 0..500i32 {
+            e.record(1, i * 7 % 300 - 150, i % 64, i * 13 % 300 - 150, (i % 250) as u8);
+        }
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert!(n < e.card_bytes() - 1024 * EDIT_REC * 3 / 4, "{n} bytes");
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        assert_eq!(Edits::validate_packed(&buf[..n - 1]), None);
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(back.len(), e.len());
+        e.for_each(|d, x, y, z, b| assert_eq!(back.get(d, x, y, z), Some(b)));
+    }
+
+    #[test]
+    fn a_full_store_of_unlike_neighbours_packs_no_larger() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..CAP as i32 {
+            assert!(e.record(0, i % 16, i / 256, i / 16 % 16, (i % 2) as u8));
+        }
+        let mut buf = vec![0u8; CARD_MAX];
+        assert_eq!(e.write_packed(&mut buf), e.card_bytes());
+    }
+
+    #[test]
+    fn a_held_back_store_fills_early_and_fits_a_block() {
+        let mut e = Box::new(Edits::new());
+        e.held_back = CAP - 2000;
+        // 256 chunks, the most chunk headers, and no two cells alike in a row.
+        for i in 0..2000i32 {
+            assert!(e.record(1, (i % 256) * 16, i / 256, 0, 1));
+        }
+        assert!(!e.record(1, 1, 60, 1, 1));
+        assert!(e.record(1, 0, 0, 0, 2), "a cell already held still changes");
+        // Behind the region file's header, with the card's 256 bytes on top.
+        assert!(12 + e.card_bytes() + 256 <= 8192, "{}", e.card_bytes());
     }
 
     #[test]

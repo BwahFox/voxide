@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 13;
+const VERSION: u16 = 16;
 /// BIOS file names: region+product code + label, 20 ASCII chars max. A save
 /// is written under the name the card does not hold yet and the old one is
 /// deleted after it, so pulling the card mid-save leaves the last save
@@ -102,10 +102,150 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // where the flat records took 8, and the store holds 4,096 of them. The edit
 // count in the header is the total, for a glance. A block byte is a cell of
 // the palette (bstate.rs), so a door's swing and a lever's switch are saved.
+// Version 15 packs the two bulky sections. A chest is its position, a bit per
+// kind it holds any of (CHEST_BITS bytes), then those counts alone. The edits
+// are sorted and run-joined (edits.rs, write_packed).
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
 const OFF_EXTRA: usize = OFF_INV + BLOCK_KINDS * 2;
+
+// Version 16 (14 and 15 were unreleased proofs of concept and are not read)
+// appends, after the equipment, the number of regions (0 for an endless world),
+// the one the player is in and a slot per edit file (0 none, 1 file A, 2 file
+// B). Endless and one-region worlds keep their edits in this file. A world of
+// more keeps the chests and furnaces of all of it here and the edits in files of
+// their own, one per region and one each for the Inferno and the Void: "VOXR",
+// file u8, 3 pad, seed i32, then the packed edits. This file is the commit: it
+// is written after the edit file it names.
+const REGIONS_MAX: usize = 4;
+/// The Inferno's file, the Void's after it.
+const FILE_INFERNO: usize = REGIONS_MAX;
+const FILES: usize = REGIONS_MAX + 2;
+/// The Inferno and the Void each fit one card block.
+const OTHER_DIM_CAP: usize = 2000;
+const REGION_NAMES: [[&str; 2]; FILES] = [
+    ["BESLES-00000VOXR0A", "BESLES-00000VOXR0B"],
+    ["BESLES-00000VOXR1A", "BESLES-00000VOXR1B"],
+    ["BESLES-00000VOXR2A", "BESLES-00000VOXR2B"],
+    ["BESLES-00000VOXR3A", "BESLES-00000VOXR3B"],
+    ["BESLES-00000VOXNFA", "BESLES-00000VOXNFB"],
+    ["BESLES-00000VOXVDA", "BESLES-00000VOXVDB"],
+];
+const REGION_MAGIC: [u8; 4] = *b"VOXR";
+const REGION_HDR: usize = 12;
+static mut REGIONS: u8 = 0;
+static mut REGION: u8 = 0;
+/// The slots the card's main save names, and those the save under way will.
+static mut TABLE: [u8; FILES] = [0; FILES];
+static mut NEXT: [u8; FILES] = [0; FILES];
+/// This session has loaded or saved this world, so the card's files may be its.
+static mut OWNED: bool = false;
+/// Bytes of the region file in BUF behind the main save; 0 if not written.
+static mut REGION_LEN: usize = 0;
+/// The plan refused: the card lacks regions this world has saved.
+static mut WRONG_CARD: bool = false;
+
+pub fn world_regions() -> u8 {
+    unsafe { REGIONS }
+}
+pub fn region() -> u8 {
+    unsafe { REGION }
+}
+pub fn set_world(regions: u8) {
+    unsafe {
+        REGIONS = regions;
+        REGION = 0;
+        TABLE = [0; FILES];
+        OWNED = false;
+        EDITS.held_back = 0;
+    }
+}
+/// The edit file that holds `dim`'s edits while the player is in this region.
+fn file_of(dim: u8) -> usize {
+    if dim == crate::world::DIM_OVERWORLD {
+        unsafe { REGION as usize }
+    } else {
+        FILE_INFERNO + dim as usize - 1
+    }
+}
+
+/// Limit the store to what `file` may hold, before it is filled.
+fn limit_store(regions: u8, file: usize) {
+    let other = regions > 1 && file >= FILE_INFERNO;
+    unsafe {
+        EDITS.held_back = if other {
+            crate::edits::CAP - OTHER_DIM_CAP
+        } else {
+            0
+        };
+    }
+}
+
+pub fn set_region(region: u8) {
+    unsafe { REGION = region };
+}
+
+/// What the card's blocks hold, for the new world screen.
+#[derive(Copy, Clone)]
+pub struct Space {
+    /// A card answers in slot 1.
+    pub card: bool,
+    /// Blocks of other games' files.
+    pub other: usize,
+    /// Blocks of this game's settings.
+    pub settings: usize,
+    /// Blocks of this game's saved world, which a new one replaces.
+    pub world: usize,
+}
+
+fn is_world_file(name: &[u8]) -> bool {
+    NAMES.iter().any(|n| n.as_bytes() == name)
+        || REGION_NAMES.iter().flatten().any(|n| n.as_bytes() == name)
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub fn space(settings_file: &str) -> Space {
+    let mut out = Space {
+        card: true,
+        other: 0,
+        settings: 0,
+        world: 0,
+    };
+    let mut c = card();
+    match c.is_formatted() {
+        Err(_) => {
+            out.card = false;
+            return out;
+        }
+        // The first save formats it.
+        Ok(false) => return out,
+        Ok(true) => {}
+    }
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
+    let Ok(n) = c.list(&mut list) else {
+        out.card = false;
+        return out;
+    };
+    for e in &list[..n] {
+        let blocks = e.blocks as usize;
+        if e.name() == settings_file {
+            out.settings += blocks;
+        } else if is_world_file(e.name().as_bytes()) {
+            out.world += blocks;
+        } else {
+            out.other += blocks;
+        }
+    }
+    out
+}
+
+const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
+    name: [0; psx_mc::MAX_NAME_LEN + 1],
+    name_len: 0,
+    blocks: 0,
+};
 
 /// Where a layout version keeps its sections.
 #[derive(Copy, Clone)]
@@ -133,6 +273,8 @@ struct Layout {
     equip: bool,
     /// The edits are grouped by chunk (version 13); before, flat 8-byte records.
     grouped: bool,
+    /// Chests and edits are packed (version 14).
+    packed: bool,
 }
 
 const fn layout(version: u16) -> Layout {
@@ -149,7 +291,8 @@ const fn layout(version: u16) -> Layout {
         + if durability { 24 } else { 0 }
         + if world { WORLD_BYTES } else { 0 }
         + if weather { WEATHER_BYTES } else { 0 }
-        + if equip { EQUIP_BYTES } else { 0 };
+        + if equip { EQUIP_BYTES } else { 0 }
+        + if version >= 15 { REGION_BYTES } else { 0 };
     Layout {
         extras,
         dim: version >= 5,
@@ -164,6 +307,7 @@ const fn layout(version: u16) -> Layout {
         weather,
         equip,
         grouped,
+        packed: version >= 15,
     }
 }
 
@@ -175,6 +319,8 @@ const OFF_WEATHER: usize = OFF_WORLD + WORLD_BYTES;
 const WEATHER_BYTES: usize = 20;
 const OFF_EQUIP: usize = OFF_WEATHER + WEATHER_BYTES;
 const EQUIP_BYTES: usize = 24;
+const OFF_REGION: usize = OFF_EQUIP + EQUIP_BYTES;
+const REGION_BYTES: usize = 8;
 
 /// What a save says about the world itself, for the caller to rebuild it.
 pub struct WorldMeta {
@@ -218,6 +364,21 @@ const CUR: Layout = layout(VERSION);
 const fn chest_rec(l: Layout) -> usize {
     l.pos + BLOCK_KINDS * 2
 }
+const CHEST_BITS: usize = BLOCK_KINDS / 8;
+
+/// The length of the chest record at `at`, or None if the file ends inside it.
+#[inline(never)]
+#[optimize(size)]
+fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
+    let len = if l.packed {
+        let bits = buf.get(at + l.pos..at + l.pos + CHEST_BITS)?;
+        let held: u32 = bits.iter().map(|b| b.count_ones()).sum();
+        l.pos + CHEST_BITS + held as usize * 2
+    } else {
+        chest_rec(l)
+    };
+    (at + len <= buf.len()).then_some(len)
+}
 /// Position as above, then input u8, output u8, input count, fuel, output
 /// count, progress u16.
 const fn furn_rec(l: Layout) -> usize {
@@ -228,12 +389,15 @@ const EDIT_STRIDE: usize = 8;
 /// The flat records the older layouts could hold at most (their log was 1,024).
 const FLAT_MAX_EDITS: usize = 1024;
 const MAX_PAYLOAD: usize =
-    CUR.hdr + MAX_CHESTS * chest_rec(CUR) + MAX_FURNACES * furn_rec(CUR) + crate::edits::CARD_MAX;
+    CUR.hdr
+        + MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS)
+        + MAX_FURNACES * furn_rec(CUR)
+        + crate::edits::CARD_MAX;
 const _: () = assert!(HOTBAR_VIS <= OFF_INV - OFF_HOTBAR);
 const _: () = assert!(MAX_PAYLOAD >= V1_HDR + FLAT_MAX_EDITS * EDIT_STRIDE);
 
 // Serialization scratch (BSS, not stack: the payload is ~12.5 KiB at most).
-static mut BUF: [u8; MAX_PAYLOAD] = [0; MAX_PAYLOAD];
+static mut BUF: [u8; MAX_PAYLOAD + REGION_HDR] = [0; MAX_PAYLOAD + REGION_HDR];
 
 /// Use one card type for worlds and settings so the guest links one filesystem reader.
 pub(super) fn card() -> Card<HardwareCard> {
@@ -397,6 +561,12 @@ fn serialize(p: &Player, day: u32) -> usize {
         k += 1;
     }
 
+    unsafe {
+        buf[OFF_REGION] = REGIONS;
+        buf[OFF_REGION + 1] = REGION;
+        buf[OFF_REGION + 2..OFF_REGION + 2 + FILES].copy_from_slice(&*core::ptr::addr_of!(TABLE));
+    }
+
     let mut off = CUR.hdr;
     let mut chests = 0u8;
     let mut i = 0;
@@ -408,12 +578,19 @@ fn serialize(p: &Player, day: u32) -> usize {
                 put_i16(buf, off + 4, CHEST_Z[i] as i16);
                 buf[off + 6] = CHEST_D[i];
                 buf[off + 7] = 0;
+                let bits = off + CUR.pos;
+                buf[bits..bits + CHEST_BITS].fill(0);
+                let mut held = bits + CHEST_BITS;
                 let mut k = 0;
                 while k < BLOCK_KINDS {
-                    put_u16(buf, off + CUR.pos + k * 2, CHEST_INV[i][k]);
+                    if CHEST_INV[i][k] != 0 {
+                        buf[bits + k / 8] |= 1 << (k % 8);
+                        put_u16(buf, held, CHEST_INV[i][k]);
+                        held += 2;
+                    }
                     k += 1;
                 }
-                off += chest_rec(CUR);
+                off = held;
                 chests += 1;
             }
         }
@@ -446,7 +623,13 @@ fn serialize(p: &Player, day: u32) -> usize {
     buf[CUR.counts] = chests;
     buf[CUR.counts + 1] = furnaces;
     put_u16(buf, CUR.counts + 2, n as u16);
-    off += unsafe { EDITS.write_card(&mut buf[off..]) };
+    // A world of regions keeps its edits in their own files.
+    if unsafe { REGIONS } < 2 {
+        off += unsafe { EDITS.write_packed(&mut buf[off..]) };
+    } else {
+        put_u16(buf, off, 0);
+        off += 2;
+    }
 
     off
 }
@@ -467,7 +650,7 @@ fn serialize(p: &Player, day: u32) -> usize {
 /// card the same allowance covers every old directory entry, even if
 /// a previous interruption left both names present.
 const _: () = assert!(FORMAT_FRAMES >= psx_mc::DATA_BLOCKS);
-const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(MAX_PAYLOAD);
+const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(MAX_PAYLOAD) + 4;
 
 static mut JOB: CardJob<JOB_FRAMES> = CardJob::new();
 static mut PAYLOAD: usize = 0;
@@ -495,6 +678,8 @@ pub enum Outcome {
     CardChanged,
     NoCard,
     Full,
+    /// The card does not hold this world's other regions.
+    WrongCard,
     Removed,
     Failed,
 }
@@ -502,11 +687,90 @@ pub enum Outcome {
 /// Start a save: lay the payload out now (it is a snapshot; the world may
 /// change while it is written) and begin reading the card's directory.
 pub fn begin(p: &Player, day: u32) {
+    start(p, day, true);
+}
+
+/// Save the player, chests and furnaces alone: on arriving in a region, whose
+/// file on the card is already what is in memory.
+pub fn begin_arrival(p: &Player, day: u32) {
+    start(p, day, false);
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn start(p: &Player, day: u32, with_region: bool) {
     unsafe {
         PAYLOAD = serialize(p, day);
+        NEXT = TABLE;
+        REGION_LEN = 0;
+        if REGIONS > 1 && with_region {
+            let r = file_of(crate::world::dimension());
+            let buf = &mut BUF[PAYLOAD..];
+            buf[..4].copy_from_slice(&REGION_MAGIC);
+            buf[4..8].copy_from_slice(&[r as u8, 0, 0, 0]);
+            put_i32(buf, 8, crate::world::seed_extra());
+            REGION_LEN = REGION_HDR + EDITS.write_packed(&mut buf[REGION_HDR..]);
+            NEXT[r] = if TABLE[r] == 1 { 2 } else { 1 };
+            BUF[OFF_REGION + 2 + r] = NEXT[r];
+        }
+        WRONG_CARD = false;
         WRITING = false;
         JOB.begin();
     }
+}
+
+/// Are these the bytes of a whole region file of this world?
+#[inline(never)]
+#[optimize(size)]
+fn check_region(buf: &[u8], region: u8) -> bool {
+    buf.len() >= REGION_HDR
+        && buf[..4] == REGION_MAGIC
+        && buf[4] == region
+        && get_i32(buf, 8) == crate::world::seed_extra()
+        && crate::edits::Edits::validate_packed(&buf[REGION_HDR..]).is_some()
+}
+
+/// Replace the edits with a checked region file's.
+#[inline(never)]
+#[optimize(size)]
+fn read_region(buf: &[u8]) {
+    unsafe {
+        EDITS.clear();
+        if EDITS.read_packed(&buf[REGION_HDR..], bstate::migrate).is_none() {
+            EDITS.clear();
+        }
+    }
+    note_torches();
+}
+
+/// Swap into memory the edits of `dim` in region `region`; none if that file
+/// was never saved. False, changing nothing, if the card will not give them.
+#[inline(never)]
+#[optimize(size)]
+pub fn load_edits(dim: u8, region: u8) -> bool {
+    let file = if dim == crate::world::DIM_OVERWORLD {
+        region as usize
+    } else {
+        FILE_INFERNO + dim as usize - 1
+    };
+    let slot = unsafe { TABLE[file] };
+    if slot == 0 {
+        unsafe { EDITS.clear() };
+        limit_store(unsafe { REGIONS }, file);
+        crate::torch_forget();
+        return true;
+    }
+    let buf = unsafe { &mut BUF[..] };
+    let Ok(len) = card().read(REGION_NAMES[file][slot as usize - 1], buf) else {
+        return false;
+    };
+    let len = len.min(buf.len());
+    if !check_region(&buf[..len], file as u8) {
+        return false;
+    }
+    limit_store(unsafe { REGIONS }, file);
+    read_region(&buf[..len]);
+    true
 }
 
 pub fn busy() -> bool {
@@ -544,6 +808,7 @@ pub fn pump() -> Option<Outcome> {
                 None
             }
             Err(McError::NoSpace) => fail(Outcome::Full),
+            Err(_) if unsafe { WRONG_CARD } => fail(Outcome::WrongCard),
             Err(McError::NotFormatted) => fail(Outcome::NeedFormat),
             Err(McError::Exists) if unsafe { FORMAT_OK } => fail(Outcome::CardChanged),
             Err(_) => fail(Outcome::Failed),
@@ -553,6 +818,8 @@ pub fn pump() -> Option<Outcome> {
             FORMAT_OK = false;
             SAVE_SEQ = SAVE_SEQ.wrapping_add(1);
             CUR_SLOT = Some(TARGET);
+            TABLE = NEXT;
+            OWNED = true;
             Some(Outcome::Saved)
         },
         Ok(_) => {
@@ -581,23 +848,37 @@ const NAMES: [&str; 2] = [FILE_NAME, FILE_NAME_B];
 #[optimize(size)]
 fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     crate::settings_menu::prepare_card(card, unsafe { FORMAT_OK })?;
-    let mut list = [psx_mc::Entry {
-        name: [0; psx_mc::MAX_NAME_LEN + 1],
-        name_len: 0,
-        blocks: 0,
-    }; psx_mc::DATA_BLOCKS];
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
     let n = card.list(&mut list)?;
     let mut have = [false; 2];
-    let mut i = 0;
-    while i < n {
-        let mut s = 0;
-        while s < 2 {
-            if list[i].name() == NAMES[s] {
+    let mut held = [[false; 2]; FILES];
+    let mut used = 0;
+    for e in &list[..n] {
+        used += e.blocks as usize;
+        for s in 0..2 {
+            if e.name() == NAMES[s] {
                 have[s] = true;
             }
-            s += 1;
+            for r in 0..FILES {
+                if e.name() == REGION_NAMES[r][s] {
+                    held[r][s] = true;
+                }
+            }
         }
-        i += 1;
+    }
+    let (regions, table, next, owned) = unsafe { (REGIONS, TABLE, NEXT, OWNED) };
+    let region = file_of(crate::world::dimension());
+    let main = unsafe { &BUF[..PAYLOAD] };
+    let part = unsafe { &BUF[PAYLOAD..PAYLOAD + REGION_LEN] };
+    // Saving a world onto a card that lacks its other regions would lose them.
+    if owned && regions > 1 {
+        for r in 0..FILES {
+            let rewritten = r == region && !part.is_empty();
+            if !rewritten && table[r] != 0 && !held[r][table[r] as usize - 1] {
+                unsafe { WRONG_CARD = true };
+                return Err(McError::NotFound);
+            }
+        }
     }
     // The file this session's save lives in, if any: the one it loaded or
     // last wrote, else the one on the card (the first if both are).
@@ -607,11 +888,50 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
         _ if have[1] => Some(1),
         _ => None,
     };
-    let target = cur.map_or(0, |c| c ^ 1);
-    let payload = unsafe { &BUF[..PAYLOAD] };
-    card.write(NAMES[target as usize], FILE_TITLE, payload)?;
-    if let Some(old) = cur {
-        card.delete(NAMES[old as usize])?;
+    let mut target = cur.map_or(0, |c| c ^ 1);
+    // A new world replaces the card's old one. It is written first and the old
+    // one deleted after, unless there is no room to hold both.
+    let blocks = |len: usize| (len + 256).div_ceil(8192);
+    let need = blocks(main.len()) + if part.is_empty() { 0 } else { blocks(part.len()) };
+    if !owned && psx_mc::DATA_BLOCKS - used < need {
+        for s in 0..2 {
+            if have[s] {
+                card.delete(NAMES[s])?;
+                have[s] = false;
+            }
+            for r in 0..FILES {
+                if held[r][s] {
+                    card.delete(REGION_NAMES[r][s])?;
+                    held[r][s] = false;
+                }
+            }
+        }
+        target = 0;
+    }
+    if !part.is_empty() {
+        let s = next[region] as usize - 1;
+        if held[region][s] {
+            card.delete(REGION_NAMES[region][s])?;
+        }
+        card.write(REGION_NAMES[region][s], FILE_TITLE, part)?;
+        held[region][s] = false;
+    }
+    if have[target as usize] {
+        card.delete(NAMES[target as usize])?;
+    }
+    card.write(NAMES[target as usize], FILE_TITLE, main)?;
+    for s in 0..2 {
+        if have[s] && s != target as usize {
+            card.delete(NAMES[s])?;
+        }
+        // Region files the new main save does not name.
+        for r in 0..FILES {
+            let in_world = regions > 1 && (r < regions as usize || r >= FILE_INFERNO);
+            let named = in_world && next[r] as usize == s + 1;
+            if held[r][s] && !named {
+                card.delete(REGION_NAMES[r][s])?;
+            }
+        }
     }
     unsafe { TARGET = target };
     Ok(())
@@ -626,7 +946,7 @@ fn readable_seq(len: usize) -> Option<u32> {
     if len >= V1_HDR && buf[..4] == MAGIC_V1 {
         return Some(0);
     }
-    if len < 6 || buf[..4] != MAGIC || !(2..=VERSION).contains(&get_u16(buf, 4)) {
+    if len < 6 || buf[..4] != MAGIC || !(2..=VERSION).contains(&get_u16(buf, 4)) || matches!(get_u16(buf, 4), 14 | 15) {
         return None;
     }
     let l = layout(get_u16(buf, 4));
@@ -672,6 +992,43 @@ pub fn load(p: &mut Player, failure: &mut LoadError) -> Option<(u8, WorldMeta)> 
         (None, Some(b)) => (1, read_slot(1, failure)?.0, b.1),
         (None, None) => return None,
     };
+    // A world of regions also needs the file of the one the player is in. Read
+    // it behind the main save, before anything changes.
+    let (mut regions, mut at, mut table) = (0u8, 0u8, [0u8; FILES]);
+    let mut file = 0;
+    let mut part = 0;
+    {
+        let buf = unsafe { &mut BUF[..] };
+        let split = len >= OFF_REGION + REGION_BYTES && buf[..4] == MAGIC && get_u16(buf, 4) >= 16;
+        if split && buf[OFF_REGION] as usize <= REGIONS_MAX && buf[OFF_REGION] != 0 {
+            regions = buf[OFF_REGION];
+            at = buf[OFF_REGION + 1].min(regions - 1);
+            table.copy_from_slice(&buf[OFF_REGION + 2..OFF_REGION + 2 + FILES]);
+            let seed = get_i32(buf, OFF_WORLD);
+            let dim = buf[6].min(crate::world::DIM_VOID);
+            file = if dim == crate::world::DIM_OVERWORLD {
+                at as usize
+            } else {
+                FILE_INFERNO + dim as usize - 1
+            };
+            let held = table[file];
+            if regions > 1 && (held == 1 || held == 2) {
+                let name = REGION_NAMES[file][held as usize - 1];
+                part = failure.observe(card().read(name, &mut buf[len..]))?;
+                part = part.min(buf.len() - len);
+                let r = &buf[len..len + part];
+                if part < REGION_HDR
+                    || r[..4] != REGION_MAGIC
+                    || r[4] != file as u8
+                    || get_i32(r, 8) != seed
+                    || crate::edits::Edits::validate_packed(&r[REGION_HDR..]).is_none()
+                {
+                    *failure = LoadError::Unreadable;
+                    return None;
+                }
+            }
+        }
+    }
     let buf = unsafe { &mut BUF[..] };
     let out = if len >= V1_HDR && buf[..4] == MAGIC_V1 {
         load_v1(p, &buf[..len]);
@@ -680,6 +1037,7 @@ pub fn load(p: &mut Player, failure: &mut LoadError) -> Option<(u8, WorldMeta)> 
         Some((crate::world::DIM_OVERWORLD, WorldMeta::DEFAULT))
     } else {
         let l = layout(get_u16(buf, 4));
+        unsafe { EDITS.held_back = 0 };
         if !load_versioned(p, &buf[..len], l) {
             return None;
         }
@@ -729,6 +1087,18 @@ pub fn load(p: &mut Player, failure: &mut LoadError) -> Option<(u8, WorldMeta)> 
     unsafe {
         SAVE_SEQ = seq;
         CUR_SLOT = Some(slot);
+    }
+    if out.is_some() {
+        unsafe {
+            REGIONS = regions;
+            REGION = at;
+            TABLE = table;
+            OWNED = true;
+        }
+        limit_store(regions, file);
+        if part != 0 {
+            read_region(&buf[len..len + part]);
+        }
     }
     out
 }
@@ -847,19 +1217,8 @@ fn load_v1(p: &mut Player, buf: &[u8]) {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
-    let chests = buf[l.counts] as usize;
-    let furnaces = buf[l.counts + 1] as usize;
-    let edits = get_u16(buf, l.counts + 2) as usize;
     // Refuse a truncated or out-of-range file before changing any state.
-    let at = l.hdr + chests * chest_rec(l) + furnaces * furn_rec(l);
-    if chests > MAX_CHESTS || furnaces > MAX_FURNACES {
-        return false;
-    }
-    if l.grouped {
-        if crate::edits::Edits::validate_card(buf.get(at..).unwrap_or(&[])).is_none() {
-            return false;
-        }
-    } else if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
+    if !check_contents(buf, l) {
         return false;
     }
     p.x = get_i32(buf, 8);
@@ -936,6 +1295,49 @@ fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
             k += 1;
         }
     }
+    read_contents(buf, l);
+    true
+}
+
+/// Are the chests, furnaces and edits of this payload whole and in range?
+#[inline(never)]
+#[optimize(size)]
+fn check_contents(buf: &[u8], l: Layout) -> bool {
+    let chests = buf[l.counts] as usize;
+    let furnaces = buf[l.counts + 1] as usize;
+    let edits = get_u16(buf, l.counts + 2) as usize;
+    if chests > MAX_CHESTS || furnaces > MAX_FURNACES {
+        return false;
+    }
+    let mut at = l.hdr;
+    for _ in 0..chests {
+        let Some(len) = chest_len(buf, at, l) else {
+            return false;
+        };
+        at += len;
+    }
+    at += furnaces * furn_rec(l);
+    if l.packed {
+        if crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])).is_none() {
+            return false;
+        }
+    } else if l.grouped {
+        if crate::edits::Edits::validate_card(buf.get(at..).unwrap_or(&[])).is_none() {
+            return false;
+        }
+    } else if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
+        return false;
+    }
+    true
+}
+
+/// Replace the chests, furnaces and edits with a checked payload's.
+#[inline(never)]
+#[optimize(size)]
+fn read_contents(buf: &[u8], l: Layout) {
+    let chests = buf[l.counts] as usize;
+    let furnaces = buf[l.counts + 1] as usize;
+    let edits = get_u16(buf, l.counts + 2) as usize;
     clear_containers();
     let mut off = l.hdr;
     let mut i = 0;
@@ -947,13 +1349,22 @@ fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
             CHEST_Z[i] = get_i16(buf, off + 4) as i32;
             // Before version 4 every container was an overworld one.
             CHEST_D[i] = if l.pos > 6 { buf[off + 6] } else { 0 };
+            let mut held = off + l.pos + CHEST_BITS;
             let mut k = 0;
             while k < BLOCK_KINDS {
-                CHEST_INV[i][k] = get_u16(buf, off + l.pos + k * 2);
+                CHEST_INV[i][k] = if !l.packed {
+                    get_u16(buf, off + l.pos + k * 2)
+                } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
+                    held += 2;
+                    get_u16(buf, held - 2)
+                } else {
+                    0
+                };
                 k += 1;
             }
         }
-        off += chest_rec(l);
+        // The whole list was measured before anything changed.
+        off += chest_len(buf, off, l).unwrap_or(0);
         i += 1;
     }
     let mut i = 0;
@@ -982,22 +1393,33 @@ fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
         unsafe {
             EDITS.clear();
             // Checked whole above, so this fills the store or something is badly wrong.
-            if EDITS.read_card(&buf[off..], bstate::migrate).is_none() {
+            let read = if l.packed {
+                EDITS.read_packed(&buf[off..], bstate::migrate)
+            } else {
+                EDITS.read_card(&buf[off..], bstate::migrate)
+            };
+            if read.is_none() {
                 EDITS.clear();
             }
         }
-        crate::torch_forget();
-        unsafe {
-            EDITS.for_each(|d, x, y, z, b| {
-                if crate::kind_of(b) == crate::TORCH {
-                    crate::torch_note(x, y, z, d);
-                }
-            });
-        }
+        note_torches();
     } else {
         read_edits(buf, off, edits);
     }
-    true
+}
+
+/// Tell the mob spawner where the loaded edits put torches.
+#[inline(never)]
+#[optimize(size)]
+fn note_torches() {
+    crate::torch_forget();
+    unsafe {
+        EDITS.for_each(|d, x, y, z, b| {
+            if crate::kind_of(b) == crate::TORCH {
+                crate::torch_note(x, y, z, d);
+            }
+        });
+    }
 }
 
 /// The flat edit records of versions 1 to 12: x y z i16, block, dimension.
