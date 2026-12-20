@@ -4,17 +4,11 @@
 //! from the seed, so this store is the only record a build has: it is replayed
 //! onto every chunk as it is generated, and it is what the memory card saves.
 //!
-//! It used to be one flat log of 1,024 positions that also dropped every edit
-//! past the cap without a word. Now each chunk has its own chain of edits, found
-//! through a small table of chunks, so
-//!
-//! - a chunk's replay reads that chunk's edits and nothing else (it scanned the
-//!   whole log per generated chunk);
-//! - the store holds `CAP` edits (4,096) in about 50 KB, and when it is full
-//!   `record` says so, which the callers turn into a refused edit and a message
-//!   instead of a silent loss;
-//! - the card gets the edits grouped by chunk, 3 bytes an edit plus 7 for the
-//!   chunk, instead of 8 an edit.
+//! The store keeps edits grouped by chunk, sorted by cell inside each chunk:
+//! 3 bytes an edit in RAM instead of the old expanded chains and hash table,
+//! so the fixed 128x128 world gets 8,192 edits instead of 4,096. A chunk's
+//! replay reads only its own run of the arrays; the card still gets the
+//! chunk-grouped packed layout.
 //!
 //! An edit is the cell's whole byte (bstate.rs), so a door's swing or a lever's
 //! switch is saved the same way a placed block is. Last write wins per position.
@@ -22,13 +16,10 @@
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
 /// Edits held at once.
-pub const CAP: usize = 4096;
+pub const CAP: usize = 8192;
 /// Chunks that can hold edits at once.
 pub const CHUNKS: usize = 256;
 const _: () = assert!(CHUNKS <= 1 + u8::MAX as usize);
-/// 5/4 of the edits: probes stay short enough at that load, and 4,096 u16 slots
-/// would be a store with no empty cell to end a search on.
-const POS_SLOTS: usize = CAP + CAP / 4;
 const CK_SLOTS: usize = 2 * CHUNKS;
 
 /// The card record sizes: a chunk header, then a record per edit.
@@ -36,29 +27,25 @@ pub const CHUNK_REC: usize = 7;
 pub const EDIT_REC: usize = 3;
 
 pub struct Edits {
-    // Per edit: cell index in its chunk (ly << 8 | lz << 4 | lx), block, the
-    // next edit of the same chunk (index + 1, 0 ends the chain), and the chunk
-    // (a byte: there are no more than CHUNKS = 256).
-    idx: [u16; CAP],
+    // Edits grouped by chunk, in chunk-allocation order, each chunk sorted by
+    // cell index (ly << 8 | lz << 4 | lx). Only the cell and block live per
+    // edit; the chunk boundaries live in start/cnt.
+    cell: [u16; CAP],
     blk: [u8; CAP],
-    next: [u16; CAP],
-    ck: [u8; CAP],
     n: usize,
     /// Entries of `CAP` this load of the store may not use. Zero is all of it,
     /// so that an empty store stays all zeroes.
     pub held_back: usize,
-    // Per chunk: where it is, the head of its chain and how many it holds.
+    // Per chunk: where it is, where its edits start in the arrays and how many
+    // it holds.
     cx: [i16; CHUNKS],
     cz: [i16; CHUNKS],
     dim: [u8; CHUNKS],
-    head: [u16; CHUNKS],
+    start: [u16; CHUNKS],
     cnt: [u16; CHUNKS],
     nck: usize,
-    // Open-addressed indexes (value = index + 1, 0 empty): chunks by position,
-    // and edits by (chunk, cell) so a repeat edit finds its entry without
-    // walking the chain.
+    // Open-addressed index of chunks by position (value = index + 1, 0 empty).
     ck_hash: [u16; CK_SLOTS],
-    pos_hash: [u16; POS_SLOTS],
 }
 
 #[inline]
@@ -70,41 +57,20 @@ fn ck_slot(cx: i32, cz: i32, dim: u8) -> usize {
     (h >> 17) as usize & (CK_SLOTS - 1)
 }
 
-#[inline]
-fn pos_slot(ck: usize, idx: u16) -> usize {
-    let h = (ck as u32)
-        .wrapping_mul(0x9E37_79B1)
-        .wrapping_add((idx as u32).wrapping_mul(0x85EB_CA6B));
-    // The top 16 bits scaled onto the table: no modulus, no power of two.
-    (((h >> 16) * POS_SLOTS as u32) >> 16) as usize
-}
-
-#[inline]
-fn pos_next(s: usize) -> usize {
-    if s + 1 == POS_SLOTS {
-        0
-    } else {
-        s + 1
-    }
-}
-
 impl Edits {
     pub const fn new() -> Self {
         Self {
-            idx: [0; CAP],
+            cell: [0; CAP],
             blk: [0; CAP],
-            next: [0; CAP],
-            ck: [0; CAP],
             n: 0,
             held_back: 0,
             cx: [0; CHUNKS],
             cz: [0; CHUNKS],
             dim: [0; CHUNKS],
-            head: [0; CHUNKS],
+            start: [0; CHUNKS],
             cnt: [0; CHUNKS],
             nck: 0,
             ck_hash: [0; CK_SLOTS],
-            pos_hash: [0; POS_SLOTS],
         }
     }
 
@@ -112,7 +78,6 @@ impl Edits {
         self.n = 0;
         self.nck = 0;
         self.ck_hash = [0; CK_SLOTS];
-        self.pos_hash = [0; POS_SLOTS];
     }
 
     pub fn len(&self) -> usize {
@@ -152,7 +117,7 @@ impl Edits {
         self.cx[c] = cx as i16;
         self.cz[c] = cz as i16;
         self.dim[c] = dim;
-        self.head[c] = 0;
+        self.start[c] = self.n as u16;
         self.cnt[c] = 0;
         let mut s = ck_slot(cx, cz, dim);
         while self.ck_hash[s] != 0 {
@@ -162,19 +127,23 @@ impl Edits {
         Some(c)
     }
 
-    fn find_edit(&self, ck: usize, idx: u16) -> (usize, Option<usize>) {
-        let mut s = pos_slot(ck, idx);
-        loop {
-            let v = self.pos_hash[s] as usize;
-            if v == 0 {
-                return (s, None);
+    /// Find `cell` in chunk `ck`'s sorted run: its array position, or the
+    /// position where a new edit belongs.
+    fn find_cell(&self, ck: usize, cell: u16) -> (usize, bool) {
+        let base = self.start[ck] as usize;
+        let (mut lo, mut hi) = (base, base + self.cnt[ck] as usize);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let v = self.cell[mid];
+            if v < cell {
+                lo = mid + 1;
+            } else if v > cell {
+                hi = mid;
+            } else {
+                return (mid, true);
             }
-            let i = v - 1;
-            if self.ck[i] as usize == ck && self.idx[i] == idx {
-                return (s, Some(i));
-            }
-            s = pos_next(s);
         }
+        (lo, false)
     }
 
     /// Chunk coordinates and chunk-local cell of a world position.
@@ -204,23 +173,28 @@ impl Edits {
                 }
             }
         };
-        let (slot, found) = self.find_edit(ck, idx);
-        if let Some(i) = found {
-            self.blk[i] = b;
+        let (pos, found) = self.find_cell(ck, idx);
+        if found {
+            self.blk[pos] = b;
             return true;
         }
         if self.room() == 0 {
             return false;
         }
-        let i = self.n;
-        self.n += 1;
-        self.idx[i] = idx;
-        self.blk[i] = b;
-        self.ck[i] = ck as u8;
-        self.next[i] = self.head[ck];
-        self.head[ck] = (i + 1) as u16;
+        let n = self.n;
+        if pos < n {
+            self.cell.copy_within(pos..n, pos + 1);
+            self.blk.copy_within(pos..n, pos + 1);
+        }
+        self.cell[pos] = idx;
+        self.blk[pos] = b;
+        self.n = n + 1;
         self.cnt[ck] += 1;
-        self.pos_hash[slot] = (i + 1) as u16;
+        let mut j = ck + 1;
+        while j < self.nck {
+            self.start[j] += 1;
+            j += 1;
+        }
         true
     }
 
@@ -228,10 +202,15 @@ impl Edits {
     pub fn get(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<u8> {
         let (cx, cz, idx) = Self::split(x, y, z);
         let ck = self.find_chunk(cx, cz, dim)?;
-        self.find_edit(ck, idx).1.map(|i| self.blk[i])
+        let (pos, found) = self.find_cell(ck, idx);
+        if found {
+            Some(self.blk[pos])
+        } else {
+            None
+        }
     }
 
-    /// Call `f(local x, y, z, block)` for each edit of one chunk, newest first.
+    /// Call `f(local x, y, z, block)` for each edit of one chunk.
     pub fn for_chunk<F: FnMut(usize, usize, usize, u8)>(
         &self,
         dim: u8,
@@ -242,12 +221,13 @@ impl Edits {
         let Some(c) = self.find_chunk(cx, cz, dim) else {
             return;
         };
-        let mut v = self.head[c] as usize;
-        while v != 0 {
-            let i = v - 1;
-            let idx = self.idx[i] as usize;
+        let s = self.start[c] as usize;
+        let e = s + self.cnt[c] as usize;
+        let mut i = s;
+        while i < e {
+            let idx = self.cell[i] as usize;
             f(idx & 15, idx >> 8, (idx >> 4) & 15, self.blk[i]);
-            v = self.next[i] as usize;
+            i += 1;
         }
     }
 
@@ -260,17 +240,18 @@ impl Edits {
     ) {
         let mut c = 0;
         while c < self.nck {
+            let count = self.cnt[c] as usize;
             f(
                 self.dim[c],
                 self.cx[c] as i32,
                 self.cz[c] as i32,
-                self.cnt[c] as usize,
+                count,
             );
-            let mut v = self.head[c] as usize;
-            while v != 0 {
-                let i = v - 1;
-                g(self.idx[i], self.blk[i]);
-                v = self.next[i] as usize;
+            let s = self.start[c] as usize;
+            let mut i = s;
+            while i < s + count {
+                g(self.cell[i], self.blk[i]);
+                i += 1;
             }
             c += 1;
         }
@@ -280,10 +261,11 @@ impl Edits {
     pub fn for_each<F: FnMut(u8, i32, i32, i32, u8)>(&self, mut f: F) {
         let mut c = 0;
         while c < self.nck {
-            let mut v = self.head[c] as usize;
-            while v != 0 {
-                let i = v - 1;
-                let idx = self.idx[i] as i32;
+            let s = self.start[c] as usize;
+            let e = s + self.cnt[c] as usize;
+            let mut i = s;
+            while i < e {
+                let idx = self.cell[i] as i32;
                 f(
                     self.dim[c],
                     self.cx[c] as i32 * 16 + (idx & 15),
@@ -291,7 +273,7 @@ impl Edits {
                     self.cz[c] as i32 * 16 + ((idx >> 4) & 15),
                     self.blk[i],
                 );
-                v = self.next[i] as usize;
+                i += 1;
             }
             c += 1;
         }
@@ -320,13 +302,14 @@ impl Edits {
             put16(out, at + 3, self.cz[c] as u16);
             put16(out, at + 5, self.cnt[c]);
             at += CHUNK_REC;
-            let mut v = self.head[c] as usize;
-            while v != 0 {
-                let i = v - 1;
-                put16(out, at, self.idx[i]);
+            let s = self.start[c] as usize;
+            let e = s + self.cnt[c] as usize;
+            let mut i = s;
+            while i < e {
+                put16(out, at, self.cell[i]);
                 out[at + 2] = self.blk[i];
                 at += EDIT_REC;
-                v = self.next[i] as usize;
+                i += 1;
             }
             c += 1;
         }
@@ -718,5 +701,28 @@ mod tests {
         let mut got = Vec::new();
         e.for_each(|d, x, y, z, b| got.push((d, x, y, z, b)));
         assert_eq!(got, vec![(2, -33, 63, 47, 200)]);
+    }
+
+    #[test]
+    fn inserting_an_earlier_cell_shifts_later_chunks() {
+        let mut e = Box::new(Edits::new());
+        // Chunk A first, then chunk B, then an earlier cell back in A.
+        e.record(0, 4, 10, 4, 1);
+        e.record(0, 20, 10, 4, 2);
+        e.record(0, 1, 10, 1, 3);
+        assert_eq!(e.get(0, 4, 10, 4), Some(1));
+        assert_eq!(e.get(0, 20, 10, 4), Some(2));
+        assert_eq!(e.get(0, 1, 10, 1), Some(3));
+        let mut a = Vec::new();
+        e.for_chunk(0, 0, 0, |x, y, z, b| a.push((x, y, z, b)));
+        assert_eq!(a, vec![(1, 10, 1, 3), (4, 10, 4, 1)]);
+        let mut b = Vec::new();
+        e.for_chunk(0, 1, 0, |x, y, z, blk| b.push((x, y, z, blk)));
+        assert_eq!(b, vec![(4, 10, 4, 2)]);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        e.for_each(|d, x, y, z, blk| assert_eq!(back.get(d, x, y, z), Some(blk)));
     }
 }

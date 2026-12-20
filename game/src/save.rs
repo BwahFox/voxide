@@ -132,7 +132,7 @@ const REGION_NAMES: [[&str; 2]; FILES] = [
 ];
 const REGION_MAGIC: [u8; 4] = *b"VOXR";
 const REGION_HDR: usize = 12;
-static mut REGIONS: u8 = 0;
+static mut REGIONS: u8 = 1;
 static mut REGION: u8 = 0;
 /// The slots the card's main save names, and those the save under way will.
 static mut TABLE: [u8; FILES] = [0; FILES];

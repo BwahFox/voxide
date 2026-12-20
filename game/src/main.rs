@@ -4364,7 +4364,7 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
-    save::set_world(0);
+    save::set_world(newworld::REGIONS);
     clear_world_entities(); // drops, blast kick, TNT, blast queue
     reset_game_state(); // inventory, hotbar, edits, chests, furnaces, crops, saplings, tutorial, weather, mobs, cheats
     mob::reset_session();
