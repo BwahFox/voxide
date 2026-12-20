@@ -190,6 +190,21 @@ confirms the marked set (or just the highlighted chunk if none are marked).
 The chosen chunks' edits, chests and furnaces are cleared and the world reloads
 once, keeping edits in every other chunk. Circle goes back to the list or menu.
 
+### Jukebox
+
+Craft a JUKEBOX at a crafting table from 8 planks and a diamond (8 planks and
+one diamond ore here). L2 on a placed jukebox opens its picker: the four
+in-game SOUNDTRACK pieces are listed first, followed by the tracks of an audio
+CD in the drive. Square cycles the play mode (ONCE / LOOP / ALL; ONCE plays a
+track and stops), Cross plays the highlighted track, Triangle stops playback,
+and Circle closes the picker while playback continues. Normal background music
+waits while the jukebox is active and resumes after it stops.
+
+The console has one disc drive: to play a real music CD, open the lid and swap
+the game disc for the CD when the picker says `AUDIO CD: INSERT DISC`; the game
+keeps running from RAM and swaps back the same way for the soundtrack or a
+restart. Audio CDs show numbered tracks, not song names.
+
 ### Cheats
 
 Press Start, then OPTIONS..., GAMEPLAY... and CHEATS.... Up/down picks a row,

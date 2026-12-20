@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Abandoned the finite multi-region world experiment in favour of the endless streaming world. OPTIONS > GAMEPLAY > RESET CHUNK... now lists loaded edited chunks, lets you mark several with Square, and resets the chosen chunks' edits and containers after confirmation.
+- Added a craftable JUKEBOX block (8 planks and a diamond at a crafting table) that plays the in-game soundtrack pieces or tracks from an inserted audio CD, with ONCE / LOOP / ALL modes and Triangle to stop.
 
 ## 0.4.4 | Release candidate
 

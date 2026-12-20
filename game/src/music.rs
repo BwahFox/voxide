@@ -19,7 +19,9 @@
 use crate::music_plan as plan;
 use crate::musicdata::{FILES, TRACKS};
 use psx_fx::rng::LcgRng;
+use psx_hw::cd::{MODE_CDDA, STAT_PLAYING};
 use psx_io::cd::xa::{DriveSpeed, Event, File, Player};
+use psx_io::cd::bcd_to_bin;
 use psx_io::iso;
 use psx_io::periph::Cd;
 use psx_pack::cd::{SectorReader, SECTOR_WORDS};
@@ -61,6 +63,39 @@ enum Phase {
     Playing,
 }
 
+/// Jukebox sources and play modes, also used by `jukebox.rs`.
+pub const SRC_GAME: u8 = 0;
+pub const SRC_CD: u8 = 1;
+pub const MODE_ONCE: u8 = 0;
+pub const MODE_LOOP: u8 = 1;
+pub const MODE_ALL: u8 = 2;
+
+const CD_IDLE: u8 = 0;
+const CD_WAIT_STOP: u8 = 1;
+const CD_STARTING: u8 = 2;
+const CD_PLAYING: u8 = 3;
+const CD_SPINS: u32 = 131_072;
+
+struct Jukebox {
+    /// The picker screen is up; ambient music stays quiet until it closes.
+    menu: bool,
+    /// A manual (jukebox) track is selected and starting/playing.
+    active: bool,
+    source: u8,
+    track: u8,
+    mode: u8,
+    // Soundtrack (XA) manual playback.
+    xa_playing: bool,
+    next_poll: u32,
+    // Audio CD (CD-DA) playback.
+    cd_phase: u8,
+    cd_first: u8,
+    cd_last: u8,
+    cd_seen_playing: bool,
+    cd_next_poll: u32,
+    cd_step: u8,
+}
+
 struct Music {
     phase: Phase,
     files: [Option<File>; FILES],
@@ -83,6 +118,7 @@ struct Music {
     published: u32,
     plays: u32,
     failures: u32,
+    jb: Jukebox,
 }
 
 // SAFETY: the only holder of the CD token after boot; the sound bank loader's
@@ -103,6 +139,21 @@ static mut MUSIC: Music = Music {
     published: 0,
     plays: 0,
     failures: 0,
+    jb: Jukebox {
+        menu: false,
+        active: false,
+        source: SRC_GAME,
+        track: 0,
+        mode: MODE_ONCE,
+        xa_playing: false,
+        next_poll: 0,
+        cd_phase: CD_IDLE,
+        cd_first: 1,
+        cd_last: 1,
+        cd_seen_playing: false,
+        cd_next_poll: 0,
+        cd_step: 0,
+    },
 };
 const NO_TRACK: u8 = 255;
 
@@ -134,11 +185,11 @@ pub fn set_volume_pct(percent: i32) {
     let now = interrupts::vblank_count();
     let x = m();
     x.volume = percent.clamp(0, 100) as u8;
+    x.player
+        .set_volume(plan::mixer_level(x.volume), plan::mixer_level(x.volume));
     if x.phase == Phase::Off {
         return;
     }
-    x.player
-        .set_volume(plan::mixer_level(x.volume), plan::mixer_level(x.volume));
     if x.volume == 0 && x.phase == Phase::Playing {
         // Java stops a song the slider takes to zero, and the delay to the
         // next one starts.
@@ -209,11 +260,319 @@ fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WO
 
 const SONG_NAMES: [&str; FILES] = ["MUSIC1.XA"];
 
+/// The audio tracks on the inserted disc, if it is a music CD rather than the
+/// game disc. Used by the jukebox picker.
+#[inline(never)]
+#[optimize(size)]
+pub fn audio_cd_tracks() -> Option<(u8, u8)> {
+    let x = m();
+    if (x.jb.active && x.jb.source == SRC_CD)
+        || x.player.is_stopping()
+        || x.player.is_playing()
+    {
+        return if x.jb.cd_last > 1 && x.jb.cd_last >= x.jb.cd_first {
+            Some((x.jb.cd_first, x.jb.cd_last))
+        } else {
+            None
+        };
+    }
+    let mut cd = unsafe { Cd::steal() };
+    let r = cd.try_command(0x13, &[], CD_SPINS)?;
+    let b = r.bytes();
+    if b.len() < 3 {
+        return None;
+    }
+    let first = bcd_to_bin(b[1]);
+    let last = bcd_to_bin(b[2]);
+    if first == 0 || last < first || last <= 1 {
+        return None;
+    }
+    x.jb.cd_first = first;
+    x.jb.cd_last = last;
+    Some((first, last))
+}
+
+fn start_wait(x: &mut Music, now: u32, vblanks: u32) {
+    x.phase = Phase::Waiting;
+    x.until = now.wrapping_add(vblanks);
+    x.delay = vblanks;
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn resume_ambient(x: &mut Music, now: u32) {
+    if x.phase != Phase::Off {
+        let d = game_delay(&mut x.rng);
+        start_wait(x, now, d);
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn start_manual_xa(x: &mut Music, now: u32, track: u8) -> bool {
+    let song = &TRACKS[track as usize];
+    let ok = match x.files[song.file as usize - 1] {
+        Some(file) => x.player.play(file.song(song.channel), false).is_ok(),
+        None => false,
+    };
+    if ok {
+        x.jb.xa_playing = true;
+        x.jb.next_poll = now.wrapping_add(POLL_VBLANKS);
+        x.plays += 1;
+    } else {
+        x.jb.xa_playing = false;
+        x.failures += 1;
+    }
+    ok
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn cd_pause_now() {
+    let mut cd = unsafe { Cd::steal() };
+    let _ = cd.try_pause_until_complete(4_000_000);
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn jb_begin_cd(x: &mut Music, now: u32, track: u8, last: u8) {
+    x.jb.track = track;
+    x.jb.cd_last = last;
+    x.jb.cd_seen_playing = false;
+    x.jb.cd_step = 0;
+    x.jb.cd_next_poll = now.wrapping_add(2);
+    x.jb.cd_phase = CD_STARTING;
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn jb_stop(x: &mut Music, now: u32, resume: bool) {
+    if x.jb.active {
+        if x.jb.source == SRC_CD && x.jb.cd_phase != CD_IDLE {
+            cd_pause_now();
+        }
+        if x.jb.source == SRC_GAME && x.jb.xa_playing {
+            x.player.stop();
+        }
+    }
+    x.jb.active = false;
+    x.jb.xa_playing = false;
+    x.jb.cd_phase = CD_IDLE;
+    if resume && !x.jb.menu {
+        resume_ambient(x, now);
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn jb_cd_finished(x: &mut Music, now: u32) {
+    cd_pause_now();
+    x.jb.cd_phase = CD_IDLE;
+    let track = x.jb.track;
+    let last = x.jb.cd_last;
+    if x.jb.mode == MODE_LOOP {
+        jb_begin_cd(x, now, track, last);
+    } else if x.jb.mode == MODE_ALL && track < last {
+        jb_begin_cd(x, now, track + 1, last);
+    } else {
+        jb_stop(x, now, true);
+    }
+}
+
+/// The jukebox picker opened: quiet the ambient scheduler until it closes.
+#[inline]
+pub fn jukebox_menu_open() {
+    let x = m();
+    x.jb.menu = true;
+    if x.phase == Phase::Playing {
+        x.player.stop();
+    }
+    if x.phase != Phase::Off {
+        x.phase = Phase::Idle;
+    }
+}
+
+/// The picker closed; ambient scheduling resumes if no manual track is active.
+#[inline]
+pub fn jukebox_menu_close() {
+    let now = interrupts::vblank_count();
+    let x = m();
+    x.jb.menu = false;
+    if !x.jb.active {
+        resume_ambient(x, now);
+    }
+}
+
+/// What the jukebox is playing as (source, track): 0 game soundtrack index or 1
+/// CD track number in `track`.
+#[inline]
+pub fn jukebox_playing() -> Option<(u8, u8)> {
+    let x = m();
+    if x.jb.active {
+        Some((x.jb.source, x.jb.track))
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn jukebox_set_mode(mode: u8) {
+    m().jb.mode = mode;
+}
+
+/// Play a selected soundtrack piece or audio CD track in the chosen mode.
+#[inline(never)]
+#[optimize(size)]
+pub fn jukebox_play(source: u8, track: u8, mode: u8) {
+    let now = interrupts::vblank_count();
+    let x = m();
+    if x.jb.active && x.jb.source == SRC_CD && x.jb.cd_phase != CD_IDLE {
+        cd_pause_now();
+    }
+    if x.jb.active && x.jb.source == SRC_GAME && x.jb.xa_playing {
+        x.player.stop();
+    }
+    if x.phase == Phase::Playing {
+        x.player.stop();
+    }
+    if x.phase != Phase::Off {
+        x.phase = Phase::Idle;
+    }
+    x.jb.active = true;
+    x.jb.source = source;
+    x.jb.track = track;
+    x.jb.mode = mode;
+    x.jb.xa_playing = false;
+    x.jb.cd_phase = CD_IDLE;
+    if source == SRC_GAME {
+        if !start_manual_xa(x, now, track) {
+            jb_stop(x, now, true);
+        }
+    } else {
+        x.jb.cd_phase = CD_WAIT_STOP;
+        x.player.stop();
+    }
+}
+
+/// Stop the jukebox track and let the ambient scheduler resume after its delay.
+#[inline(never)]
+#[optimize(size)]
+pub fn jukebox_stop() {
+    let now = interrupts::vblank_count();
+    let x = m();
+    if x.jb.active || x.jb.menu {
+        jb_stop(x, now, true);
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn jukebox_tick(x: &mut Music, now: u32) {
+    if !x.jb.active {
+        return;
+    }
+    if x.jb.source == SRC_GAME {
+        if !x.jb.xa_playing {
+            return;
+        }
+        if (now.wrapping_sub(x.jb.next_poll) as i32) >= 0 {
+            let event = x.player.poll();
+            let length = length_ms(x.jb.track);
+            let elapsed = x.player.elapsed_millis();
+            if event == Event::Finished || elapsed >= length {
+                if x.jb.mode == MODE_LOOP {
+                    let t = x.jb.track;
+                    start_manual_xa(x, now, t);
+                } else if x.jb.mode == MODE_ALL && (x.jb.track as usize) + 1 < TRACKS.len() {
+                    x.jb.track += 1;
+                    let t = x.jb.track;
+                    start_manual_xa(x, now, t);
+                } else {
+                    jb_stop(x, now, true);
+                }
+            } else {
+                let step = if length - elapsed <= END_WINDOW_MS {
+                    POLL_END_VBLANKS
+                } else {
+                    POLL_VBLANKS
+                };
+                x.jb.next_poll = now.wrapping_add(step);
+            }
+        }
+        return;
+    }
+    match x.jb.cd_phase {
+        CD_IDLE => {}
+        CD_WAIT_STOP => {
+            if x.player.is_stopping() || x.player.is_playing() {
+                return;
+            }
+            let (first, last) = (x.jb.cd_first, x.jb.cd_last);
+            if first == 0 || last < first || last <= 1 {
+                jb_stop(x, now, true);
+            } else {
+                let t = x.jb.track;
+                jb_begin_cd(x, now, t, last);
+            }
+        }
+        CD_STARTING => {
+            if (now.wrapping_sub(x.jb.cd_next_poll) as i32) >= 0 {
+                let track = x.jb.track;
+                let step = x.jb.cd_step;
+                let mut cd = unsafe { Cd::steal() };
+                let ok = match step {
+                    0 => cd.try_set_mode(MODE_CDDA, CD_SPINS).is_some(),
+                    1 => cd.try_unmute(CD_SPINS).is_some(),
+                    _ => cd.try_play_track(track, CD_SPINS).is_some(),
+                };
+                let _ = cd.try_status(CD_SPINS);
+                if ok {
+                    x.jb.cd_step = step + 1;
+                    x.jb.cd_next_poll = now.wrapping_add(2);
+                    if x.jb.cd_step == 3 {
+                        x.jb.cd_phase = CD_PLAYING;
+                        x.jb.cd_seen_playing = false;
+                        x.jb.cd_next_poll = now.wrapping_add(15);
+                    }
+                }
+            }
+        }
+        CD_PLAYING => {
+            if (now.wrapping_sub(x.jb.cd_next_poll) as i32) >= 0 {
+                let track = x.jb.track;
+                let mut cd = unsafe { Cd::steal() };
+                let status = cd
+                    .try_status(CD_SPINS)
+                    .map(|r| r.bytes().first().copied().unwrap_or(0));
+                let track_now = cd
+                    .try_command(0x11, &[], CD_SPINS)
+                    .and_then(|r| r.bytes().first().copied())
+                    .map(bcd_to_bin);
+                if status.map_or(false, |s| s & STAT_PLAYING != 0) {
+                    x.jb.cd_seen_playing = true;
+                }
+                let track_changed = x.jb.cd_seen_playing
+                    && track_now.map_or(false, |t| t != 0 && t != track);
+                let stopped = x.jb.cd_seen_playing
+                    && (status.is_none() || status.map_or(false, |s| s & STAT_PLAYING == 0));
+                if track_changed || stopped {
+                    jb_cd_finished(x, now);
+                    return;
+                }
+                x.jb.cd_next_poll = now.wrapping_add(15);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The title screen is up: the menu song comes after Java's 1 to 30 seconds.
 #[inline(never)]
 pub fn enter_title() {
     let now = interrupts::vblank_count();
     let x = m();
+    x.jb.menu = false;
+    jb_stop(x, now, false);
     if x.phase == Phase::Off {
         return;
     }
@@ -233,6 +592,8 @@ pub fn enter_title() {
 pub fn enter_world() {
     let now = interrupts::vblank_count();
     let x = m();
+    x.jb.menu = false;
+    jb_stop(x, now, false);
     if x.phase == Phase::Off {
         return;
     }
@@ -246,9 +607,7 @@ pub fn enter_world() {
 
 fn wait(now: u32, vblanks: u32) {
     let x = m();
-    x.phase = Phase::Waiting;
-    x.until = now.wrapping_add(vblanks);
-    x.delay = vblanks;
+    start_wait(x, now, vblanks);
 }
 
 /// A song is over (or was stopped): the next one comes after the game delay.
@@ -328,10 +687,11 @@ pub fn tick() {
     // A stop sends the Pause without waiting for the drive (a Pause out of a read takes
     // about eight frames); one look a frame completes it, whatever the phase.
     x.player.poll_stop();
+    let now = interrupts::vblank_count();
+    jukebox_tick(x, now);
     if x.phase == Phase::Off || x.phase == Phase::Idle {
         return;
     }
-    let now = interrupts::vblank_count();
     if x.phase == Phase::Playing && (now.wrapping_sub(x.next_poll) as i32) >= 0 {
         poll(now);
     } else {

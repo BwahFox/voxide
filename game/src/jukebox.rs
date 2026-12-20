@@ -1,0 +1,123 @@
+//! Jukebox picker: choose one of the in-game soundtrack pieces or a track
+//! from an inserted audio CD, with ONCE / LOOP / ALL modes. Playback itself
+//! lives in music.rs so the drive's XA and CD-DA paths stay behind one owner.
+
+use crate::musicdata::TRACKS;
+use crate::*;
+
+static mut MODE: u8 = music::MODE_ONCE;
+
+const MODES: [&str; 3] = ["MODE: ONCE", "MODE: LOOP", "MODE: ALL"];
+
+
+#[inline(never)]
+#[optimize(size)]
+pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
+    settle_gpu();
+    music::jukebox_menu_open();
+    let mut cd = music::audio_cd_tracks();
+    let mut sel = 0usize;
+    let mut prev = poll_pad().buttons;
+    let mut frame = 0u32;
+    let (mut ru, mut rd) = (0u16, 0u16);
+    const ROWS: usize = 11;
+    let mut buf = [0u8; 24];
+
+    loop {
+        sfx::tick();
+        music::tick();
+        frame = frame.wrapping_add(1);
+        if frame == 1 || frame % 45 == 0 {
+            cd = music::audio_cd_tracks();
+        }
+        let pad = poll_pad().buttons;
+        let cd_count = match cd {
+            Some((first, last)) if last >= first => (last - first + 1) as usize,
+            _ => 0,
+        };
+        let total = TRACKS.len() + cd_count;
+        if sel >= total {
+            sel = total - 1;
+        }
+        let up = nav_repeat(pad.is_held(button::UP), &mut ru);
+        let down = nav_repeat(pad.is_held(button::DOWN), &mut rd);
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            break;
+        } else if pad.pressed_since(prev, button::SQUARE) {
+            let mode = unsafe { MODE };
+            let next = if mode >= music::MODE_ALL { 0 } else { mode + 1 };
+            unsafe { MODE = next };
+            music::jukebox_set_mode(next);
+            sfx::blip();
+        } else if pad.pressed_since(prev, button::TRIANGLE) {
+            music::jukebox_stop();
+            sfx::blip();
+        } else if up {
+            sel = if sel == 0 { total - 1 } else { sel - 1 };
+            sfx::blip();
+        } else if down {
+            sel = (sel + 1) % total;
+            sfx::blip();
+        } else if pad.pressed_since(prev, button::CROSS) {
+            let mode = unsafe { MODE };
+            if sel < TRACKS.len() {
+                music::jukebox_play(music::SRC_GAME, sel as u8, mode);
+            } else if let Some((first, last)) = cd {
+                let track = first + (sel - TRACKS.len()) as u8;
+                if track <= last {
+                    music::jukebox_play(music::SRC_CD, track, mode);
+                }
+            }
+            sfx::confirm();
+        }
+        prev = pad;
+        let top = list_window(total, ROWS, sel);
+
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        text_now(font, 20, 12, "JUKEBOX", white);
+        text_now(font, 20, 26, MODES[(unsafe { MODE } as usize).min(2)], amber);
+
+        let mut i = 0usize;
+        while i < ROWS && top + i < total {
+            let idx = top + i;
+            let y = 44 + i as i16 * 12;
+            if idx == sel {
+                rect_now(16, y - 2, 288, 11, 0x40, 0x70, 0xE0);
+            }
+            let colour = if idx == sel { white } else { grey };
+            let mut ln = 0usize;
+            if idx < TRACKS.len() {
+                push_bytes(&mut buf, &mut ln, b"SOUNDTRACK  ");
+                push_bytes(&mut buf, &mut ln, TRACKS[idx].name.as_bytes());
+            } else if let Some((first, _last)) = cd {
+                let track = first + (idx - TRACKS.len()) as u8;
+                push_bytes(&mut buf, &mut ln, b"AUDIO CD  TRACK ");
+                push_i32(&mut buf, &mut ln, track as i32);
+            }
+            if ln > 0 {
+                let row = unsafe {
+                    core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                        buf.as_ptr(),
+                        ln,
+                    ))
+                };
+                text_now(font, 28, y, row, colour);
+            }
+            i += 1;
+        }
+        if music::jukebox_playing().is_some() {
+            text_now(font, 20, 188, "NOW PLAYING", amber);
+        } else if cd.is_none() {
+            text_now(font, 20, 188, "AUDIO CD: INSERT DISC", grey);
+        }
+        text_now(font, 4, 204, "X: PLAY  SQUARE: MODE  T: STOP  O: BACK", white);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+    music::jukebox_menu_close();
+}

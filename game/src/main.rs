@@ -38,6 +38,7 @@ mod flame;
 mod grid;
 mod hand;
 mod inv;
+mod jukebox;
 #[cfg(not(any(
     feature = "block-lab",
     feature = "music-lab",
@@ -349,6 +350,8 @@ const RSTORCH: u8 = 102;
 const LEVER: u8 = 103;
 /// The arm of an extended piston: a block in the world, never an item.
 const PISTON_HEAD: u8 = 104;
+/// Crafted music player: plays the soundtrack or an inserted audio CD.
+const JUKEBOX: u8 = 105;
 
 #[inline]
 fn is_portal(b: u8) -> bool {
@@ -844,7 +847,7 @@ pub(crate) fn tier_full(p: &Player, out: u8, tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 50] = [
+const PLACEABLE: [u8; 51] = [
     GRASS,
     DIRT,
     STONE,
@@ -877,6 +880,7 @@ const PLACEABLE: [u8; 50] = [
     CRAFT_TABLE,
     CHEST,
     FURNACE,
+    JUKEBOX,
     ENCHANT,
     BED,
     WIRE,
@@ -2374,7 +2378,7 @@ struct Recipe {
     label: &'static str,
 }
 
-const RECIPES: [Recipe; 58] = [
+const RECIPES: [Recipe; 59] = [
     Recipe {
         in_item: [PLANK, 0],
         in_qty: [4, 0],
@@ -2414,6 +2418,15 @@ const RECIPES: [Recipe; 58] = [
         out: CHEST,
         out_qty: 1,
         label: "CHEST",
+    },
+    // Java's jukebox: eight planks around a diamond.
+    Recipe {
+        in_item: [PLANK, DIAMOND_ORE],
+        in_qty: [8, 1],
+        n_in: 2,
+        out: JUKEBOX,
+        out_qty: 1,
+        label: "JUKEBOX",
     },
     // Java: 3 cobble -> 6 slabs, 4 planks + 2 sticks -> 3 fences.
     Recipe {
@@ -3820,6 +3833,10 @@ fn main() {
                             inv::container_open();
                             sfx::chest_open();
                         }
+                    } else if tb == JUKEBOX {
+                        used = true;
+                        jukebox::open(&font, &mut fb);
+                        previous = poll_pad().buttons;
                     } else if bstate::is_bed(tb) {
                         used = true;
                         use_bed(pick.bx, pick.by, pick.bz, day);
@@ -4005,6 +4022,8 @@ fn main() {
                                 chest_remove(pick.bx, pick.by, pick.bz);
                             } else if tb == FURNACE {
                                 furn_remove(pick.bx, pick.by, pick.bz);
+                            } else if tb == JUKEBOX {
+                                music::jukebox_stop();
                             }
                             set_block_i32(pick.bx, pick.by, pick.bz, AIR);
                             record_edit(pick.bx, pick.by, pick.bz, AIR);
@@ -5796,7 +5815,9 @@ fn immediate_text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     text_now(font, x, y, line, color);
 }
 
-fn push_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn push_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
     let mut i = 0;
     while i < bytes.len() {
         unsafe {
@@ -5807,7 +5828,9 @@ fn push_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
     }
 }
 
-fn push_i32(buf: &mut [u8], at: &mut usize, v: i32) {
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn push_i32(buf: &mut [u8], at: &mut usize, v: i32) {
     let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
     let bytes = psx_math::fmt::i32_dec(&mut digits, v).as_bytes();
     push_bytes(buf, at, bytes);
@@ -6087,6 +6110,7 @@ fn reset_chunks_now(
         return;
     }
     settle_gpu();
+    music::jukebox_stop();
     mob::reset();
     clear_world_entities();
     torch_forget();
@@ -6133,6 +6157,7 @@ fn load_game(
     slot: u8,
 ) -> Result<(), save::LoadError> {
     settle_gpu();
+    music::jukebox_stop();
     let mut failure = save::LoadError::Missing;
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
@@ -6197,6 +6222,7 @@ fn load_game(
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
+    music::jukebox_stop();
     loading::set_kind(match dim {
         world::DIM_INFERNO => loading::Kind::Inferno,
         world::DIM_VOID => loading::Kind::Void,
@@ -13421,7 +13447,7 @@ fn is_pushable(b: u8) -> bool {
         && !bstate::piston_extended(b)
         && !matches!(
             k,
-            PISTON_HEAD | CHEST | FURNACE | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
+            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
         )
 }
 
@@ -13440,7 +13466,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         LEAVES | SNOW | BED => 20,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE => 300,
         GLASS | LUMISTONE => 30,
-        CHEST | CRAFT_TABLE => 250,
+        CHEST | CRAFT_TABLE | JUKEBOX => 250,
         PLANK | FENCE | DOOR_C => 300,
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
@@ -13802,6 +13828,10 @@ fn face_tile(block: u8, dir: usize) -> u8 {
             _ => tex::T_CRAFT_SIDE,
         },
         FURNACE => tex::T_STONE,
+        JUKEBOX => match dir {
+            2 | 3 => tex::T_PLANK,
+            _ => tex::T_JUKEBOX,
+        },
         BED => match dir {
             2 => tex::T_BED_FOOT,
             3 => tex::T_PLANK,
@@ -14181,6 +14211,7 @@ fn block_name(block: u8) -> &'static str {
         SNOW => "SNOW",
         GLASS => "GLASS",
         CHEST => "CHEST",
+        JUKEBOX => "JUKEBOX",
         CRAFT_TABLE => "CRAFT TABLE",
         FURNACE => "FURNACE",
         BED => "BED",
@@ -14578,7 +14609,7 @@ fn block_hardness100(block: u8) -> i32 {
         GRASS | CLAY => 60,
         WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
-        WOOD | PLANK | COBBLE | BRICK | FENCE => 200,
+        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
         CHEST | CRAFT_TABLE => 250,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
@@ -14724,7 +14755,7 @@ fn tool_for(block: u8) -> u8 {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
         | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | BED => TOOL_AXE,
+        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | DOOR_C | LADDER | BED => TOOL_AXE,
         GRASS | DIRT | SAND | SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
         _ => TOOL_NONE,
     }

@@ -24,11 +24,11 @@ fn main() {
     let ram_size = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("ram-size.ld");
     // BOOT_STACK_OVERRIDE is the boot-time stack budget the linker's .boot fit
     // check reserves. The boot chain (the two movers, _start, main's 0x588
-    // frame, show_intro and the splash's 0x5000 stack) reaches about 0x5700
-    // below STACK_INIT, so 0x6800 keeps comfortable margin while leaving the
-    // shipping image enough room for .boot at __bss_end. The plain unprofiled
-    // link is never run for the splash, so it gets the overrides below.
-    let mut overrides = format!("RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = 0x6800;\n");
+    // frame, show_intro and the splash's ~0x4600 stack) reaches about 0x5000
+    // below STACK_INIT; 0x5400 keeps ~1 KB margin while leaving the shipping
+    // image room for .boot at __bss_end. The plain unprofiled link is never run
+    // for the splash, so it gets the overrides below.
+    let mut overrides = format!("RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = 0x5400;\n");
     // A feature build (the gate disc's `receipts`, the labs) adds to .bss, and its unprofiled twin
     // (the driver sets PSOXIDE_LINK_ELF for it) no longer fits the image: that twin is only read to
     // bind the profile and is never run, so it gets a smaller stack reserve and boot stack. The
@@ -37,8 +37,9 @@ fn main() {
     // fits either; it is never run, so it takes the same smaller reserve.
     if std::env::var_os("PSOXIDE_LINK_ELF").is_some() {
         // The twin is never run, so the splash's stack floor means nothing to it either.
-        // The twin is never run, so the splash's stack floor means nothing to it either.
-        let (boot, reserve) = (0x1000, 0x1000);
+        // Put its boot sections right below the core window; the twin is only a
+        // profile-binding link and never executes.
+        let (boot, reserve) = (0x0, 0x1000);
         overrides = format!(
             "RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = {boot:#X};\nSTACK_RESERVE_OVERRIDE = {reserve:#X};\n__psx_splash_stack_bytes = 0;\n"
         );

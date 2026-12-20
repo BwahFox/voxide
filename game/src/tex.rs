@@ -17,7 +17,7 @@ const TILES_PER_ROW: usize = 16;
 // per tile stack one row apart, so 112 tiles reach y=479 and 128 would reach
 // y=511, the floor of VRAM. Everything here stays clear of the framebuffers
 // (x<320) and the font page (x=320).
-pub const TILE_COUNT: usize = 126;
+pub const TILE_COUNT: usize = 127;
 const ATLAS_W: usize = TILE * TILES_PER_ROW; // 256 texels wide
 
 // Tile indices into the shared page. Row 0 = tiles 0..15, row 1 = 16..31.
@@ -212,6 +212,7 @@ pub const T_RSTORCH_OFF: u8 = 122; // and dark
 pub const T_LADDER_W: u8 = 123; // ladder rails and rungs with see-through gaps
 pub const T_I_LEVER: u8 = 124; // lever icon
 pub const T_I_RSTORCH: u8 = 125; // redstone torch icon
+pub const T_JUKEBOX: u8 = 126; // jukebox cabinet with a record slot and note
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -702,6 +703,15 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[11] = (52, 34, 18); // lid seam
             p[12] = (158, 158, 166); // latch
             p[13] = (94, 94, 102); // latch shadow
+        }
+        T_JUKEBOX => {
+            fill(&mut p, 0, (178, 128, 64), (128, 88, 44), 10); // cabinet planks
+            p[10] = (72, 48, 26); // frame
+            p[11] = (36, 24, 14); // record slot / slot well
+            p[12] = (158, 158, 166); // metal trim
+            p[13] = (94, 94, 102); // metal shade
+            p[14] = (238, 226, 150); // record label / note
+            p[15] = (52, 36, 20); // dark recess
         }
         T_CRAFT_TOP => {
             fill(&mut p, 0, (204, 158, 96), (162, 118, 64), 11); // worn tabletop
@@ -1424,6 +1434,33 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             } else {
                 clampu((hash(xi, yi, 40) % 6) as i32 + (y as i32 / 8), 0, 9)
             }
+        }
+        T_JUKEBOX => {
+            if x == 0 || x == 15 || y == 0 || y == 15 {
+                return 10; // cabinet frame
+            }
+            let dx = x as i32 - 8;
+            let dy = y as i32 - 6;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 20 {
+                if d2 <= 4 {
+                    return 14; // record label
+                }
+                if d2 >= 13 && dx + dy < 0 {
+                    return 12; // highlight on the record/disc
+                }
+                return 11;
+            }
+            if (4..=11).contains(&x) && (12..=14).contains(&y) {
+                return if y == 12 {
+                    12
+                } else if y == 14 {
+                    13
+                } else {
+                    15
+                };
+            }
+            clampu((hash(xi, yi, 41) % 6) as i32 + (y as i32 / 8), 0, 9)
         }
         T_CRAFT_TOP => {
             if x == 0 || x == 15 || y == 0 || y == 15 {
