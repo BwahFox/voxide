@@ -38,6 +38,20 @@ mod flame;
 mod grid;
 mod hand;
 mod inv;
+#[cfg(not(any(
+    feature = "block-lab",
+    feature = "music-lab",
+    feature = "save-lab",
+    feature = "torch-lab"
+)))]
+mod intro;
+#[cfg(not(any(
+    feature = "block-lab",
+    feature = "music-lab",
+    feature = "save-lab",
+    feature = "torch-lab"
+)))]
+mod introdata;
 mod light;
 mod loading;
 mod menu_tree;
@@ -5238,7 +5252,9 @@ fn wait_vblank() {
     interrupts::wait_vblank();
 }
 
-/// Boot intro: the SDK's splash. Any face button skips it. It runs from `.boot` (build.rs).
+/// Boot intro: Purring Cat Studios' logo first, then the SDK splash crediting
+/// the original project. Any face button skips either. Both run from `.boot`
+/// (build.rs).
 #[cfg(not(any(
     feature = "block-lab",
     feature = "music-lab",
@@ -5251,11 +5267,13 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     let mut dma = unsafe { GpuDma::steal() };
     let gpu = Gpu::from_dma_mut(&mut dma);
     let mut buffers = DoubleBuffer::new(Resolution::R320X240);
+    let brightness = unsafe { SETTINGS_PROFILE.brightness };
+    intro::play(gpu, &mut buffers, brightness);
     let font = psx_splash::show_keeping_font(
         gpu,
         &mut buffers,
         "Original project by Bonnie Studios",
-        unsafe { SETTINGS_PROFILE.brightness },
+        brightness,
         || poll_pad().buttons,
     );
     // The game's own buffer tracking follows the splash's last swap.

@@ -146,7 +146,7 @@ pack:
 		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
-		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA)),--xa-file "$(xa)")
+		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)")
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).
 # This cooks them into assets/music/MUSIC<n>.XA and game/src/musicdata.rs, which
