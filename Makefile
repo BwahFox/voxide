@@ -54,9 +54,17 @@ help:
 # lock pins, under target/.
 SDK_REV    := $(shell sed -n '/"sdk": *{/,/"revision"/s/.*"revision": *"\([0-9a-f]*\)".*/\1/p' "$(ROOT)/components.lock.json")
 COMPONENTS := $(ROOT)/target/psoxide-components/$(SDK_REV)
-PSOXIDE_FROM ?=
+# A sibling PSoXide working tree (the local optimization fork) overrides the
+# pinned revision. It is re-hydrated only when its files are newer than the
+# hydrated copy, so ordinary builds don't copy the SDK every time.
+LOCAL_PSOXIDE := $(patsubst %/Cargo.toml,%,$(firstword $(wildcard $(ROOT)/../PSoXide-voxide/Cargo.toml)))
+PSOXIDE_FROM ?= $(LOCAL_PSOXIDE)
 psoxide:
-	@if [ -n "$(PSOXIDE_FROM)" ]; then \
+	@if [ -n "$(PSOXIDE_FROM)" ] && [ -f "$(PSOXIDE)/.psoxide-source" ] && \
+		[ "$$(cat "$(PSOXIDE)/.psoxide-source")" = "local:$$(cd "$(PSOXIDE_FROM)" && pwd)" ] && \
+		[ -z "$$(find "$(PSOXIDE_FROM)" \( -name .git -o -name target -o -name build -o -name captures -o -name dist -o -name data \) -prune -o -type f -newer "$(PSOXIDE)/.psoxide-source" -print -quit)" ]; then \
+		echo "psoxide-link: local fork already hydrated at $(PSOXIDE)"; \
+	elif [ -n "$(PSOXIDE_FROM)" ]; then \
 		cargo run -q --manifest-path "$(PSOXIDE_FROM)/tools/psoxide-link/Cargo.toml" --bin psoxide-link -- \
 			--from "$(PSOXIDE_FROM)" --into "$(PSOXIDE)"; \
 	else \
@@ -121,6 +129,10 @@ endif
 # `make pack PACK_EXE=x PACK_OUT=y.bin` wraps any exe in the game's disc image.
 PACK_EXE ?= $(EXE)
 PACK_OUT ?= $(DIST)/voxide.bin
+# Optional local PS1 system-area source (first 16 sectors: PS logo + license
+# screen), e.g. your own PS1 disc image or an extracted 16-sector file. It is
+# read at pack time and never committed; empty builds the unlicensed disc.
+SYSTEM_AREA ?=
 # `--diag` for the gate disc: its executable carries the result receipts (a diagnostic build).
 PACK_FLAGS ?=
 pack:
@@ -131,6 +143,7 @@ pack:
 		--volume VOXIDE \
 		--scenes "$(ROOT)/scenes.manifest" \
 		--core-image "$(PSOXIDE)/sdk/crates/psx-core/prebuilt/psx-core.bin" \
+		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
 		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA)),--xa-file "$(xa)")

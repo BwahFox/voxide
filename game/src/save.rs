@@ -33,11 +33,9 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
 const VERSION: u16 = 16;
-/// BIOS file names: region+product code + label, 20 ASCII chars max. A save
-/// is written under the name the card does not hold yet and the old one is
-/// deleted after it, so pulling the card mid-save leaves the last save
-/// whole (Java keeps level.dat_old for the same reason). Older builds
-/// only ever wrote the first name.
+/// BIOS file names: region+product code + label, 20 ASCII chars max. New saves
+/// overwrite the slot they already use in place (no second full copy); the
+/// second name is kept for reading and cleaning up saves from older builds.
 const FILE_NAME: &str = "BESLES-00000VOXIDE01";
 const FILE_NAME_B: &str = "BESLES-00000VOXIDE02";
 /// Human-readable label shown by the console's memory-card manager.
@@ -202,6 +200,30 @@ pub struct Space {
 fn is_world_file(name: &[u8]) -> bool {
     NAMES.iter().any(|n| n.as_bytes() == name)
         || REGION_NAMES.iter().flatten().any(|n| n.as_bytes() == name)
+}
+
+/// Erase every world file (both main copies and all region files) from the
+/// card, leaving settings and other games' files alone. Called when a new world
+/// is confirmed, so the old world is gone before the new one begins. False
+/// leaves the card as it was found.
+#[inline(never)]
+#[optimize(size)]
+pub fn erase_world() -> bool {
+    let mut c = card();
+    match c.is_formatted() {
+        Ok(true) => {}
+        _ => return false,
+    }
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
+    let Ok(n) = c.list(&mut list) else {
+        return false;
+    };
+    for e in &list[..n] {
+        if is_world_file(e.name().as_bytes()) && c.delete(e.name()).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 #[inline(never)]
@@ -710,7 +732,9 @@ fn start(p: &Player, day: u32, with_region: bool) {
             buf[4..8].copy_from_slice(&[r as u8, 0, 0, 0]);
             put_i32(buf, 8, crate::world::seed_extra());
             REGION_LEN = REGION_HDR + EDITS.write_packed(&mut buf[REGION_HDR..]);
-            NEXT[r] = if TABLE[r] == 1 { 2 } else { 1 };
+            // Keep the file's current name/slot and replace it in place; only
+            // a file never saved before takes the first slot.
+            NEXT[r] = if TABLE[r] == 0 { 1 } else { TABLE[r] };
             BUF[OFF_REGION + 2 + r] = NEXT[r];
         }
         WRONG_CARD = false;
@@ -880,17 +904,18 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             }
         }
     }
-    // The file this session's save lives in, if any: the one it loaded or
-    // last wrote, else the one on the card (the first if both are).
+    // The file this session's save lives in, if any: keep using the same slot
+    // and replace it in place rather than alternating A/B copies.
     let cur = match unsafe { CUR_SLOT } {
         Some(s) if have[s as usize] => Some(s),
         _ if have[0] => Some(0),
         _ if have[1] => Some(1),
         _ => None,
     };
-    let mut target = cur.map_or(0, |c| c ^ 1);
-    // A new world replaces the card's old one. It is written first and the old
-    // one deleted after, unless there is no room to hold both.
+    let mut target = cur.unwrap_or(0);
+    // A new world replaces the card's old one. In the cramped case there is no
+    // room even for the old files alongside the new save, so free them first;
+    // otherwise overwrite the names in place and clean up stale files after.
     let blocks = |len: usize| (len + 256).div_ceil(8192);
     let need = blocks(main.len()) + if part.is_empty() { 0 } else { blocks(part.len()) };
     if !owned && psx_mc::DATA_BLOCKS - used < need {
@@ -910,16 +935,9 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     }
     if !part.is_empty() {
         let s = next[region] as usize - 1;
-        if held[region][s] {
-            card.delete(REGION_NAMES[region][s])?;
-        }
-        card.write(REGION_NAMES[region][s], FILE_TITLE, part)?;
-        held[region][s] = false;
+        card.write_in_place(REGION_NAMES[region][s], FILE_TITLE, part)?;
     }
-    if have[target as usize] {
-        card.delete(NAMES[target as usize])?;
-    }
-    card.write(NAMES[target as usize], FILE_TITLE, main)?;
+    card.write_in_place(NAMES[target as usize], FILE_TITLE, main)?;
     for s in 0..2 {
         if have[s] && s != target as usize {
             card.delete(NAMES[s])?;
