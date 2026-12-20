@@ -32,7 +32,10 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 16;
+const VERSION: u16 = 17;
+/// The world's display name: eight ASCII bytes, padded with spaces.
+pub const NAME_BYTES: usize = 8;
+static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
 /// BIOS file names: region+product code + label, 20 ASCII chars max.
 /// Worlds use `BESLES-00000VOXIDE01` .. `...99`; old builds used 01/02 as an
 /// A/B pair, and both still read as ordinary worlds. Each world is replaced
@@ -183,8 +186,12 @@ pub fn set_world(regions: u8) {
         REGIONS = regions;
         REGION = 0;
         TABLE = [0; FILES];
+        NEXT = [0; FILES];
         OWNED = false;
         EDITS.held_back = 0;
+        CUR_SLOT = None;
+        TARGET = 0;
+        CUR_NAME = *b"WORLD   ";
     }
 }
 /// The edit file that holds `dim`'s edits while the player is in this region.
@@ -239,6 +246,36 @@ fn is_world_file(name: &[u8]) -> bool {
 pub struct WorldEntry {
     pub slot: u8,
     pub blocks: u8,
+    pub name: [u8; NAME_BYTES],
+}
+
+fn default_world_name(slot: u8) -> [u8; NAME_BYTES] {
+    let n = slot as usize + 1;
+    [
+        b'W',
+        b'O',
+        b'R',
+        b'L',
+        b'D',
+        b' ',
+        b'0' + (n / 10) as u8,
+        b'0' + (n % 10) as u8,
+    ]
+}
+
+fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
+    let mut i = 0;
+    while i < NAME_BYTES {
+        if !(0x20..=0x7E).contains(&name[i]) {
+            name[i] = b' ';
+        }
+        i += 1;
+    }
+    name
+}
+
+pub fn set_world_name(name: &[u8; NAME_BYTES]) {
+    unsafe { CUR_NAME = clean_name(*name) };
 }
 
 /// All saved worlds the card directory lists, plus its free block count.
@@ -256,7 +293,11 @@ pub fn worlds() -> Worlds {
     let mut out = Worlds {
         card: false,
         count: 0,
-        entries: [WorldEntry { slot: 0, blocks: 0 }; WORLD_CAP],
+        entries: [WorldEntry {
+            slot: 0,
+            blocks: 0,
+            name: *b"WORLD   ",
+        }; WORLD_CAP],
         free: 0,
     };
     let mut c = card();
@@ -271,17 +312,36 @@ pub fn worlds() -> Worlds {
         return out;
     };
     let mut used = 0usize;
-    for e in &list[..n] {
-        used += e.blocks as usize;
-        if let Some(slot) = world_slot_of(e.name()) {
+    let mut i = 0;
+    while i < n {
+        used += list[i].blocks as usize;
+        if let Some(slot) = world_slot_of(list[i].name()) {
             if out.count < WORLD_CAP {
+                let mut name = default_world_name(slot);
+                let buf = unsafe { &mut BUF[..] };
+                if let Ok(len) = c.read(list[i].name(), buf) {
+                    let len = len.min(buf.len());
+                    if readable_seq(len).is_some() {
+                        let ver = if len >= 6 && buf[..4] == MAGIC {
+                            get_u16(buf, 4)
+                        } else {
+                            1
+                        };
+                        if ver >= 17 && len >= OFF_NAME + NAME_BYTES {
+                            name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+                            name = clean_name(name);
+                        }
+                    }
+                }
                 out.entries[out.count] = WorldEntry {
                     slot,
-                    blocks: e.blocks,
+                    blocks: list[i].blocks,
+                    name,
                 };
                 out.count += 1;
             }
         }
+        i += 1;
     }
     out.free = psx_mc::DATA_BLOCKS.saturating_sub(used);
     out
@@ -388,7 +448,8 @@ const fn layout(version: u16) -> Layout {
         + if world { WORLD_BYTES } else { 0 }
         + if weather { WEATHER_BYTES } else { 0 }
         + if equip { EQUIP_BYTES } else { 0 }
-        + if version >= 15 { REGION_BYTES } else { 0 };
+        + if version >= 15 { REGION_BYTES } else { 0 }
+        + if version >= 17 { NAME_BYTES } else { 0 };
     Layout {
         extras,
         dim: version >= 5,
@@ -417,6 +478,7 @@ const OFF_EQUIP: usize = OFF_WEATHER + WEATHER_BYTES;
 const EQUIP_BYTES: usize = 24;
 const OFF_REGION: usize = OFF_EQUIP + EQUIP_BYTES;
 const REGION_BYTES: usize = 8;
+const OFF_NAME: usize = OFF_REGION + REGION_BYTES;
 
 /// What a save says about the world itself, for the caller to rebuild it.
 pub struct WorldMeta {
@@ -661,6 +723,7 @@ fn serialize(p: &Player, day: u32) -> usize {
         buf[OFF_REGION] = REGIONS;
         buf[OFF_REGION + 1] = REGION;
         buf[OFF_REGION + 2..OFF_REGION + 2 + FILES].copy_from_slice(&*core::ptr::addr_of!(TABLE));
+        buf[OFF_NAME..OFF_NAME + NAME_BYTES].copy_from_slice(&*core::ptr::addr_of!(CUR_NAME));
     }
 
     let mut off = CUR.hdr;
@@ -1170,11 +1233,21 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
         }
         Some((dim, meta))
     };
+    let mut loaded_name = default_world_name(slot);
+    if out.is_some() {
+        let buf = unsafe { &BUF[..] };
+        if len >= 6 && buf[..4] == MAGIC && get_u16(buf, 4) >= 17 && len >= OFF_NAME + NAME_BYTES {
+            loaded_name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+        }
+        loaded_name = clean_name(loaded_name);
+    }
     unsafe {
         SAVE_SEQ = seq;
         CUR_SLOT = Some(slot);
+        if out.is_some() {
+            CUR_NAME = loaded_name;
+        }
     }
-    // (slot is the world slot passed in; see world_name.)
     if out.is_some() {
         unsafe {
             REGIONS = regions;

@@ -281,14 +281,23 @@ pub fn input(
             let Some((player, day)) = world else {
                 return Out::None;
             };
-            match load_game(player, day, fb, font) {
-                Ok(true) => {
+            let probe = save::probe();
+            if !matches!(probe, save::Probe::Save) {
+                unsafe {
+                    OPT_MSG = match probe {
+                        save::Probe::NoCard => "NO MEMORY CARD IN SLOT 1",
+                        _ => "NO SAVE ON THIS CARD",
+                    };
+                }
+                return Out::None;
+            }
+            let Some(slot) = crate::worldlist::pick_load(font, fb) else {
+                return Out::None;
+            };
+            match load_game(player, day, fb, font, slot) {
+                Ok(()) => {
                     unsafe { OPT_MSG = "LOADED" };
                     Out::Loaded
-                }
-                Ok(false) => {
-                    unsafe { OPT_MSG = "" };
-                    Out::None
                 }
                 Err(error) => {
                     unsafe { OPT_MSG = error.message() };

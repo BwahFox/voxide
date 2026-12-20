@@ -1,7 +1,24 @@
-//! The LOAD WORLD picker: every saved world the card holds, with load and
-//! delete. Saves are independent slots named VOXIDE01..99.
+//! The unified WORLDS screen: saved worlds (with names) plus CREATE NEW WORLD,
+//! and the create screen with name, seed and Endless/128x128 mode.
 
+use crate::save::NAME_BYTES;
 use crate::*;
+use psx_osk::{Action as OskAction, Direction, Keyboard, Palette};
+
+/// What the worlds menu chose.
+pub enum Action {
+    None,
+    Load(u8),
+    Create(WorldCreate),
+}
+
+pub struct WorldCreate {
+    pub name: [u8; NAME_BYTES],
+    pub seed: i32,
+    pub regions: u8,
+}
+
+const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
 
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
@@ -19,41 +36,302 @@ fn put_dec(buf: &mut [u8], at: &mut usize, v: usize) {
     }
 }
 
-fn make_buf(prefix: &[u8], num: usize, suffix: &[u8], out: &mut [u8; 32]) -> usize {
-    let mut n = 0;
+fn put_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
     let mut i = 0;
-    while i < prefix.len() {
-        out[n] = prefix[i];
-        n += 1;
+    while i < bytes.len() {
+        buf[*at] = bytes[i];
+        *at += 1;
         i += 1;
     }
-    put_dec(out, &mut n, num);
-    i = 0;
-    while i < suffix.len() {
-        out[n] = suffix[i];
-        n += 1;
-        i += 1;
-    }
-    n
 }
 
-/// Pick a saved world to load, or None to back out. Square deletes the
-/// selected world after a confirmation.
+fn name_str(name: &[u8; NAME_BYTES]) -> &str {
+    let mut n = NAME_BYTES;
+    while n > 0 && (name[n - 1] == b' ' || name[n - 1] == 0) {
+        n -= 1;
+    }
+    if n == 0 {
+        return "WORLD";
+    }
+    unsafe { core::str::from_utf8_unchecked(&name[..n]) }
+}
+
+fn allowed_name(c: u8) -> bool {
+    (0x20..=0x7E).contains(&c)
+}
+
+fn allowed_seed(c: u8) -> bool {
+    c == b'-' || c.is_ascii_digit()
+}
+
+fn seed_value(bytes: &[u8], entropy: i32) -> Result<i32, ()> {
+    if bytes.is_empty() {
+        return Ok(entropy);
+    }
+    let (neg, start) = if bytes[0] == b'-' {
+        (true, 1)
+    } else {
+        (false, 0)
+    };
+    if start >= bytes.len() {
+        return Err(());
+    }
+    let mut v: i32 = 0;
+    let mut i = start;
+    while i < bytes.len() {
+        let d = bytes[i];
+        if !d.is_ascii_digit() {
+            return Err(());
+        }
+        v = v.checked_mul(10).ok_or(())?;
+        v = v.checked_add((d - b'0') as i32).ok_or(())?;
+        i += 1;
+    }
+    if neg {
+        v.checked_neg().ok_or(())
+    } else {
+        Ok(v)
+    }
+}
+
+/// Edit one text field with the on-screen keyboard; returns None on cancel.
+fn edit_field(
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+    label: &str,
+    initial: &[u8],
+    max: usize,
+    allowed: fn(u8) -> bool,
+) -> Option<([u8; 12], usize)> {
+    let mut buf = [0u8; 12];
+    let mut len = initial.len().min(max);
+    let mut i = 0;
+    while i < len {
+        buf[i] = initial[i];
+        i += 1;
+    }
+    let mut kb = Keyboard::new();
+    let mut prev = poll_pad().buttons;
+    let (mut rl, mut rr, mut ru, mut rd) = (0u16, 0u16, 0u16, 0u16);
+    loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        }
+        if crate::nav_repeat(pad.is_held(button::LEFT), &mut rl) {
+            kb.step(Direction::Left);
+            sfx::blip();
+        }
+        if crate::nav_repeat(pad.is_held(button::RIGHT), &mut rr) {
+            kb.step(Direction::Right);
+            sfx::blip();
+        }
+        if crate::nav_repeat(pad.is_held(button::UP), &mut ru) {
+            kb.step(Direction::Up);
+            sfx::blip();
+        }
+        if crate::nav_repeat(pad.is_held(button::DOWN), &mut rd) {
+            kb.step(Direction::Down);
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            match kb.activate() {
+                OskAction::Insert(c) => {
+                    if allowed(c) && len < max {
+                        buf[len] = c;
+                        len += 1;
+                    }
+                    sfx::blip();
+                }
+                OskAction::Backspace => {
+                    if len > 0 {
+                        len -= 1;
+                    }
+                    sfx::blip();
+                }
+                OskAction::Commit => return Some((buf, len)),
+                OskAction::None => sfx::blip(),
+            }
+        }
+        prev = pad;
+        let white = (0xF0, 0xF0, 0xF0);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        text(font, 28, label, white);
+        let mut shown = [0u8; 13];
+        let mut sn = 0;
+        put_bytes(&mut shown, &mut sn, &buf[..len]);
+        shown[sn] = b'_';
+        sn += 1;
+        let val = unsafe { core::str::from_utf8_unchecked(&shown[..sn]) };
+        text(font, 52, val, white);
+        kb.draw(font, &Palette::GRAY, "X: TYPE  O: CANCEL");
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+/// The CREATE NEW WORLD form.
 #[inline(never)]
 #[optimize(size)]
-pub fn pick(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
+fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Option<WorldCreate> {
+    let mut name = *b"WORLD   ";
+    let mut seed = [0u8; 12];
+    let mut seed_len = 0usize;
+    let mut mode = 0usize;
+    let mut sel = 0usize;
+    let mut error = false;
+    let mut prev = poll_pad().buttons;
+    loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        }
+        if pad.pressed_since(prev, button::UP) {
+            sel = if sel == 0 { 4 } else { sel - 1 };
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::DOWN) {
+            sel = (sel + 1) % 5;
+            sfx::blip();
+        }
+        if sel == 2 && (pad.pressed_since(prev, button::LEFT) || pad.pressed_since(prev, button::RIGHT))
+        {
+            mode = 1 - mode;
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            match sel {
+                0 => {
+                    let mut n = NAME_BYTES;
+                    while n > 0 && name[n - 1] == b' ' {
+                        n -= 1;
+                    }
+                    if let Some((b, len)) = edit_field(font, fb, "WORLD NAME (8 CHARS)", &name[..n], NAME_BYTES, allowed_name) {
+                        name = [b' '; NAME_BYTES];
+                        let mut i = 0;
+                        while i < len {
+                            name[i] = b[i];
+                            i += 1;
+                        }
+                    }
+                    prev = poll_pad().buttons;
+                    continue;
+                }
+                1 => {
+                    if let Some((b, len)) = edit_field(font, fb, "SEED (BLANK = RANDOM)", &seed[..seed_len], 11, allowed_seed) {
+                        seed = b;
+                        seed_len = len;
+                    }
+                    prev = poll_pad().buttons;
+                    continue;
+                }
+                2 => {
+                    mode = 1 - mode;
+                    sfx::blip();
+                }
+                3 => match seed_value(&seed[..seed_len], entropy) {
+                    Ok(v) => {
+                        let (regions, _) = MODES[mode];
+                        return Some(WorldCreate {
+                            name,
+                            seed: v,
+                            regions,
+                        });
+                    }
+                    Err(()) => {
+                        error = true;
+                        sfx::blip();
+                    }
+                },
+                _ => return None,
+            }
+        }
+        prev = pad;
+
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        text(font, 14, "CREATE NEW WORLD", white);
+        let mut line = [0u8; 32];
+        let mut n = 0;
+        put_bytes(&mut line, &mut n, b"NAME: ");
+        put_bytes(&mut line, &mut n, name_str(&name).as_bytes());
+        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+        let c = if sel == 0 { white } else { grey };
+        if sel == 0 {
+            gpu::draw_rect_flat(34, 45, 252, 11, 0x40, 0x70, 0xE0);
+        }
+        font.draw_text(42, 48, s, c);
+
+        n = 0;
+        put_bytes(&mut line, &mut n, b"SEED: ");
+        if seed_len == 0 {
+            put_bytes(&mut line, &mut n, b"RANDOM");
+        } else {
+            put_bytes(&mut line, &mut n, &seed[..seed_len]);
+        }
+        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+        let c = if sel == 1 { white } else { grey };
+        if sel == 1 {
+            gpu::draw_rect_flat(34, 65, 252, 11, 0x40, 0x70, 0xE0);
+        }
+        font.draw_text(42, 68, s, c);
+
+        n = 0;
+        put_bytes(&mut line, &mut n, b"MODE: ");
+        put_bytes(&mut line, &mut n, MODES[mode].1.as_bytes());
+        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+        let c = if sel == 2 { white } else { grey };
+        if sel == 2 {
+            gpu::draw_rect_flat(34, 85, 252, 11, 0x40, 0x70, 0xE0);
+        }
+        font.draw_text(42, 88, s, c);
+
+        if sel == 3 {
+            gpu::draw_rect_flat(34, 117, 252, 13, 0x40, 0x70, 0xE0);
+        }
+        font.draw_text(126, 120, "CREATE WORLD", if sel == 3 { white } else { grey });
+        if sel == 4 {
+            gpu::draw_rect_flat(34, 145, 252, 13, 0x40, 0x70, 0xE0);
+        }
+        font.draw_text(146, 148, "BACK", if sel == 4 { white } else { grey });
+        if error {
+            text(font, 178, "SEED MUST BE A NUMBER", amber);
+        }
+        text(font, 224, "X: SELECT   O: BACK", white);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+/// Open the worlds menu. With `allow_create`, the first row creates a new
+/// world; saved worlds load on Cross and delete on Square.
+#[inline(never)]
+#[optimize(size)]
+pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
     crate::settle_gpu();
+    let mut list = save::worlds();
     let mut sel = 0usize;
     let mut confirm = false;
     let mut failed = false;
     let mut prev = poll_pad().buttons;
     loop {
-        let list = save::worlds();
-        if list.count == 0 {
-            return None;
+        let create_rows = allow_create as usize;
+        let rows = list.count + create_rows;
+        if rows == 0 {
+            return Action::None;
         }
-        if sel >= list.count {
-            sel = list.count - 1;
+        if sel >= rows {
+            sel = rows - 1;
         }
         sfx::tick();
         music::tick();
@@ -64,9 +342,14 @@ pub fn pick(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                 failed = false;
                 sfx::blip();
             } else if pad.pressed_since(prev, button::CROSS) {
-                if save::delete_world(list.entries[sel].slot) {
+                let slot = list.entries[sel - create_rows].slot;
+                if save::delete_world(slot) {
                     confirm = false;
                     failed = false;
+                    list = save::worlds();
+                    if sel >= list.count + create_rows {
+                        sel = (list.count + create_rows).saturating_sub(1);
+                    }
                     sfx::blip();
                 } else {
                     failed = true;
@@ -75,16 +358,25 @@ pub fn pick(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
             }
         } else if pad.pressed_since(prev, button::CIRCLE) {
             sfx::blip();
-            return None;
+            return Action::None;
         } else if pad.pressed_since(prev, button::UP) {
-            sel = if sel == 0 { list.count - 1 } else { sel - 1 };
+            sel = if sel == 0 { rows - 1 } else { sel - 1 };
             sfx::blip();
         } else if pad.pressed_since(prev, button::DOWN) {
-            sel = (sel + 1) % list.count;
+            sel = (sel + 1) % rows;
             sfx::blip();
         } else if pad.pressed_since(prev, button::CROSS) {
-            return Some(list.entries[sel].slot);
-        } else if pad.pressed_since(prev, button::SQUARE) {
+            if allow_create && sel == 0 {
+                if let Some(w) = create_screen(font, fb, entropy) {
+                    sfx::confirm();
+                    return Action::Create(w);
+                }
+                prev = poll_pad().buttons;
+                continue;
+            }
+            let slot = list.entries[sel - create_rows].slot;
+            return Action::Load(slot);
+        } else if pad.pressed_since(prev, button::SQUARE) && (!allow_create || sel > 0) {
             confirm = true;
             failed = false;
             sfx::blip();
@@ -96,8 +388,12 @@ pub fn pick(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
         let amber = (0xFF, 0xD0, 0x60);
         gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
         if confirm {
+            let name = name_str(&list.entries[sel - create_rows].name);
             let mut line = [0u8; 32];
-            let n = make_buf(b"DELETE WORLD ", list.entries[sel].slot as usize + 1, b"?", &mut line);
+            let mut n = 0;
+            put_bytes(&mut line, &mut n, b"DELETE ");
+            put_bytes(&mut line, &mut n, name.as_bytes());
+            put_bytes(&mut line, &mut n, b"?");
             let title = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
             text(font, 48, title, white);
             text(font, 80, "THIS CANNOT BE UNDONE.", amber);
@@ -107,36 +403,63 @@ pub fn pick(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
             text(font, 190, "X: DELETE", white);
             text(font, 202, "O: BACK", white);
         } else {
-            text(font, 12, "LOAD WORLD", white);
-            let mut slot = 0;
+            text(font, 12, "WORLDS", white);
+            let mut slot = 0usize;
             while slot < list.count {
-                let y = 32 + slot as i16 * 12;
-                if slot == sel {
+                let r = slot + create_rows;
+                let y = 32 + r as i16 * 12;
+                if r == sel {
                     gpu::draw_rect_flat(34, y - 2, 252, 11, 0x40, 0x70, 0xE0);
                 }
                 let mut line = [0u8; 32];
-                let n = make_buf(b"WORLD ", list.entries[slot].slot as usize + 1, b"", &mut line);
+                let mut n = 0;
+                let num = list.entries[slot].slot as usize + 1;
+                line[n] = b'0' + (num / 10) as u8;
+                line[n + 1] = b'0' + (num % 10) as u8;
+                line[n + 2] = b' ';
+                n += 3;
+                put_bytes(&mut line, &mut n, name_str(&list.entries[slot].name).as_bytes());
                 let left = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-                let color = if slot == sel { white } else { grey };
+                let color = if r == sel { white } else { grey };
                 font.draw_text(42, y, left, color);
                 let mut right = [0u8; 16];
                 let mut rn = 0;
                 put_dec(&mut right, &mut rn, list.entries[slot].blocks as usize);
-                let blk = b" BLOCKS";
-                let mut k = 0;
-                while k < blk.len() {
-                    right[rn] = blk[k];
-                    rn += 1;
-                    k += 1;
-                }
+                put_bytes(&mut right, &mut rn, b" BLOCKS");
                 let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
                 font.draw_text(278 - rn as i16 * 8, y, right, color);
                 slot += 1;
             }
-            text(font, 224, "X: LOAD  SQUARE: DELETE  O: BACK", white);
+            if allow_create {
+                if sel == 0 {
+                    gpu::draw_rect_flat(34, 30, 252, 11, 0x40, 0x70, 0xE0);
+                }
+                font.draw_text(
+                    42,
+                    32,
+                    "CREATE NEW WORLD",
+                    if sel == 0 { white } else { grey },
+                );
+            }
+            if allow_create && sel == 0 {
+                text(font, 224, "X: CREATE  O: BACK", white);
+            } else if rows == 0 {
+                text(font, 100, "NO SAVE ON THIS CARD", grey);
+                text(font, 224, "O: BACK", white);
+            } else {
+                text(font, 224, "X: LOAD  SQUARE: DELETE  O: BACK", white);
+            }
         }
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
+    }
+}
+
+/// Pick a saved world to load, or None to back out (the in-game menu path).
+pub fn pick_load(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
+    match menu(font, fb, 0, false) {
+        Action::Load(slot) => Some(slot),
+        _ => None,
     }
 }

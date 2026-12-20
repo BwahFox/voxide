@@ -984,6 +984,7 @@ pub static mut VOXIDE_SETTINGS_STATE: [u32; 21] =
 /// world around the player is set up, by the same `load_game` the game menu's
 /// LOAD WORLD runs.
 static mut TITLE_LOAD: bool = false;
+static mut TITLE_LOAD_SLOT: u8 = 0;
 /// What the title last found on the card, for the LOAD WORLD row.
 static mut TITLE_PROBE: save::Probe = save::Probe::NoCard;
 /// The save the title offered could not be read back: shown under the buttons
@@ -3204,20 +3205,14 @@ fn main() {
         // player back to a title that says so, rather than into a new world.
         if unsafe { TITLE_LOAD } {
             unsafe { TITLE_LOAD = false };
-            match load_game(&mut player, &mut day, &mut fb, &font) {
-                Ok(true) => {
-                    portal_dwell = PORTAL_IMMUNE;
-                    previous = poll_pad().buttons;
-                }
-                Ok(false) => {
-                    quit_to_title(&mut fb, &font, frame);
-                    continue;
-                }
-                Err(_) => {
-                    unsafe { TITLE_UNREADABLE = true };
-                    quit_to_title(&mut fb, &font, frame);
-                    continue;
-                }
+            let slot = unsafe { TITLE_LOAD_SLOT };
+            if load_game(&mut player, &mut day, &mut fb, &font, slot).is_ok() {
+                portal_dwell = PORTAL_IMMUNE;
+                previous = poll_pad().buttons;
+            } else {
+                unsafe { TITLE_UNREADABLE = true };
+                quit_to_title(&mut fb, &font, frame);
+                continue;
             }
         }
 
@@ -4496,8 +4491,8 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
-    // 0 = play, 1 = load world, 2 = new world, 3 = controls, 4 = settings, 5 = credits.
-    // Back from a save that would not read, the cursor waits on LOAD WORLD with the reason.
+    // 0 = play, 1 = worlds, 2 = controls, 3 = settings, 4 = credits.
+    // Back from a save that would not read, the cursor waits on WORLDS.
     let mut sel = unsafe { TITLE_UNREADABLE } as usize;
     let mut credits = 0u8; // the credits card is up, and its page (1 music, 2 the rest)
     let mut controls = false; // the controls card is up
@@ -4560,11 +4555,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             let up = pad.pressed_since(prev, button::UP);
             let down = pad.pressed_since(prev, button::DOWN);
             if up {
-                sel = (sel + 5) % 6;
+                sel = (sel + 4) % 5;
                 sfx::blip();
             }
             if down {
-                sel = (sel + 1) % 6;
+                sel = (sel + 1) % 5;
                 sfx::blip();
             }
             go = !up
@@ -4574,59 +4569,50 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;
         if go && sel == 1 {
-            // LOAD WORLD: X looks at the card again (it may have changed since
-            // the title came up), and leaves for the game with the load asked
-            // for. With nothing to load the row says why and the title stays;
-            // Start on such a row only blips, it does not go to the card.
-            if cross || title_load_reason().is_empty() {
-                unsafe {
-                    TITLE_PROBE = save::probe();
-                    TITLE_UNREADABLE = false;
+            match worldlist::menu(font, fb, t as i32 | 1, true) {
+                worldlist::Action::Load(slot) => {
+                    unsafe {
+                        TITLE_LOAD_SLOT = slot;
+                        TITLE_LOAD = true;
+                    }
+                    sfx::confirm();
+                    return;
+                }
+                worldlist::Action::Create(w) => {
+                    clear_world_entities();
+                    save::set_world(w.regions);
+                    save::set_world_name(&w.name);
+                    world::prepare_new_world(w.seed);
+                    let (bx, bz) = if SPAWN_GREEN {
+                        world::pick_spawn(SPAWN_BX, SPAWN_BZ)
+                    } else {
+                        (SPAWN_BX, SPAWN_BZ)
+                    };
+                    unsafe {
+                        WORLD_BX = bx;
+                        WORLD_BZ = bz;
+                        RESPAWN_BX = bx;
+                        RESPAWN_BZ = bz;
+                    }
+                    pocket_done = false;
+                    finish_world_gen(fb, font, &mut pocket_done);
+                    sfx::confirm();
+                    return;
+                }
+                worldlist::Action::None => {
+                    prev = poll_pad().buttons;
+                    continue;
                 }
             }
-            if title_load_reason().is_empty() {
-                unsafe { TITLE_LOAD = true };
-                sfx::confirm();
-                return;
-            }
-            sfx::blip();
         } else if go && sel == 2 {
-            sfx::confirm();
-            let Some(new_regions) = newworld::run(fb, font) else {
-                prev = poll_pad().buttons;
-                continue;
-            };
-            // NEW WORLD: reseed from the menu timing (honest entropy, the PS1
-            // has no clock) and let the pump regenerate behind the menu.
-            clear_world_entities();
-            save::set_world(new_regions);
-            world::prepare_new_world(t as i32 | 1);
-            let (bx, bz) = if SPAWN_GREEN {
-                world::pick_spawn(SPAWN_BX, SPAWN_BZ)
-            } else {
-                (SPAWN_BX, SPAWN_BZ)
-            };
-            unsafe {
-                WORLD_BX = bx;
-                WORLD_BZ = bz;
-                RESPAWN_BX = bx;
-                RESPAWN_BZ = bz;
-            }
-            pocket_done = false;
-            sfx::confirm();
-            // Regenerate behind the bar, then return to the menu over the
-            // fresh vista.
-            finish_world_gen(fb, font, &mut pocket_done);
-            prev = poll_pad().buttons;
-        } else if go && sel == 3 {
             controls = true;
             controls::open();
             sfx::confirm();
-        } else if go && sel == 4 {
+        } else if go && sel == 3 {
             settings = true;
             menus::open_title();
             sfx::confirm();
-        } else if go && sel == 5 {
+        } else if go && sel == 4 {
             credits = 1;
             sfx::confirm();
         } else if go {
@@ -4698,19 +4684,13 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if settings {
             menus::draw(&controls::Now, font);
         } else {
-            let can_load = title_load_reason().is_empty();
             menu_button_now(font, 108, "PLAY GAME", sel == 0, true);
-            menu_button_now(font, 128, "LOAD WORLD", sel == 1, can_load);
-            menu_button_now(font, 148, "NEW WORLD", sel == 2, true);
-            menu_button_now(font, 168, "CONTROLS", sel == 3, true);
-            menu_button_now(font, 188, "SETTINGS", sel == 4, true);
-            menu_button_now(font, 208, "CREDITS", sel == 5, true);
-            if sel == 1 && !can_load {
-                let why = title_load_reason();
-                // Right-aligned, clear of the version number at the left edge.
-                let x = SCREEN_W as i16 - 6 - why.len() as i16 * 8;
-                font.draw_text(x + 1, SCREEN_H as i16 - 11, why, (0x20, 0x10, 0x10));
-                font.draw_text(x, SCREEN_H as i16 - 12, why, (0xFF, 0xB8, 0x68));
+            menu_button_now(font, 128, "WORLDS", sel == 1, true);
+            menu_button_now(font, 148, "CONTROLS", sel == 2, true);
+            menu_button_now(font, 168, "SETTINGS", sel == 3, true);
+            menu_button_now(font, 188, "CREDITS", sel == 4, true);
+            if sel == 1 && unsafe { TITLE_UNREADABLE } {
+                font.draw_text(160, 204, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
             draw_splash_now(font, t);
             font.draw_text(6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
@@ -5897,13 +5877,8 @@ fn load_game(
     day: &mut u32,
     fb: &mut screen::Screen,
     font: &FontAtlas,
-) -> Result<bool, save::LoadError> {
-    if !matches!(save::probe(), save::Probe::Save) {
-        return Err(save::LoadError::Missing);
-    }
-    let Some(slot) = worldlist::pick(font, fb) else {
-        return Ok(false);
-    };
+    slot: u8,
+) -> Result<(), save::LoadError> {
     settle_gpu();
     let mut failure = save::LoadError::Missing;
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
@@ -5957,7 +5932,7 @@ fn load_game(
     mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
     player.vy = 0;
     player.fall_peak = player.y;
-    Ok(true)
+    Ok(())
 }
 
 /// Switch the chunk ring to `dim` around (bx, bz) behind the loading bar,
