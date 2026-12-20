@@ -116,7 +116,7 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
             let fits = NEED <= room(&space);
             text(font, 12, "NEW WORLD", white);
             text(font, 40, "128 X 128, WALLED.", white);
-            text(font, 56, "8192 CHANGES IN ALL.", grey);
+            text(font, 56, "7680 CHANGES IN ALL.", grey);
             text(font, 76, "NEEDS UP TO 04 OF 15 BLOCKS", white);
             draw_card(&space, NEED);
             text(font, 148, "GREEN: THIS WORLD   GREY: OTHER", grey);

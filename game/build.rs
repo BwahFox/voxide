@@ -39,7 +39,7 @@ fn main() {
     if std::env::var_os("PSOXIDE_LINK_ELF").is_some() {
         // The twin is never run, so the splash's stack floor means nothing to it either.
         // A tiny boot stack keeps the never-run boot overlay inside the memory
-        // the twin reuses even with the larger 8,192-edit save buffers.
+        // the twin reuses even with the larger 7,680-edit save buffers.
         let (boot, reserve) = (0x10, 0x1000);
         overrides = format!(
             "RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = {boot:#X};\nSTACK_RESERVE_OVERRIDE = {reserve:#X};\n__psx_splash_stack_bytes = 0;\n"

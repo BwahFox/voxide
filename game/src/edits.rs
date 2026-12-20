@@ -6,7 +6,7 @@
 //!
 //! The store keeps edits grouped by chunk, sorted by cell inside each chunk:
 //! 3 bytes an edit in RAM instead of the old expanded chains and hash table,
-//! so the fixed 128x128 world gets 8,192 edits instead of 4,096. A chunk's
+//! so the fixed 128x128 world gets 7,680 edits instead of 4,096. A chunk's
 //! replay reads only its own run of the arrays; the card still gets the
 //! chunk-grouped packed layout.
 //!
@@ -16,7 +16,7 @@
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
 /// Edits held at once.
-pub const CAP: usize = 8192;
+pub const CAP: usize = 7680;
 /// Chunks that can hold edits at once.
 pub const CHUNKS: usize = 256;
 const _: () = assert!(CHUNKS <= 1 + u8::MAX as usize);

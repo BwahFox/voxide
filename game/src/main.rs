@@ -2054,6 +2054,9 @@ struct Player {
     /// the bob stops dead when the player does -- a timer-driven bob sways while
     /// you stand still, which reads as an idle screensaver rather than walking.
     bob: u32,
+    /// Bob strength, 0..256: ramps up while walking and eases back to level when
+    /// stopped, so the camera never freezes mid-swagger at a permanent tilt.
+    bob_amp: u16,
     /// Frames of hurt-tilt left, and which way to lean. Java rotates the view
     /// toward the damage source and decays it over ~10 ticks.
     hurt_tilt: u8,
@@ -3310,6 +3313,7 @@ fn main() {
                 menu = if menu == 0 { MENU_OPTIONS } else { 0 };
                 menu_sel = 0;
                 if menu == MENU_OPTIONS {
+                    player.bob_amp = 0; // level the frozen world behind the pause menu
                     menus::open_pause();
                 }
             }
@@ -5476,6 +5480,7 @@ fn spawn_player() -> Player {
         eff_regen: 0,
         eff_fire: 0,
         bob: 0,
+        bob_amp: 0,
         hurt_tilt: 0,
         pick: 0,
         axe: 0,
@@ -6373,8 +6378,9 @@ fn camera_from_player(p: Player) -> Camera {
     // Two peaks per stride: the vertical bob runs at twice the sway's rate, as
     // in Java. 26 world units of travel is roughly one step.
     let ph = ((p.bob / 3) & 0x0FFF) as u16;
-    let sway = sincos::sin_q12(ph); // Q12, -4096..4096
-    let lift = sincos::sin_q12(ph.wrapping_mul(2) & 0x0FFF);
+    let amp = p.bob_amp.min(256) as i32;
+    let sway = (sincos::sin_q12(ph) * amp) >> 8; // Q12, -4096..4096
+    let lift = (sincos::sin_q12(ph.wrapping_mul(2) & 0x0FFF) * amp) >> 8;
     // 3 degrees of roll is 34 Q12 units; the vertical throw is ~3 world units.
     let roll = (sway * 34) >> 12;
     let bob_y = (lift * 3) >> 12;
@@ -6634,16 +6640,21 @@ fn update_player(
         // Keep it inside the world column rather than letting it drift out of
         // the chunk's y range, where every lookup reads AIR.
         player.y = player.y.clamp(BLOCK, (world::CH - 2) * BLOCK);
+        player.bob_amp = player.bob_amp.saturating_sub(24);
         player.on_ground = false;
         // Flying cancels the fall, as in Java: switching flight off counts a
         // fall from there, not from wherever you last stood.
         player.fall_peak = player.y;
     } else {
         let was_ground = player.on_ground;
-        // Bob phase advances with GROUND distance covered, so it freezes the
-        // instant you stop and speeds up when you sprint, for free.
-        if was_ground {
-            player.bob = player.bob.wrapping_add((dx.abs() + dz.abs()) as u32);
+        // Bob phase advances with GROUND distance covered; its strength ramps
+        // up while moving and eases back to level when stopped.
+        let moved = (dx.abs() + dz.abs()) as u32;
+        if was_ground && moved > 0 {
+            player.bob = player.bob.wrapping_add(moved);
+            player.bob_amp = (player.bob_amp + 32).min(256);
+        } else {
+            player.bob_amp = player.bob_amp.saturating_sub(24);
         }
         // Collide-and-slide, axis-separated: undo whichever axis hits a wall so
         // the other still moves (lets the player slide along faces).
