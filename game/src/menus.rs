@@ -385,6 +385,9 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
         }
         j += 1;
     }
+    if page == Page::Pause {
+        draw_edits_bar(ink, font);
+    }
     // One line under the list: the outcome of the last card operation, else
     // the rule that a changed value is only kept by SAVE SETTINGS.
     let msg = unsafe { OPT_MSG };
@@ -402,4 +405,45 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
         line,
         MC_INK,
     );
+}
+
+fn append_dec(buf: &mut [u8], at: &mut usize, v: usize) {
+    let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
+    let s = psx_math::fmt::i32_dec(&mut digits, v as i32).as_bytes();
+    buf[*at..*at + s.len()].copy_from_slice(s);
+    *at += s.len();
+}
+
+/// The pause page shows how much of the fixed world's edit budget is left,
+/// both as a number and as a shrinking green bar.
+#[inline(never)]
+#[optimize(size)]
+fn draw_edits_bar(ink: &dyn Ink, font: &FontAtlas) {
+    let free = crate::edit_room();
+    let total = crate::MAX_EDITS;
+    let (x, w) = (MENU_TEXT_X, MENU_BTN_W - 16);
+    let mut buf = [0u8; 24];
+    let mut n = 0usize;
+    append_dec(&mut buf, &mut n, free);
+    buf[n..n + 3].copy_from_slice(b" / ");
+    n += 3;
+    append_dec(&mut buf, &mut n, total);
+    let value = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+    ink.text(font, x, 145, "EDITS FREE", MC_INK);
+    ink.text(font, x + w - n as i16 * 8, 145, value, MC_INK);
+    let (bx, by, bh) = (x, 157, 8);
+    let pct = if total == 0 { 0 } else { w as usize * free / total };
+    let fill = pct.min(w as usize) as i16;
+    let color = if free == 0 {
+        (0xD0, 0x50, 0x40)
+    } else if free * 4 < total {
+        (0xD0, 0x80, 0x30)
+    } else {
+        (0x50, 0xC0, 0x40)
+    };
+    crate::rect(bx - 1, by - 1, w + 2, bh + 2, 0x1E, 0x1E, 0x1E);
+    crate::rect(bx, by, w, bh, 0x3A, 0x3A, 0x3A);
+    if fill > 0 {
+        crate::rect(bx, by, fill, bh, color.0, color.1, color.2);
+    }
 }
