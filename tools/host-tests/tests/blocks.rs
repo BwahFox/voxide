@@ -21,6 +21,7 @@ pub const STAIRS_W: u8 = 66;
 pub const PISTON_HEAD: u8 = 104;
 pub const RSTORCH: u8 = 102;
 pub const LEVER: u8 = 103;
+pub const SIGN: u8 = 106;
 pub const STONE: u8 = 3;
 pub const GLASS: u8 = 14;
 pub const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
@@ -37,6 +38,7 @@ pub mod tex {
     pub const T_TORCH: u8 = 120;
     pub const T_RSTORCH: u8 = 121;
     pub const T_LADDER_W: u8 = 123;
+    pub const T_SIGN: u8 = 127;
 }
 
 #[path = "../../../game/src/bstate.rs"]

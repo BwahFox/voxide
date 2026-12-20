@@ -14,10 +14,9 @@ const TILES_PER_ROW: usize = 16;
 // Eight rows of 16 (seven until the armour icons, five before the second icon set). The atlas sits at VRAM
 // (384,0); a 4bpp page is 256x256 texels, so the page could hold SIXTEEN rows
 // (256 tiles). The binding limit is the CLUT band below at y=256: two CLUTs
-// per tile stack one row apart, so 112 tiles reach y=479 and 128 would reach
-// y=511, the floor of VRAM. Everything here stays clear of the framebuffers
-// (x<320) and the font page (x=320).
-pub const TILE_COUNT: usize = 127;
+// per tile stack one row apart, so 128 tiles fill y=256..511 exactly. Everything
+// here stays clear of the framebuffers (x<320) and the font page (x=320).
+pub const TILE_COUNT: usize = 128;
 const ATLAS_W: usize = TILE * TILES_PER_ROW; // 256 texels wide
 
 // Tile indices into the shared page. Row 0 = tiles 0..15, row 1 = 16..31.
@@ -213,6 +212,7 @@ pub const T_LADDER_W: u8 = 123; // ladder rails and rungs with see-through gaps
 pub const T_I_LEVER: u8 = 124; // lever icon
 pub const T_I_RSTORCH: u8 = 125; // redstone torch icon
 pub const T_JUKEBOX: u8 = 126; // jukebox cabinet with a record slot and note
+pub const T_SIGN: u8 = 127; // wooden sign board with painted text lines
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -712,6 +712,13 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[13] = (94, 94, 102); // metal shade
             p[14] = (238, 226, 150); // record label / note
             p[15] = (52, 36, 20); // dark recess
+        }
+        T_SIGN => {
+            fill(&mut p, 0, (178, 132, 76), (128, 94, 56), 10); // sign planks
+            p[10] = (72, 48, 26); // frame
+            p[11] = (48, 32, 16); // frame shadow
+            p[12] = (232, 218, 176); // painted text lines
+            p[13] = (196, 168, 120); // lit edge
         }
         T_CRAFT_TOP => {
             fill(&mut p, 0, (204, 158, 96), (162, 118, 64), 11); // worn tabletop
@@ -1461,6 +1468,18 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
                 };
             }
             clampu((hash(xi, yi, 41) % 6) as i32 + (y as i32 / 8), 0, 9)
+        }
+        T_SIGN => {
+            if x == 0 || x == 15 || y == 0 || y == 15 {
+                return if x == 0 || y == 0 { 11 } else { 10 };
+            }
+            if (y == 4 || y == 8 || y == 12) && (2..=13).contains(&x) && (x + y) % 5 != 0 {
+                return 12; // painted letter strokes
+            }
+            if x == 1 || y == 1 {
+                return 13;
+            }
+            clampu((hash(xi, yi, 42) % 6) as i32 + (y as i32 / 8), 0, 9)
         }
         T_CRAFT_TOP => {
             if x == 0 || x == 15 || y == 0 || y == 15 {

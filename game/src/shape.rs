@@ -15,7 +15,7 @@
 use crate::bstate::{self, kind_of, state_of};
 use crate::tex;
 use crate::{
-    BED, DOOR_C, FENCE, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, SLAB, STAIRS_E, STAIRS_N,
+    BED, DOOR_C, FENCE, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, SIGN, SLAB, STAIRS_E, STAIRS_N,
     STAIRS_S, STAIRS_W, TORCH, WIRE,
 };
 
@@ -320,6 +320,21 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
                 );
             }
         }
+        SIGN => push(
+            out,
+            &mut n,
+            part(
+                [0, 0, 0, 16, 16, 16],
+                [
+                    tex::T_SIGN,
+                    tex::T_SIGN,
+                    tex::T_PLANK,
+                    tex::T_PLANK,
+                    tex::T_SIGN,
+                    tex::T_SIGN,
+                ],
+            ),
+        ),
         WIRE => {
             // Only the box the crosshair aims at; dust is drawn by its own pass.
             push(out, &mut n, part([0, 0, 0, 16, 1, 16], all(NO_TILE)));
@@ -346,6 +361,9 @@ const fn class_of(b: u8) -> u8 {
         // The fence stays a whole solid cell for the body (a fence is 1.5 high
         // in Java, which the player cannot jump), though it draws as a post.
         FENCE => SHAPE,
+        // A sign is a full solid cell drawn through the shape pass so its
+        // state id can carry the text slot without the greedy mesher.
+        SIGN => SHAPE,
         _ => 0,
     }
 }

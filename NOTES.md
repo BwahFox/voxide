@@ -67,5 +67,10 @@ direction was dropped.
 - The JUKEBOX block (crafted from 8 planks + a diamond at a crafting table)
   plays the soundtrack or CD-DA tracks from an inserted audio CD, with ONCE /
   LOOP / ALL modes and a safe-area-aware picker.
+- Signs store their text in 16 slots; the block cell's palette state carries
+  the slot index (`bstate::SIGN_STATES`), so signs cost no position table and
+  survive saves through the version 19 sign section. Maximum message: 4 x 16
+  ASCII characters. To keep the boot fit, `MAX_AO_QUADS` dropped from 1024 to
+  896 (overflow faces draw flat).
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.

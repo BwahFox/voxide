@@ -943,7 +943,7 @@ const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 
 const TABS: usize = 4;
 const TAB_NAME: [&str; TABS] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-const TAB_BLOCKS: [u8; 36] = [
+const TAB_BLOCKS: [u8; 37] = [
     GRASS,
     DIRT,
     STONE,
@@ -981,6 +981,7 @@ const TAB_BLOCKS: [u8; 36] = [
     RSTORCH,
     LEVER,
     JUKEBOX,
+    SIGN,
 ];
 const TAB_ITEMS: [u8; 21] = [
     BOW,

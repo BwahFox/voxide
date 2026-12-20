@@ -21,10 +21,12 @@
 //! Plain data with no dependencies beyond the kind constants, so the host
 //! tests include this file as it is.
 
-use crate::{BED, DOOR_C, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, TORCH};
+use crate::{BED, DOOR_C, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, SIGN, TORCH};
 
 /// First id past the kinds.
 pub const EXT0: u8 = 128;
+/// Signs that can stand at once; the cell state picks one of this many slots.
+pub const SIGN_STATES: u8 = 16;
 
 /// A kind whose cells carry `states` states (state 0 is the kind itself).
 #[derive(Copy, Clone)]
@@ -33,7 +35,7 @@ pub struct Family {
     pub states: u8,
 }
 
-pub const FAMILIES: [Family; 8] = [
+pub const FAMILIES: [Family; 9] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
     Family {
         kind: DOOR_C,
@@ -72,6 +74,11 @@ pub const FAMILIES: [Family; 8] = [
     Family {
         kind: PISTON_HEAD,
         states: 6,
+    },
+    // sign text slot 0..15
+    Family {
+        kind: SIGN,
+        states: SIGN_STATES,
     },
 ];
 
@@ -276,6 +283,21 @@ pub fn bed_facing(b: u8) -> u8 {
     state_of(b) & 3
 }
 
+// ---- Signs: the state is the text slot index.
+
+#[inline]
+pub fn sign(slot: u8) -> u8 {
+    make(SIGN, slot % SIGN_STATES)
+}
+#[inline]
+pub fn is_sign(b: u8) -> bool {
+    kind_of(b) == SIGN
+}
+#[inline]
+pub fn sign_slot(b: u8) -> u8 {
+    state_of(b)
+}
+
 // ---- Pistons: a direction in the order of `crate::DIRS` (+X -X +Y -Y +Z -Z),
 // stored from up so that state 0, the kind itself, is a retracted piston facing up.
 
@@ -390,6 +412,15 @@ mod tests {
                 let b = lever(m, on);
                 assert_eq!((mount_of(b), lever_on(b)), (m, on));
             }
+        }
+    }
+
+    #[test]
+    fn sign_slots_round_trip() {
+        for s in 0..SIGN_STATES {
+            let b = sign(s);
+            assert!(is_sign(b));
+            assert_eq!(sign_slot(b), s);
         }
     }
 
