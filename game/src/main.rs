@@ -57,6 +57,7 @@ mod loading;
 mod menu_tree;
 mod menus;
 mod mob;
+mod mode;
 mod music;
 mod music_plan;
 mod musicdata;
@@ -671,7 +672,7 @@ fn armor_points(p: &Player) -> (i32, i32) {
 /// uses (minecraft.wiki/w/Durability#Armor durability). A piece at 0 breaks
 /// and is gone.
 fn wear_armor(p: &mut Player, raw: i32) {
-    if raw <= 0 {
+    if raw <= 0 || crate::mode::creative() {
         return;
     }
     let loss = (raw / 4).max(1) as u16;
@@ -702,6 +703,9 @@ fn tool_slot(class: u8) -> usize {
 /// a block that does not break instantly, 1 for a sword hit). At 0 it breaks
 /// and its tier is gone.
 fn wear_tool(p: &mut Player, class: u8, uses: u16) {
+    if crate::mode::creative() {
+        return;
+    }
     let tier = tool_tier(p, class);
     if tier == 0 || class == TOOL_NONE {
         return;
@@ -729,6 +733,9 @@ fn wear_tool(p: &mut Player, class: u8, uses: u16) {
 /// One use of the current bow, rod or flint and steel; when it runs out the
 /// item breaks (one is taken) and the next one starts fresh.
 fn wear_item(p: &mut Player, item: u8) {
+    if crate::mode::creative() {
+        return;
+    }
     let mut k = 0;
     while k < 3 {
         let (it, max) = ITEM_DUR[k];
@@ -2069,6 +2076,7 @@ struct Player {
     /// toward the damage source and decays it over ~10 ticks.
     hurt_tilt: u8,
     sprint_tap: u8,     // frames left in the double-tap-forward window (sprint start)
+    fly_tap: u8,        // creative: frames left in the double-tap-jump window (fly toggle)
     attack_t: u16,      // sim ticks since the last swing or item switch (attack cooldown)
     sprint_latch: bool, // sprint engaged (L3 or double-tap); drops when forward stops
     was_fwd: bool,      // forward-input edge detector for the sprint double-tap
@@ -2187,7 +2195,7 @@ fn armored(raw: i32, p: &Player) -> i32 {
 /// and a stronger one deals only the difference. `raw` is before armour, as in
 /// Java; `armoured` routes it through `armored`. Returns the health taken.
 fn take_hit(p: &mut Player, raw: i32, armoured: bool) -> i32 {
-    if raw <= 0 {
+    if raw <= 0 || crate::mode::creative() {
         return 0;
     }
     let fresh = if p.hurt_cd == 0 {
@@ -3850,8 +3858,11 @@ fn main() {
                             world_to_block_y(player.y + EYE_HEIGHT),
                             world_to_block_z(player.z),
                         );
-                        let ticks =
-                            break_ticks(&player, tb, hard, is_water(head), player.on_ground);
+                        let ticks = if crate::mode::creative() {
+                            0
+                        } else {
+                            break_ticks(&player, tb, hard, is_water(head), player.on_ground)
+                        };
                         let step = if mine_cool > 0 {
                             // Java's 6 game ticks between one block and the next.
                             let used = mine_cool.min(sim_n);
@@ -3882,9 +3893,12 @@ fn main() {
                         }
                         if mine_progress >= mine_den && (mine_den == 0 || step > 0) {
                             sfx::break_block();
-                            player.exhaustion += EXH_BREAK;
-                            if hard > 0 {
-                                wear_tool(&mut player, tool_for(tb), 1);
+                            let creative = crate::mode::creative();
+                            if !creative {
+                                player.exhaustion += EXH_BREAK;
+                                if hard > 0 {
+                                    wear_tool(&mut player, tool_for(tb), 1);
+                                }
                             }
                             if mine_den > 0 {
                                 mine_cool = units::java_ticks(6) as u32;
@@ -3894,7 +3908,7 @@ fn main() {
                             // coal 0 to 2, diamond 3 to 7, and none for iron and
                             // gold ore, which pay on smelting instead.
                             let roll = frame.wrapping_mul(2_654_435_761) >> 16;
-                            if harvest {
+                            if harvest && !creative {
                                 player.xp += match tb {
                                     COAL_ORE => (roll % 3) as i32,
                                     DIAMOND_ORE => 3 + (roll % 5) as i32,
@@ -3918,26 +3932,28 @@ fn main() {
                                 pick.by * BLOCK + BLOCK / 4,
                                 block_to_world_z(pick.bz) + BLOCK / 2,
                             );
-                            if tb == WHEAT_RIPE {
-                                give_drop(dx, dy, dz, WHEAT_ITEM, frame); // mature: wheat + a seed back
-                                give_drop(dx, dy, dz, SEEDS, frame ^ 0x9E37);
-                            } else if tb == WHEAT {
-                                give_drop(dx, dy, dz, SEEDS, frame); // immature: just the seed
-                            } else if tb == LEAVES {
-                                // A sapling 1 time in 20 (minecraft.wiki/w/Leaves).
-                                if roll % 20 == 0 {
-                                    give_drop(dx, dy, dz, SAPLING, frame);
+                            if !creative {
+                                if tb == WHEAT_RIPE {
+                                    give_drop(dx, dy, dz, WHEAT_ITEM, frame); // mature: wheat + a seed back
+                                    give_drop(dx, dy, dz, SEEDS, frame ^ 0x9E37);
+                                } else if tb == WHEAT {
+                                    give_drop(dx, dy, dz, SEEDS, frame); // immature: just the seed
+                                } else if tb == LEAVES {
+                                    // A sapling 1 time in 20 (minecraft.wiki/w/Leaves).
+                                    if roll % 20 == 0 {
+                                        give_drop(dx, dy, dz, SAPLING, frame);
+                                    }
+                                } else if tb == TALL_GRASS {
+                                    // Wheat seeds 12.5% of the time (minecraft.wiki/w/Short_Grass).
+                                    if roll % 8 == 0 {
+                                        give_drop(dx, dy, dz, SEEDS, frame);
+                                    }
+                                } else if tb == GLASS {
+                                    // Glass drops nothing without Silk Touch
+                                    // (minecraft.wiki/w/Glass).
+                                } else if harvest {
+                                    spawn_drop(dx, dy, dz, tb, frame); // wrong tool: breaks, drops nothing
                                 }
-                            } else if tb == TALL_GRASS {
-                                // Wheat seeds 12.5% of the time (minecraft.wiki/w/Short_Grass).
-                                if roll % 8 == 0 {
-                                    give_drop(dx, dy, dz, SEEDS, frame);
-                                }
-                            } else if tb == GLASS {
-                                // Glass drops nothing without Silk Touch
-                                // (minecraft.wiki/w/Glass).
-                            } else if harvest {
-                                spawn_drop(dx, dy, dz, tb, frame); // wrong tool: breaks, drops nothing
                             }
                             if tb == CHEST {
                                 chest_remove(pick.bx, pick.by, pick.bz);
@@ -4391,6 +4407,7 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
     save::set_world(newworld::DEFAULT_REGIONS);
+    mode::reset();
     clear_world_entities(); // drops, blast kick, TNT, blast queue
     reset_game_state(); // inventory, hotbar, edits, chests, furnaces, crops, saplings, tutorial, weather, mobs, cheats
     mob::reset_session();
@@ -4587,6 +4604,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                     clear_world_entities();
                     save::set_world(w.regions);
                     save::set_world_name(&w.name);
+                    mode::apply_flags(w.flags);
                     world::prepare_new_world(w.seed);
                     let (bx, bz) = if SPAWN_GREEN {
                         world::pick_spawn(SPAWN_BX, SPAWN_BZ)
@@ -5420,7 +5438,7 @@ fn spawn_player() -> Player {
                                                                 // At the default spawn, search outward for open lowland (not a peak/ocean) so
                                                                 // the first thing you see is a proper landscape, not a mountainside.
     let (wbx, wbz) = unsafe { (WORLD_BX, WORLD_BZ) };
-    if sx == wbx && sz == wbz {
+    if sx == wbx && sz == wbz && !mode::flat() {
         // Biome-hunting captures may search wider, but stay inside the
         // boot-generated GRID (surface_y reads AIR beyond it).
         let rmax = if CAPTURE_BIOME >= 0 { 35 } else { 22 };
@@ -5523,6 +5541,7 @@ fn spawn_player() -> Player {
         sharpness: 0,
         protection: 0,
         sprint_tap: 0,
+        fly_tap: 0,
         attack_t: 0,
         sprint_latch: false,
         was_fwd: false,
@@ -5889,6 +5908,9 @@ fn load_game(
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
     };
+    mode::apply_flags(meta.flags);
+    player.fly = false;
+    player.fly_tap = 0;
     let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
     // Always rebuild the ring on the save's seed: the loaded edit log is the
     // world now. The session's mobs, drops and fuses go with the old one.
@@ -6341,6 +6363,17 @@ fn eat(player: &mut Player, food: i32, sat: i32) {
 
 #[inline(never)]
 fn update_survival(player: &mut Player) {
+    if crate::mode::creative() {
+        player.health = MAX_HEALTH;
+        player.food = MAX_FOOD;
+        player.air = MAX_AIR;
+        player.burn = 0;
+        player.hurt_cd = 0;
+        player.hazard_t = 0;
+        player.exhaustion = 0;
+        player.saturation = SPAWN_SATURATION;
+        return;
+    }
     let bx = world_to_block_x(player.x);
     let bz = world_to_block_z(player.z);
     let feet = world::get(bx, world_to_block_y(player.y + 8), bz);
@@ -6644,13 +6677,23 @@ fn update_player(
     // short of your own feet.
     player.pitch = (player.pitch as i32 + (pq >> 8)).clamp(-1024, 1024) as i16;
 
-    // Creative fly toggle: SELECT, or double-tap CROSS (jump) like Minecraft
-    // creative -- one button, since we're in creative anyway. First CROSS arms a
-    // short window; a second CROSS inside it flips fly. Held CROSS (fly ascend)
-    // never re-triggers because `pressed` is edge-only.
-    // Fly is toggled ONLY from the CHEATS page. The double-tap-CROSS toggle
-    // is gone for cause: closing a menu with CROSS and then jumping counted
-    // as the double tap, silently launching the player into fly mode.
+    // Creative fly: double-tap CROSS (jump), like Minecraft creative. First
+    // CROSS arms a short window; a second CROSS inside it flips fly. Held
+    // CROSS (ascend) never re-triggers because `pressed` is edge-only. The
+    // menu close mask keeps a confirming press out of this window.
+    let jump_tap = crate::mode::creative() && pad.pressed_since(previous, button::CROSS);
+    if jump_tap && player.fly_tap > 0 {
+        player.fly = !player.fly;
+        player.fly_tap = 0;
+        player.vy = 0;
+        if player.fly {
+            player.fall_peak = player.y;
+        }
+    } else if jump_tap {
+        player.fly_tap = DOUBLE_TAP_FRAMES;
+    } else if player.fly_tap > 0 {
+        player.fly_tap -= 1;
+    }
 
     // --- move: LEFT stick = character (forward/back + strafe), camera-relative analog ---
     let (lx, ly) = Deadzone::new(unsafe { SET_MOVE_DZ })
@@ -6979,7 +7022,7 @@ fn update_player(
         if player.on_ground {
             if !was_ground {
                 let blocks = (player.fall_peak - player.y) / BLOCK;
-                if blocks > SAFE_FALL_BLOCKS {
+                if !crate::mode::creative() && blocks > SAFE_FALL_BLOCKS {
                     player.health -= blocks - SAFE_FALL_BLOCKS;
                 }
             }
@@ -11858,7 +11901,7 @@ fn draw_hotbar(tool: (u8, u8)) {
             // a menu craft can drain a stack while hotbar_sync is paused, and
             // an unnumbered icon would read as "one left".
             let cnt = unsafe { INV[b as usize] };
-            if cnt != 1 {
+            if cnt != 1 && !crate::mode::creative() {
                 draw_count(sx, y0, cnt);
             }
         }
@@ -11894,7 +11937,7 @@ fn draw_hotbar(tool: (u8, u8)) {
         // Java's durability bar, once the tool is worn: green to red.
         let max = TOOL_DUR[(tool.1 as usize).min(4)] as i32;
         let left = (unsafe { TOOL_DUR_SHOWN } as i32).min(max);
-        if left > 0 && left < max {
+        if left > 0 && left < max && !crate::mode::creative() {
             let w = (14 * left / max).max(1) as i16;
             let g = (255 * left / max) as u8;
             rect(tx + 2, y0 + 13, 14, 2, 0, 0, 0);
@@ -11909,7 +11952,7 @@ fn draw_hotbar(tool: (u8, u8)) {
         rect(ox, y0, 17, 17, 54, 54, 62);
         draw_icon(ox + 1, y0 + 1, off, 128);
         let cnt = unsafe { INV[off as usize] };
-        if cnt != 1 {
+        if cnt != 1 && !crate::mode::creative() {
             draw_count(ox, y0, cnt);
         }
     }
@@ -12708,10 +12751,12 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         };
         draw_hotbar(tool); // these menus draw it over their dimming
     }
-    draw_xp(player.xp);
-    draw_armor(&player);
-    draw_hearts(player.health);
-    draw_food(player.food);
+    if !crate::mode::creative() {
+        draw_xp(player.xp);
+        draw_armor(&player);
+        draw_hearts(player.health);
+        draw_food(player.food);
+    }
     draw_hud(font, player);
 }
 
@@ -12921,15 +12966,6 @@ fn draw_hud(font: &FontAtlas, player: Player) {
         if HUD_NAME_T > 0 {
             HUD_NAME_T -= 1;
             let name = block_name(player.selected);
-            let mut digits = [0u8; 3];
-            let cnt = u32_dec_padded(
-                &mut digits,
-                u32::from(INV[player.selected as usize].min(999)),
-                3,
-            );
-            // Name and count centred as one unit, with a space between.
-            let w = (name.len() + 1 + cnt.len()) as i16 * 8;
-            let x = (SCREEN_W as i16 - w) / 2;
             // Fade out over the last stretch rather than blinking off.
             let lit = if HUD_NAME_T >= HUD_NAME_FADE {
                 255
@@ -12937,14 +12973,28 @@ fn draw_hud(font: &FontAtlas, player: Player) {
                 (HUD_NAME_T * 255 / HUD_NAME_FADE) as u8
             };
             let dim = |c: u8| ((c as u32 * lit as u32) >> 8) as u8;
-            ui_text(font, x, HUD_NAME_Y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
-            ui_text(
-                font,
-                x + (name.len() as i16 + 1) * 8,
-                HUD_NAME_Y,
-                &cnt,
-                (dim(0xC8), dim(0xC8), dim(0x88)),
-            );
+            if crate::mode::creative() {
+                let x = (SCREEN_W as i16 - name.len() as i16 * 8) / 2;
+                ui_text(font, x, HUD_NAME_Y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
+            } else {
+                let mut digits = [0u8; 3];
+                let cnt = u32_dec_padded(
+                    &mut digits,
+                    u32::from(INV[player.selected as usize].min(999)),
+                    3,
+                );
+                // Name and count centred as one unit, with a space between.
+                let w = (name.len() + 1 + cnt.len()) as i16 * 8;
+                let x = (SCREEN_W as i16 - w) / 2;
+                ui_text(font, x, HUD_NAME_Y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
+                ui_text(
+                    font,
+                    x + (name.len() as i16 + 1) * 8,
+                    HUD_NAME_Y,
+                    &cnt,
+                    (dim(0xC8), dim(0xC8), dim(0x88)),
+                );
+            }
         }
     }
 
@@ -13913,18 +13963,23 @@ fn hotbar_add(item: u8) {
 /// site is covered without hooks.
 fn hotbar_sync(player: &mut Player) {
     unsafe {
-        let mut i = 0;
-        while i < HOTBAR_VIS {
-            if HOTBAR[i] != AIR && INV[HOTBAR[i] as usize] == 0 {
-                HOTBAR[i] = AIR;
+        if !crate::mode::creative() {
+            let mut i = 0;
+            while i < HOTBAR_VIS {
+                if HOTBAR[i] != AIR && INV[HOTBAR[i] as usize] == 0 {
+                    HOTBAR[i] = AIR;
+                }
+                i += 1;
             }
-            i += 1;
         }
         player.selected = HOTBAR[HOTBAR_SEL];
     }
 }
 
 fn inv_take(block: u8) -> bool {
+    if crate::mode::creative() {
+        return true;
+    }
     unsafe {
         if INV[block as usize] > 0 {
             INV[block as usize] -= 1;

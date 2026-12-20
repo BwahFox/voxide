@@ -16,9 +16,13 @@ pub struct WorldCreate {
     pub name: [u8; NAME_BYTES],
     pub seed: i32,
     pub regions: u8,
+    pub flags: u8,
 }
 
 const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
+const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
+const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
+const WORLD_TYPES: [&str; 2] = ["NORMAL", "FLAT"];
 
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
@@ -181,7 +185,10 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
     let mut name = *b"WORLD   ";
     let mut seed = [0u8; 12];
     let mut seed_len = 0usize;
-    let mut mode = 0usize;
+    let mut game_mode = 0usize;
+    let mut difficulty = 0usize;
+    let mut world_type = 0usize;
+    let mut size = 0usize;
     let mut sel = 0usize;
     let mut error = false;
     let mut prev = poll_pad().buttons;
@@ -194,16 +201,32 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
             return None;
         }
         if pad.pressed_since(prev, button::UP) {
-            sel = if sel == 0 { 4 } else { sel - 1 };
+            sel = if sel == 0 { 7 } else { sel - 1 };
+            error = false;
             sfx::blip();
         }
         if pad.pressed_since(prev, button::DOWN) {
-            sel = (sel + 1) % 5;
+            sel = (sel + 1) % 8;
+            error = false;
             sfx::blip();
         }
-        if sel == 2 && (pad.pressed_since(prev, button::LEFT) || pad.pressed_since(prev, button::RIGHT))
-        {
-            mode = 1 - mode;
+        let left = pad.pressed_since(prev, button::LEFT);
+        let right = pad.pressed_since(prev, button::RIGHT);
+        if (left || right) && (2..=5).contains(&sel) {
+            let flip = |v: &mut usize| {
+                if left && !right {
+                    *v = 1 - *v;
+                } else if right && !left {
+                    *v = 1 - *v;
+                }
+            };
+            match sel {
+                2 => flip(&mut size),
+                3 => flip(&mut world_type),
+                4 => flip(&mut difficulty),
+                _ => flip(&mut game_mode),
+            }
+            error = false;
             sfx::blip();
         }
         if pad.pressed_since(prev, button::CROSS) {
@@ -229,29 +252,39 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                         seed = b;
                         seed_len = len;
                     }
+                    error = false;
                     prev = poll_pad().buttons;
                     continue;
                 }
-                2 => {
-                    mode = 1 - mode;
-                    sfx::blip();
-                }
-                3 => match seed_value(&seed[..seed_len], entropy) {
+                2 => size = 1 - size,
+                3 => world_type = 1 - world_type,
+                4 => difficulty = 1 - difficulty,
+                5 => game_mode = 1 - game_mode,
+                6 => match seed_value(&seed[..seed_len], entropy) {
                     Ok(v) => {
-                        let (regions, _) = MODES[mode];
+                        let (regions, _) = MODES[size];
+                        let mut flags = 0u8;
+                        if game_mode == 1 {
+                            flags |= mode::FLAG_CREATIVE;
+                        }
+                        if difficulty == 1 {
+                            flags |= mode::FLAG_PEACEFUL;
+                        }
+                        if world_type == 1 {
+                            flags |= mode::FLAG_FLAT;
+                        }
                         return Some(WorldCreate {
                             name,
                             seed: v,
                             regions,
+                            flags,
                         });
                     }
-                    Err(()) => {
-                        error = true;
-                        sfx::blip();
-                    }
+                    Err(()) => error = true,
                 },
                 _ => return None,
             }
+            sfx::blip();
         }
         prev = pad;
 
@@ -259,52 +292,43 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
         gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
-        text(font, 14, "CREATE NEW WORLD", white);
+        text(font, 8, "CREATE NEW WORLD", white);
         let mut line = [0u8; 32];
-        let mut n = 0;
-        put_bytes(&mut line, &mut n, b"NAME: ");
-        put_bytes(&mut line, &mut n, name_str(&name).as_bytes());
-        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-        let c = if sel == 0 { white } else { grey };
-        if sel == 0 {
-            gpu::draw_rect_flat(34, 45, 252, 11, 0x40, 0x70, 0xE0);
-        }
-        font.draw_text(42, 48, s, c);
-
-        n = 0;
-        put_bytes(&mut line, &mut n, b"SEED: ");
-        if seed_len == 0 {
-            put_bytes(&mut line, &mut n, b"RANDOM");
+        let row_y = |r: usize| 30i16 + r as i16 * 16;
+        let mut put_row = |r: usize, label: &[u8], value: &[u8]| {
+            let mut n = 0;
+            put_bytes(&mut line, &mut n, label);
+            put_bytes(&mut line, &mut n, value);
+            let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+            let y = row_y(r);
+            if sel == r {
+                gpu::draw_rect_flat(34, y - 3, 252, 11, 0x40, 0x70, 0xE0);
+            }
+            font.draw_text(42, y, s, if sel == r { white } else { grey });
+        };
+        put_row(0, b"NAME: ", name_str(&name).as_bytes());
+        let seed_s: &[u8] = if seed_len == 0 {
+            b"RANDOM"
         } else {
-            put_bytes(&mut line, &mut n, &seed[..seed_len]);
-        }
-        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-        let c = if sel == 1 { white } else { grey };
-        if sel == 1 {
-            gpu::draw_rect_flat(34, 65, 252, 11, 0x40, 0x70, 0xE0);
-        }
-        font.draw_text(42, 68, s, c);
+            &seed[..seed_len]
+        };
+        put_row(1, b"SEED: ", seed_s);
+        put_row(2, b"WORLD SIZE: ", MODES[size].1.as_bytes());
+        put_row(3, b"WORLD TYPE: ", WORLD_TYPES[world_type].as_bytes());
+        put_row(4, b"DIFFICULTY: ", DIFFICULTIES[difficulty].as_bytes());
+        put_row(5, b"GAME MODE: ", GAME_MODES[game_mode].as_bytes());
 
-        n = 0;
-        put_bytes(&mut line, &mut n, b"MODE: ");
-        put_bytes(&mut line, &mut n, MODES[mode].1.as_bytes());
-        let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-        let c = if sel == 2 { white } else { grey };
-        if sel == 2 {
-            gpu::draw_rect_flat(34, 85, 252, 11, 0x40, 0x70, 0xE0);
+        let button_y = 136i16;
+        if sel == 6 {
+            gpu::draw_rect_flat(34, button_y - 3, 252, 13, 0x40, 0x70, 0xE0);
         }
-        font.draw_text(42, 88, s, c);
-
-        if sel == 3 {
-            gpu::draw_rect_flat(34, 117, 252, 13, 0x40, 0x70, 0xE0);
+        text(font, button_y, "CREATE WORLD", if sel == 6 { white } else { grey });
+        if sel == 7 {
+            gpu::draw_rect_flat(34, button_y + 17, 252, 13, 0x40, 0x70, 0xE0);
         }
-        font.draw_text(126, 120, "CREATE WORLD", if sel == 3 { white } else { grey });
-        if sel == 4 {
-            gpu::draw_rect_flat(34, 145, 252, 13, 0x40, 0x70, 0xE0);
-        }
-        font.draw_text(146, 148, "BACK", if sel == 4 { white } else { grey });
+        text(font, button_y + 20, "BACK", if sel == 7 { white } else { grey });
         if error {
-            text(font, 178, "SEED MUST BE A NUMBER", amber);
+            text(font, 180, "SEED MUST BE A NUMBER", amber);
         }
         text(font, 224, "X: SELECT   O: BACK", white);
         draw_brightness_now();

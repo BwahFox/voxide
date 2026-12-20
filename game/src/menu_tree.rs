@@ -41,6 +41,8 @@ pub enum Kind {
     Cheats,
     /// Erase the edits of the chunk the player is in (after confirmation).
     ResetChunk,
+    /// Normal or peaceful difficulty for this world (saved with it).
+    Difficulty,
 }
 
 pub struct Row {
@@ -81,9 +83,10 @@ pub const S_SAVE: usize = 9;
 /// VIEW BOBBING: walk sway/roll of the camera (off by default).
 pub const S_BOBBING: usize = 10;
 
-const PAUSE: [Row; 6] = [
+const PAUSE: [Row; 7] = [
     row("BACK TO GAME", Kind::Resume),
     row("OPTIONS...", Kind::Go(Page::Options)),
+    row("DIFFICULTY", Kind::Difficulty),
     row("CONTROLS", Kind::Controls),
     row("SAVE WORLD", Kind::SaveWorld),
     row("LOAD WORLD", Kind::LoadWorld),
@@ -175,7 +178,7 @@ pub fn first(at_title: bool) -> Page {
 pub fn adjusts(page: Page, at_title: bool) -> bool {
     rows(page, at_title)
         .iter()
-        .any(|r| matches!(r.kind, Kind::Set(_) | Kind::Tutorial))
+        .any(|r| matches!(r.kind, Kind::Set(_) | Kind::Tutorial | Kind::Difficulty))
 }
 
 /// True when the page's values are kept only by SAVE SETTINGS, which it says.

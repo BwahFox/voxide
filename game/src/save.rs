@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 17;
+const VERSION: u16 = 18;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -449,7 +449,8 @@ const fn layout(version: u16) -> Layout {
         + if weather { WEATHER_BYTES } else { 0 }
         + if equip { EQUIP_BYTES } else { 0 }
         + if version >= 15 { REGION_BYTES } else { 0 }
-        + if version >= 17 { NAME_BYTES } else { 0 };
+        + if version >= 17 { NAME_BYTES } else { 0 }
+        + if version >= 18 { 1 } else { 0 };
     Layout {
         extras,
         dim: version >= 5,
@@ -479,6 +480,8 @@ const EQUIP_BYTES: usize = 24;
 const OFF_REGION: usize = OFF_EQUIP + EQUIP_BYTES;
 const REGION_BYTES: usize = 8;
 const OFF_NAME: usize = OFF_REGION + REGION_BYTES;
+/// Version 18: mode flags (bit 0 creative, bit 1 flat, bit 2 peaceful).
+const OFF_FLAGS: usize = OFF_NAME + NAME_BYTES;
 
 /// What a save says about the world itself, for the caller to rebuild it.
 pub struct WorldMeta {
@@ -490,6 +493,9 @@ pub struct WorldMeta {
     pub day: u32,
     /// Weather; None (clear) before version 11.
     pub weather: Option<crate::weather::Saved>,
+    /// Version 18 mode flags; 0 (survival, normal terrain, normal difficulty)
+    /// before.
+    pub flags: u8,
 }
 
 impl WorldMeta {
@@ -501,6 +507,7 @@ impl WorldMeta {
         respawn: None,
         day: 0,
         weather: None,
+        flags: 0,
     };
 }
 
@@ -725,6 +732,7 @@ fn serialize(p: &Player, day: u32) -> usize {
         buf[OFF_REGION + 2..OFF_REGION + 2 + FILES].copy_from_slice(&*core::ptr::addr_of!(TABLE));
         buf[OFF_NAME..OFF_NAME + NAME_BYTES].copy_from_slice(&*core::ptr::addr_of!(CUR_NAME));
     }
+    buf[OFF_FLAGS] = crate::mode::flags();
 
     let mut off = CUR.hdr;
     let mut chests = 0u8;
@@ -1230,6 +1238,9 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
                 thunder_t: get_i32(buf, OFF_WEATHER + 8) as u32,
                 clear_t: get_i32(buf, OFF_WEATHER + 12) as u32,
             });
+        }
+        if get_u16(buf, 4) >= 18 && len > OFF_FLAGS {
+            meta.flags = buf[OFF_FLAGS] & 7;
         }
         Some((dim, meta))
     };

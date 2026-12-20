@@ -32,7 +32,8 @@ const R_INFERNO: usize = 8;
 const R_VOID: usize = 9;
 const R_OVERWORLD: usize = 10;
 const R_KIT: usize = 11;
-pub const ROWS: [&str; 12] = [
+const R_GAMEMODE: usize = 12;
+pub const ROWS: [&str; 13] = [
     "FLY (NO CLIP)",
     "GOD MODE",
     "SHOW XYZ + FPS",
@@ -45,6 +46,7 @@ pub const ROWS: [&str; 12] = [
     "TO VOID",
     "TO OVERWORLD",
     "BUILDING KIT",
+    "GAME MODE",
 ];
 
 /// Java's clock: sunrise 0, noon 6,000, sunset 12,000, midnight 18,000
@@ -195,6 +197,20 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
         R_KIT => {
             build_kit(player);
             mark("STONE, DOOR, BED, LEVER, DUST...");
+        }
+        R_GAMEMODE => {
+            let creative = !crate::mode::creative();
+            crate::mode::set_creative(creative);
+            if creative {
+                player.health = MAX_HEALTH;
+                player.food = MAX_FOOD;
+                player.air = MAX_AIR;
+                player.burn = 0;
+            } else {
+                player.fly = false;
+                player.vy = 0;
+            }
+            mark(if creative { "CREATIVE" } else { "SURVIVAL" });
         }
         R_TIME => {
             let (name, t) = TIMES[unsafe { TIME_SEL }];
@@ -373,8 +389,10 @@ pub fn draw(font: &FontAtlas, sel: usize, player: &Player) {
                 ("OFF", MC_LABEL_OFF)
             };
             ui_text(font, 230, y, label, tint);
-        } else if i == R_TIME || i == R_WEATHER || i == R_SPAWN_MOB {
-            let v = if i == R_TIME {
+        } else if i == R_TIME || i == R_WEATHER || i == R_SPAWN_MOB || i == R_GAMEMODE {
+            let v = if i == R_GAMEMODE {
+                if crate::mode::creative() { "CREATIVE" } else { "SURVIVAL" }
+            } else if i == R_TIME {
                 TIMES[unsafe { TIME_SEL }].0
             } else if i == R_WEATHER {
                 WEATHERS[unsafe { WEATHER_SEL }]
