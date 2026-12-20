@@ -928,7 +928,7 @@ const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 
 const TABS: usize = 4;
 const TAB_NAME: [&str; TABS] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-const TAB_BLOCKS: [u8; 35] = [
+const TAB_BLOCKS: [u8; 36] = [
     GRASS,
     DIRT,
     STONE,
@@ -965,6 +965,7 @@ const TAB_BLOCKS: [u8; 35] = [
     // After TNT, so the journeys' cursor still lands on it.
     RSTORCH,
     LEVER,
+    JUKEBOX,
 ];
 const TAB_ITEMS: [u8; 21] = [
     BOW,

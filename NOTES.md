@@ -64,5 +64,8 @@ direction was dropped.
   overscan.
 - The PC model viewer lives at `tools/model-viewer/viewer.py` (`make
   model-viewer`), with headless contact sheets via `--all`.
+- The JUKEBOX block (crafted from 8 planks + a diamond at a crafting table)
+  plays the soundtrack or CD-DA tracks from an inserted audio CD, with ONCE /
+  LOOP / ALL modes and a safe-area-aware picker.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
