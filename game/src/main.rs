@@ -3803,6 +3803,14 @@ fn main() {
                 if pad.pressed_since(previous, button::SELECT) {
                     torchlab::select(&mut player, &mut day);
                 }
+                #[cfg(not(any(
+                    feature = "ui-fixture",
+                    feature = "block-lab",
+                    feature = "torch-lab"
+                )))]
+                if pad.pressed_since(previous, button::SELECT) {
+                    drop_held(&mut player, frame);
+                }
                 let use_pressed = pad.pressed_since(previous, button::L2);
                 // Held L2 repeats a block placement every USE_REPEAT sim ticks.
                 let use_repeat = unsafe {
@@ -9351,6 +9359,46 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) {
     }
 }
 
+/// SELECT: toss one of the held stack forward as a drop. Creative keeps the
+/// stack; survival spends one and clears the slot when that was the last.
+#[inline(never)]
+#[optimize(size)]
+fn drop_held(player: &mut Player, seed: u32) {
+    let item = player.selected;
+    if item == AIR {
+        return;
+    }
+    let creative = crate::mode::creative();
+    if !creative && unsafe { INV[item as usize] } == 0 {
+        return;
+    }
+    let mut slot = 0usize;
+    while slot < MAX_DROPS && unsafe { DROP_ITEM[slot] } != AIR {
+        slot += 1;
+    }
+    if slot >= MAX_DROPS {
+        return;
+    }
+    if !creative {
+        unsafe { INV[item as usize] -= 1 };
+    }
+    let sy = sincos::sin_q12(player.yaw) as i32;
+    let cy = sincos::cos_q12(player.yaw) as i32;
+    let wx = player.x + ((sy * 24) >> 12);
+    let wz = player.z + ((cy * 24) >> 12);
+    let wy = player.y + EYE_HEIGHT - 8;
+    give_drop(wx, wy, wz, item, seed);
+    unsafe {
+        DROP_VX[slot] = (sy * 40) >> 12;
+        DROP_VZ[slot] = (cy * 40) >> 12;
+        DROP_VY[slot] = 18;
+    }
+    if !creative && unsafe { INV[item as usize] } == 0 {
+        hotbar_sync(player);
+    }
+    sfx::blip();
+}
+
 /// Lightning burns up dropped items in its strike box, 3 blocks around the
 /// bolt and from 3 below to 9 above (an item entity has 5 health and the bolt
 /// deals 5). Items already flying to the player are in the inventory.
@@ -12049,6 +12097,7 @@ const HUD_ROW_Y: i16 = HUD_XP_Y - 10; // hearts + hunger (7px)
 const HUD_ROW2_Y: i16 = HUD_ROW_Y - 9; // armour (7px)
 const HUD_ROW3_Y: i16 = HUD_ROW2_Y - 9; // air bubbles (5px)
 const HUD_NAME_Y: i16 = HUD_ROW3_Y - 12; // item-name popup, clear of every pip row
+const HUD_CHUNK_Y: i16 = HUD_NAME_Y - 24; // chunk coordinates above the HUD stack
                                          // Hotbar tray geometry, shared so the XP bar can line up with it.
 const HOTBAR_SLOT: i16 = 18;
 const HOTBAR_W: i16 = HOTBAR_VIS as i16 * HOTBAR_SLOT;
@@ -13170,6 +13219,9 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         draw_food(player.food);
     }
     draw_hud(font, player);
+    if menu == 0 {
+        draw_chunk_label(font, &player);
+    }
 }
 
 /// R3 on a mob: feed a wolf a bone to tame it, or trade 8 wheat with a villager
@@ -13340,6 +13392,29 @@ fn draw_boss_bar(font: &FontAtlas) {
     if fill > 0 {
         rect(x, 16, fill, 5, 190, 80, 220);
     }
+}
+
+/// The current chunk coordinate, matching the RESET CHUNK list's "CHUNK x,z"
+/// rows, above the HUD stack and hotbar.
+#[inline(never)]
+#[optimize(size)]
+fn draw_chunk_label(font: &FontAtlas, player: &Player) {
+    let cx = world_to_block_x(player.x) >> 4;
+    let cz = world_to_block_z(player.z) >> 4;
+    let mut buf = [0u8; 32];
+    let mut ln = 0usize;
+    push_bytes(&mut buf, &mut ln, b"CHUNK ");
+    push_i32(&mut buf, &mut ln, cx);
+    push_bytes(&mut buf, &mut ln, b",");
+    push_i32(&mut buf, &mut ln, cz);
+    let s = unsafe {
+        core::str::from_utf8_unchecked(core::slice::from_raw_parts(buf.as_ptr(), ln))
+    };
+    let w = ln as i16 * 8;
+    let x = (SCREEN_W as i16 - w) / 2;
+    let y = HUD_CHUNK_Y;
+    rect(x - 4, y - 2, w + 8, 11, 20, 20, 26);
+    ui_text(font, x, y, s, (0xF0, 0xE0, 0xA0));
 }
 
 fn draw_hud(font: &FontAtlas, player: Player) {

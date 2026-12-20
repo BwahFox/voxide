@@ -109,7 +109,7 @@ pub fn input(pad: ButtonState, previous: ButtonState) -> bool {
 type Row = (&'static str, (u8, u8, u8), &'static str);
 
 const NONE: (u8, u8, u8) = PS_KEY;
-const WORLD: [Row; 12] = [
+const WORLD: [Row; 13] = [
     ("LS", NONE, "MOVE (THE D-PAD TOO)"),
     ("RS", NONE, "LOOK AROUND"),
     ("X", PS_CROSS, "JUMP. SWIM UP"),
@@ -121,6 +121,7 @@ const WORLD: [Row; 12] = [
     ("L1+R1", NONE, "SWAP HANDS"),
     ("[]", PS_SQUARE, "CRAFTING"),
     ("T", PS_TRIANGLE, "INVENTORY"),
+    ("SEL", NONE, "DROP HELD ITEM"),
     ("START", NONE, "PAUSE: SAVE, OPTIONS"),
 ];
 
