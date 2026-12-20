@@ -39,7 +39,7 @@ pub enum Kind {
     /// Save the world, then back to the title screen.
     SaveQuit,
     Cheats,
-    /// Erase the edits of the chunk the player is in (after confirmation).
+    /// Erase the edits of a loaded chunk (after choosing and confirmation).
     ResetChunk,
     /// Normal or peaceful difficulty for this world (saved with it).
     Difficulty,

@@ -45,7 +45,7 @@ pub enum Out {
     Controls,
     /// Open the cheats screen.
     Cheats,
-    /// Ask to reset the current chunk's edits.
+    /// Ask to reset a loaded chunk's edits.
     ResetChunk,
     /// A world was loaded from the card: the player may stand in a portal.
     Loaded,
