@@ -9,7 +9,7 @@ use crate::{
     container_room, get_block_i32, inv_take, is_lava, is_pushable, is_water,
     place_intersects_player, record_edit, replaceable, set_block_i32, sfx, shape, world, Pick,
     Player, AIR, BED, BLOCK, CACTUS, DOOR_C, GLASS, LADDER, LAVA, LEAVES, LEVER, PISTON,
-    PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RSTORCH, TORCH, WIRE,
+    PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RSTORCH, SIGN, TORCH, WIRE,
 };
 
 /// What the gate reads back: the cell last placed, its second cell, and the
@@ -89,7 +89,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
     let facing = bstate::facing_of_yaw(player.yaw);
     // The cell that carries it: lower door half, the bed's foot, the lot.
     let mut second: Option<(i32, i32, i32, u8)> = None;
-    let first = match item {
+    let mut first = match item {
         DOOR_C => {
             // A door stands on something solid and needs the cell above too.
             if !is_sturdy(get_block_i32(px, py - 1, pz))
@@ -201,6 +201,12 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
     }
     if !container_room(item) || !inv_take(item) {
         return None;
+    }
+    if item == SIGN {
+        let Some(slot) = crate::sign::alloc() else {
+            return None;
+        };
+        first = bstate::sign(slot);
     }
     put(px, py, pz, first);
     unsafe {

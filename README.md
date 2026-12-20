@@ -205,6 +205,14 @@ the game disc for the CD when the picker says `AUDIO CD: INSERT DISC`; the game
 keeps running from RAM and swaps back the same way for the soundtrack or a
 restart. Audio CDs show numbered tracks, not song names.
 
+### Signs
+
+Craft signs at a crafting table from 6 planks and a stick (three signs per
+craft). Place a sign to open the keyboard and write a message of up to four
+16-character lines; OK saves it and Circle leaves it blank. L2 on a placed sign
+opens its message, and Circle or Cross closes it. Up to 16 signs can stand in a
+world at once.
+
 ### Cheats
 
 Press Start, then OPTIONS..., GAMEPLAY... and CHEATS.... Up/down picks a row,

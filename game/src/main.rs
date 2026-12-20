@@ -74,6 +74,7 @@ mod sfx;
 mod sfxdata;
 mod shape;
 mod slack;
+mod sign;
 mod sleep;
 mod telemetry;
 mod tex;
@@ -352,6 +353,8 @@ const LEVER: u8 = 103;
 const PISTON_HEAD: u8 = 104;
 /// Crafted music player: plays the soundtrack or an inserted audio CD.
 const JUKEBOX: u8 = 105;
+/// Wooden sign: L2 reads its message; placing one opens the keyboard.
+const SIGN: u8 = 106;
 
 #[inline]
 fn is_portal(b: u8) -> bool {
@@ -847,7 +850,7 @@ pub(crate) fn tier_full(p: &Player, out: u8, tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 51] = [
+const PLACEABLE: [u8; 52] = [
     GRASS,
     DIRT,
     STONE,
@@ -881,6 +884,7 @@ const PLACEABLE: [u8; 51] = [
     CHEST,
     FURNACE,
     JUKEBOX,
+    SIGN,
     ENCHANT,
     BED,
     WIRE,
@@ -1336,7 +1340,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 1024;
+const MAX_AO_QUADS: usize = 896; // 1024 before signs needed the RAM; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -1938,6 +1942,7 @@ pub fn edit_room() -> usize {
 /// Forget every edit.
 pub fn edit_log_clear() {
     unsafe { EDITS.clear() };
+    sign::clear();
     torch_forget();
 }
 
@@ -1999,7 +2004,13 @@ fn torch_note(x: i32, y: i32, z: i32, d: u8) {
 /// store has no room for it.
 fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
     let d = world::dimension();
+    let old = unsafe { EDITS.get(d, wx, wy, wz) };
     let ok = unsafe { EDITS.record(d, wx, wy, wz, b) };
+    if let Some(ob) = old {
+        if bstate::is_sign(ob) && (!bstate::is_sign(b) || bstate::sign_slot(ob) != bstate::sign_slot(b)) {
+            sign::free_slot(bstate::sign_slot(ob));
+        }
+    }
     if kind_of(b) == TORCH {
         torch_note(wx, wy, wz, d);
     }
@@ -2378,7 +2389,7 @@ struct Recipe {
     label: &'static str,
 }
 
-const RECIPES: [Recipe; 59] = [
+const RECIPES: [Recipe; 60] = [
     Recipe {
         in_item: [PLANK, 0],
         in_qty: [4, 0],
@@ -2427,6 +2438,15 @@ const RECIPES: [Recipe; 59] = [
         out: JUKEBOX,
         out_qty: 1,
         label: "JUKEBOX",
+    },
+    // Java's sign: six planks and a stick make three signs.
+    Recipe {
+        in_item: [PLANK, STICK],
+        in_qty: [6, 1],
+        n_in: 2,
+        out: SIGN,
+        out_qty: 3,
+        label: "SIGN",
     },
     // Java: 3 cobble -> 6 slabs, 4 planks + 2 sticks -> 3 fences.
     Recipe {
@@ -3837,6 +3857,10 @@ fn main() {
                         used = true;
                         jukebox::open(&font, &mut fb);
                         previous = poll_pad().buttons;
+                    } else if bstate::is_sign(tb) {
+                        used = true;
+                        sign::read(&font, &mut fb, bstate::sign_slot(tb));
+                        previous = poll_pad().buttons;
                     } else if bstate::is_bed(tb) {
                         used = true;
                         use_bed(pick.bx, pick.by, pick.bz, day);
@@ -4183,6 +4207,10 @@ fn main() {
                                 furn_register(px, py, pz);
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
+                            } else if player.selected == SIGN {
+                                let b = get_block_i32(px, py, pz);
+                                sign::edit(&font, &mut fb, bstate::sign_slot(b));
+                                previous = poll_pad().buttons;
                             }
                         } else {
                             sfx::blip(); // nothing placed (empty stack or blocked cell)
@@ -6099,6 +6127,13 @@ fn reset_chunks_now(
     while i < n {
         if mask & (1u32 << i) != 0 {
             let (cx, cz, _) = unsafe { *list.get_unchecked(i) };
+            unsafe {
+                EDITS.for_chunk(dim, cx, cz, |_, _, _, b| {
+                    if bstate::is_sign(b) {
+                        sign::free_slot(bstate::sign_slot(b));
+                    }
+                });
+            }
             if unsafe { EDITS.clear_chunk(dim, cx, cz) } > 0 {
                 remove_chunk_containers(dim, cx, cz);
                 chunks += 1;
@@ -7362,7 +7397,7 @@ fn step_mat(b: u8) -> u32 {
     match kind_of(b) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | CINDERSTONE | VOID_STONE | SLAB => 1,
         SAND | SINK_SAND | SNOW => 2,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PISTON_HEAD => 3,
+        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PISTON_HEAD | SIGN => 3,
         _ => 0,
     }
 }
@@ -9495,6 +9530,7 @@ fn block_particle_color(b: u8) -> (u8, u8, u8) {
         DIRT => (122, 86, 56),
         SAND => (204, 192, 142),
         WOOD => (140, 112, 72),
+        SIGN => (178, 132, 76),
         LEAVES => (74, 120, 60),
         WATER | WATER_F1..=WATER_F7 => (70, 110, 200),
         SNOW => (232, 234, 244),
@@ -13447,7 +13483,7 @@ fn is_pushable(b: u8) -> bool {
         && !bstate::piston_extended(b)
         && !matches!(
             k,
-            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
+            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | SIGN | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
         )
 }
 
@@ -13467,7 +13503,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE => 300,
         GLASS | LUMISTONE => 30,
         CHEST | CRAFT_TABLE | JUKEBOX => 250,
-        PLANK | FENCE | DOOR_C => 300,
+        PLANK | FENCE | DOOR_C | SIGN => 300,
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
@@ -13768,6 +13804,9 @@ fn is_transparent(block: u8) -> bool {
 }
 
 fn face_tile(block: u8, dir: usize) -> u8 {
+    if bstate::is_sign(block) {
+        return tex::T_SIGN;
+    }
     match block {
         GRASS => match dir {
             2 => tex::T_GRASS_TOP,
@@ -14212,6 +14251,7 @@ fn block_name(block: u8) -> &'static str {
         GLASS => "GLASS",
         CHEST => "CHEST",
         JUKEBOX => "JUKEBOX",
+        SIGN => "SIGN",
         CRAFT_TABLE => "CRAFT TABLE",
         FURNACE => "FURNACE",
         BED => "BED",
@@ -14270,6 +14310,7 @@ fn drop_of(block: u8) -> u8 {
         | FIRE
         | FLOWER_R
         | FLOWER_Y => AIR, // flowers are decor only
+        SIGN => SIGN,
         _ => block,
     }
 }
@@ -14405,6 +14446,16 @@ fn replaceable(b: u8) -> bool {
 /// 8 furnaces: RAM); Java has no limit. A full one used to place a block
 /// that could never be opened; now nothing is placed and a note says why.
 fn container_room(item: u8) -> bool {
+    if item == SIGN {
+        if crate::sign::room() {
+            return true;
+        }
+        unsafe {
+            EQUIP_MSG = "TOO MANY SIGNS";
+            EQUIP_T = 100;
+        }
+        return false;
+    }
     let cap = match item {
         CHEST => MAX_CHESTS,
         FURNACE => MAX_FURNACES,
@@ -14609,7 +14660,7 @@ fn block_hardness100(block: u8) -> i32 {
         GRASS | CLAY => 60,
         WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
-        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX => 200,
+        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
         CHEST | CRAFT_TABLE => 250,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
@@ -14755,7 +14806,7 @@ fn tool_for(block: u8) -> u8 {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
         | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | DOOR_C | LADDER | BED => TOOL_AXE,
+        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => TOOL_AXE,
         GRASS | DIRT | SAND | SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
         _ => TOOL_NONE,
     }

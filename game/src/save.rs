@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 18;
+const VERSION: u16 = 19;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -134,6 +134,8 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // Version 15 packs the two bulky sections. A chest is its position, a bit per
 // kind it holds any of (CHEST_BITS bytes), then those counts alone. The edits
 // are sorted and run-joined (edits.rs, write_packed).
+// Version 19 appends the sign section after the edits: count u8, then each
+// used sign as slot u8, length u8 and that many ASCII bytes.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -432,6 +434,8 @@ struct Layout {
     grouped: bool,
     /// Chests and edits are packed (version 14).
     packed: bool,
+    /// The sign text section follows the edits (version 19).
+    signs: bool,
 }
 
 const fn layout(version: u16) -> Layout {
@@ -467,6 +471,7 @@ const fn layout(version: u16) -> Layout {
         equip,
         grouped,
         packed: version >= 15,
+        signs: version >= 19,
     }
 }
 
@@ -558,7 +563,8 @@ const MAX_PAYLOAD: usize =
     CUR.hdr
         + MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS)
         + MAX_FURNACES * furn_rec(CUR)
-        + crate::edits::CARD_MAX;
+        + crate::edits::CARD_MAX
+        + crate::sign::SAVE_MAX;
 const _: () = assert!(HOTBAR_VIS <= OFF_INV - OFF_HOTBAR);
 const _: () = assert!(MAX_PAYLOAD >= V1_HDR + FLAT_MAX_EDITS * EDIT_STRIDE);
 
@@ -798,6 +804,7 @@ fn serialize(p: &Player, day: u32) -> usize {
         put_u16(buf, off, 0);
         off += 2;
     }
+    off += crate::sign::save(&mut buf[off..]);
 
     off
 }
@@ -1489,16 +1496,27 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
         at += len;
     }
     at += furnaces * furn_rec(l);
-    if l.packed {
-        if crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])).is_none() {
-            return false;
+    let edit_len = if l.packed {
+        match crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])) {
+            Some(n) => n,
+            None => return false,
         }
     } else if l.grouped {
-        if crate::edits::Edits::validate_card(buf.get(at..).unwrap_or(&[])).is_none() {
+        match crate::edits::Edits::validate_card(buf.get(at..).unwrap_or(&[])) {
+            Some(n) => n,
+            None => return false,
+        }
+    } else {
+        if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
             return false;
         }
-    } else if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
-        return false;
+        edits * EDIT_STRIDE
+    };
+    if l.signs {
+        let at = at + edit_len;
+        if crate::sign::validate(buf.get(at..).unwrap_or(&[])).is_none() {
+            return false;
+        }
     }
     true
 }
@@ -1570,7 +1588,11 @@ fn read_contents(buf: &[u8], l: Layout) {
             } else {
                 EDITS.read_card(&buf[off..], bstate::migrate)
             };
-            if read.is_none() {
+            if let Some(n) = read {
+                if l.signs {
+                    crate::sign::load(&buf[off + n..]);
+                }
+            } else {
                 EDITS.clear();
             }
         }
@@ -1635,6 +1657,7 @@ fn clear_containers() {
         CHEST_USED = [false; MAX_CHESTS];
         FURN_USED = [false; MAX_FURNACES];
     }
+    crate::sign::clear();
 }
 
 /// Apply the loaded edits to the world (raw sets + one remesh per chunk).
