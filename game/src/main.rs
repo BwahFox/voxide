@@ -3498,10 +3498,7 @@ fn main() {
                             menu_sel = menus::cheat_cursor();
                         }
                         menus::Out::ResetChunk => {
-                            if let Some((dim, cx, cz)) =
-                                reset_chunk_select(&player, &font, &mut fb)
-                            {
-                                reset_chunk_now(&mut player, &mut fb, &font, dim, cx, cz);
+                            if reset_chunk_select(&mut player, &font, &mut fb) {
                                 menu = 0;
                                 previous = poll_pad().buttons;
                             }
@@ -5815,17 +5812,18 @@ fn push_i32(buf: &mut [u8], at: &mut usize, v: i32) {
     push_bytes(buf, at, bytes);
 }
 
-/// Pick a loaded chunk with edits to reset, then confirm it. Loaded chunks are
-/// the 5x5 ring around the player; the list shows the ones holding edits in
-/// grid order with the player's chunk preselected, Cross confirms a chunk and
-/// Circle goes back to the list or the menu.
+/// Pick one or more loaded chunks with edits to reset, then confirm them.
+/// Loaded chunks are the 5x5 ring around the player; the list shows the ones
+/// holding edits in grid order with the player's chunk preselected. Square
+/// marks chunks, Cross confirms the marked chunks (or the highlighted one when
+/// none are marked), and Circle goes back to the list or the menu.
 #[inline(never)]
 #[optimize(size)]
 fn reset_chunk_select(
-    player: &Player,
+    player: &mut Player,
     font: &FontAtlas,
     fb: &mut screen::Screen,
-) -> Option<(u8, i32, i32)> {
+) -> bool {
     settle_gpu();
     let dim = world::dimension();
     let pcx = world_to_block_x(player.x) >> 4;
@@ -5858,12 +5856,13 @@ fn reset_chunk_select(
     if n == 0 {
         unsafe { OPT_MSG = "NO EDITS IN LOADED CHUNKS" };
         sfx::blip();
-        return None;
+        return false;
     }
     const ROWS: usize = 12;
     let mut sel = if cur_idx < n { cur_idx } else { 0 };
     let mut top = if sel >= ROWS { sel + 1 - ROWS } else { 0 };
     let mut confirm = false;
+    let mut mask: u32 = 0;
     let mut prev = poll_pad().buttons;
     let mut row_buf = [0u8; 64];
     loop {
@@ -5875,18 +5874,22 @@ fn reset_chunk_select(
                 confirm = false;
                 sfx::blip();
             } else if pad.pressed_since(prev, button::CROSS) {
-                let (cx, cz, _) = unsafe { *list.get_unchecked(sel) };
+                let chosen = if mask != 0 { mask } else { 1u32 << sel };
                 sfx::confirm();
-                return Some((dim, cx, cz));
+                reset_chunks_now(player, fb, font, dim, &list, n, chosen);
+                return true;
             }
         } else if pad.pressed_since(prev, button::CIRCLE) {
             sfx::blip();
-            return None;
+            return false;
         } else if pad.pressed_since(prev, button::UP) {
             sel = if sel == 0 { n - 1 } else { sel - 1 };
             sfx::blip();
         } else if pad.pressed_since(prev, button::DOWN) {
             sel = (sel + 1) % n;
+            sfx::blip();
+        } else if pad.pressed_since(prev, button::SQUARE) {
+            mask ^= 1u32 << sel;
             sfx::blip();
         } else if pad.pressed_since(prev, button::CROSS) {
             confirm = true;
@@ -5904,29 +5907,60 @@ fn reset_chunk_select(
         let amber = (0xFF, 0xD0, 0x60);
         gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
         if confirm {
-            let (cx, cz, count) = unsafe { *list.get_unchecked(sel) };
+            let chosen = if mask != 0 { mask } else { 1u32 << sel };
+            let mut count = 0u32;
+            let mut edits = 0usize;
+            let (mut scx, mut scz) = (0i32, 0i32);
+            let mut k = 0usize;
+            while k < n {
+                if chosen & (1u32 << k) != 0 {
+                    let (x, z, c) = unsafe { *list.get_unchecked(k) };
+                    scx = x;
+                    scz = z;
+                    count += 1;
+                    edits += c;
+                }
+                k += 1;
+            }
+            let single = count == 1;
             let mut ln = 0usize;
-            push_bytes(&mut row_buf, &mut ln, b"RESET CHUNK ");
-            push_i32(&mut row_buf, &mut ln, cx);
-            push_bytes(&mut row_buf, &mut ln, b",");
-            push_i32(&mut row_buf, &mut ln, cz);
-            push_bytes(&mut row_buf, &mut ln, b"?");
+            if single {
+                push_bytes(&mut row_buf, &mut ln, b"RESET CHUNK ");
+                push_i32(&mut row_buf, &mut ln, scx);
+                push_bytes(&mut row_buf, &mut ln, b",");
+                push_i32(&mut row_buf, &mut ln, scz);
+                push_bytes(&mut row_buf, &mut ln, b"?");
+            } else {
+                push_bytes(&mut row_buf, &mut ln, b"RESET ");
+                push_i32(&mut row_buf, &mut ln, count as i32);
+                push_bytes(&mut row_buf, &mut ln, b" CHUNKS?");
+            }
             let title = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), ln))
             };
             let tx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
             text_now(font, tx, 48, title, white);
-            immediate_text(font, 80, "Builds and mining in this", grey);
-            immediate_text(font, 92, "16 X 16 chunk will be erased.", grey);
+            if single {
+                immediate_text(font, 80, "Builds and mining in this", grey);
+                immediate_text(font, 92, "16 X 16 chunk will be erased.", grey);
+            } else {
+                immediate_text(font, 80, "Builds and mining in these", grey);
+                immediate_text(font, 92, "chunks will be erased.", grey);
+            }
             let mut fn_ = 0usize;
             push_bytes(&mut row_buf, &mut fn_, b"EDITS FREED: ");
-            push_i32(&mut row_buf, &mut fn_, count as i32);
+            push_i32(&mut row_buf, &mut fn_, edits as i32);
             let freed = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), fn_))
             };
             immediate_text(font, 108, freed, white);
             immediate_text(font, 128, "THIS CANNOT BE UNDONE.", amber);
-            immediate_text(font, 190, "X: RESET CHUNK", white);
+            immediate_text(
+                font,
+                190,
+                if single { "X: RESET CHUNK" } else { "X: RESET CHUNKS" },
+                white,
+            );
             immediate_text(font, 202, "O: BACK", white);
         } else {
             immediate_text(font, 12, "RESET CHUNK", white);
@@ -5940,6 +5974,11 @@ fn reset_chunk_select(
                     rect_now(24, y - 2, 272, 11, 0x40, 0x70, 0xE0);
                 }
                 let mut ln = 0usize;
+                if mask & (1u32 << idx) != 0 {
+                    push_bytes(&mut row_buf, &mut ln, b"[X] ");
+                } else {
+                    push_bytes(&mut row_buf, &mut ln, b"[ ] ");
+                }
                 push_bytes(&mut row_buf, &mut ln, b"CHUNK ");
                 push_i32(&mut row_buf, &mut ln, cx);
                 push_bytes(&mut row_buf, &mut ln, b",");
@@ -5956,13 +5995,26 @@ fn reset_chunk_select(
                         ln,
                     ))
                 };
-                text_now(font, 32, y, row, if idx == sel { white } else { grey });
+                text_now(font, 28, y, row, if idx == sel { white } else { grey });
                 i += 1;
             }
-            if n > ROWS {
+            if mask != 0 {
+                let marked = mask.count_ones() as i32;
+                let mut ln = 0usize;
+                push_bytes(&mut row_buf, &mut ln, b"MARKED: ");
+                push_i32(&mut row_buf, &mut ln, marked);
+                let label = unsafe {
+                    core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                        row_buf.as_ptr(),
+                        ln,
+                    ))
+                };
+                let lx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
+                text_now(font, lx, 188, label, amber);
+            } else if n > ROWS {
                 immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
             }
-            immediate_text(font, 204, "X: SELECT  O: BACK", white);
+            immediate_text(font, 204, "SQUARE: MARK  X: RESET  O: BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();
@@ -6003,24 +6055,36 @@ fn remove_chunk_containers(dim: u8, cx: i32, cz: i32) {
     }
 }
 
-/// Drop every edit in chunk (cx, cz) and rebuild the world from the seed,
+/// Drop every edit in the masked chunks and rebuild the world from the seed,
 /// keeping edits everywhere else.
 #[inline(never)]
 #[optimize(size)]
-fn reset_chunk_now(
+fn reset_chunks_now(
     player: &mut Player,
     fb: &mut screen::Screen,
     font: &FontAtlas,
     dim: u8,
-    cx: i32,
-    cz: i32,
+    list: &[(i32, i32, usize)],
+    n: usize,
+    mask: u32,
 ) {
     let bx = world_to_block_x(player.x);
     let bz = world_to_block_z(player.z);
-    if unsafe { EDITS.clear_chunk(dim, cx, cz) } == 0 {
+    let mut chunks = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if mask & (1u32 << i) != 0 {
+            let (cx, cz, _) = unsafe { *list.get_unchecked(i) };
+            if unsafe { EDITS.clear_chunk(dim, cx, cz) } > 0 {
+                remove_chunk_containers(dim, cx, cz);
+                chunks += 1;
+            }
+        }
+        i += 1;
+    }
+    if chunks == 0 {
         return;
     }
-    remove_chunk_containers(dim, cx, cz);
     settle_gpu();
     mob::reset();
     clear_world_entities();
@@ -6048,7 +6112,7 @@ fn reset_chunk_now(
     player.vy = 0;
     player.fall_peak = player.y;
     unsafe {
-        EQUIP_MSG = "CHUNK RESET";
+        EQUIP_MSG = if chunks > 1 { "CHUNKS RESET" } else { "CHUNK RESET" };
         EQUIP_T = 100;
     }
 }
