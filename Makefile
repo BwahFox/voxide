@@ -315,6 +315,9 @@ smoke: disc
 	@echo "SMOKE -> $(CAPTURE_DIR)/voxide-display.ppm"
 
 # clean leaves $(CAPTURE_DIR) alone: captures/ is local run history, not build output.
+model-viewer:
+	python3 tools/model-viewer/viewer.py
+
 clean:
 	rm -rf "$(DIST)" "$(GAME)/target"
 
