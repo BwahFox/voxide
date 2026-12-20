@@ -3921,7 +3921,8 @@ fn main() {
                             world_to_block_y(player.y + EYE_HEIGHT),
                             world_to_block_z(player.z),
                         );
-                        let ticks = if crate::mode::creative() {
+                        let creative = crate::mode::creative();
+                        let ticks = if creative {
                             0
                         } else {
                             break_ticks(&player, tb, hard, is_water(head), player.on_ground)
@@ -3954,16 +3955,15 @@ fn main() {
                             sfx::dig(step_mat(tb), frame); // hit voiced by the block
                             swing = SWING_TICKS; // arm-swing each hit
                         }
-                        if mine_progress >= mine_den && (mine_den == 0 || step > 0) {
+                        if mine_progress >= mine_den && step > 0 {
                             sfx::break_block();
-                            let creative = crate::mode::creative();
                             if !creative {
                                 player.exhaustion += EXH_BREAK;
                                 if hard > 0 {
                                     wear_tool(&mut player, tool_for(tb), 1);
                                 }
                             }
-                            if mine_den > 0 {
+                            if mine_den > 0 || creative {
                                 mine_cool = units::java_ticks(6) as u32;
                             }
                             let harvest = can_harvest(&player, tb);
