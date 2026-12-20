@@ -1894,7 +1894,7 @@ fn edit_ok(x: i32, y: i32, z: i32) -> bool {
 /// The toast a full store puts up when it refuses an edit.
 pub(crate) fn edit_full_toast() {
     unsafe {
-        EQUIP_MSG = regions::refusal().unwrap_or("WORLD EDIT LIMIT");
+        EQUIP_MSG = regions::refusal().unwrap_or("WORLD EDIT LIMIT - OPTIONS > GAMEPLAY");
         EQUIP_T = 100;
     }
     sfx::blip();
@@ -3430,6 +3430,20 @@ fn main() {
                         menus::Out::Cheats => {
                             menu = MENU_CHEAT;
                             menu_sel = menus::cheat_cursor();
+                        }
+                        menus::Out::ResetChunk => {
+                            let dim = world::dimension();
+                            let cx = world_to_block_x(player.x) >> 4;
+                            let cz = world_to_block_z(player.z) >> 4;
+                            let count = unsafe { EDITS.count_chunk(dim, cx, cz) };
+                            if count == 0 {
+                                unsafe { OPT_MSG = "NO EDITS IN THIS CHUNK" };
+                                sfx::blip();
+                            } else if reset_chunk_confirm(&font, &mut fb, count) {
+                                reset_chunk_now(&mut player, &mut fb, &font);
+                                menu = 0;
+                                previous = poll_pad().buttons;
+                            }
                         }
                         // A save made at the Void arrival point loads standing in
                         // the rebuilt return portal: be immune until you step
@@ -5719,6 +5733,142 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 fn settle_gpu() {
     screen::Screen::resume();
+}
+
+fn immediate_text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
+    let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
+    font.draw_text(x, y, line, color);
+}
+
+/// Ask before resetting the current chunk's edits. Shows how many edits will
+/// be freed; Circle backs out, Cross confirms.
+#[inline(never)]
+#[optimize(size)]
+fn reset_chunk_confirm(font: &FontAtlas, fb: &mut screen::Screen, count: usize) -> bool {
+    settle_gpu();
+    let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
+    let ds = psx_math::fmt::i32_dec(&mut digits, count as i32).as_bytes();
+    let mut line = [0u8; 40];
+    let head = b"EDITS FREED: ";
+    let mut n = 0;
+    while n < head.len() {
+        line[n] = head[n];
+        n += 1;
+    }
+    let mut k = 0;
+    while k < ds.len() {
+        line[n] = ds[k];
+        n += 1;
+        k += 1;
+    }
+    let freed = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+    let mut prev = poll_pad().buttons;
+    loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return false;
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            return true;
+        }
+        prev = pad;
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        immediate_text(font, 48, "RESET THIS CHUNK?", white);
+        immediate_text(font, 80, "Builds and mining in this", grey);
+        immediate_text(font, 92, "16 X 16 chunk will be erased.", grey);
+        immediate_text(font, 108, freed, white);
+        immediate_text(font, 128, "THIS CANNOT BE UNDONE.", amber);
+        immediate_text(font, 190, "X: RESET CHUNK", white);
+        immediate_text(font, 202, "O: BACK", white);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+/// Remove chests and furnaces standing in the chunk being reset, returning
+/// their contents to the player like breaking them would.
+fn remove_chunk_containers(dim: u8, cx: i32, cz: i32) {
+    let mut i = 0;
+    while i < MAX_CHESTS {
+        let hit = unsafe {
+            CHEST_USED[i]
+                && CHEST_D[i] == dim
+                && CHEST_X[i] >> 4 == cx
+                && CHEST_Z[i] >> 4 == cz
+        };
+        if hit {
+            let (x, y, z) = unsafe { (CHEST_X[i], CHEST_Y[i], CHEST_Z[i]) };
+            chest_remove(x, y, z);
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < MAX_FURNACES {
+        let hit = unsafe {
+            FURN_USED[i]
+                && FURN_D[i] == dim
+                && FURN_X[i] >> 4 == cx
+                && FURN_Z[i] >> 4 == cz
+        };
+        if hit {
+            let (x, y, z) = unsafe { (FURN_X[i], FURN_Y[i], FURN_Z[i]) };
+            furn_remove(x, y, z);
+        }
+        i += 1;
+    }
+}
+
+/// Drop every edit in the chunk under the player and rebuild the world from
+/// the seed, keeping edits everywhere else.
+#[inline(never)]
+#[optimize(size)]
+fn reset_chunk_now(player: &mut Player, fb: &mut screen::Screen, font: &FontAtlas) {
+    let dim = world::dimension();
+    let bx = world_to_block_x(player.x);
+    let bz = world_to_block_z(player.z);
+    let cx = bx >> 4;
+    let cz = bz >> 4;
+    if unsafe { EDITS.clear_chunk(dim, cx, cz) } == 0 {
+        return;
+    }
+    remove_chunk_containers(dim, cx, cz);
+    settle_gpu();
+    mob::reset();
+    clear_world_entities();
+    torch_forget();
+    loading::set_kind(loading::Kind::Load);
+    world::reload(dim, world::seed_extra(), bx, bz, |done, total| {
+        draw_loading(fb, font, done, total)
+    });
+    finish_loading(fb, font);
+    unsafe { redstone::reset() };
+    save::apply_edits();
+    regrow_from_edits();
+    torch_forget();
+    unsafe {
+        EDITS.for_each(|d, x, y, z, b| {
+            if kind_of(b) == TORCH {
+                torch_note(x, y, z, d);
+            }
+        });
+    }
+    world::recenter(bx, bz);
+    while aabb_collides(player.x, player.y, player.z) && player.y < world::CH * BLOCK {
+        player.y += BLOCK;
+    }
+    player.vy = 0;
+    player.fall_peak = player.y;
+    unsafe {
+        EQUIP_MSG = "CHUNK RESET";
+        EQUIP_T = 100;
+    }
 }
 
 /// Load the card save and put the world in the state it describes: the

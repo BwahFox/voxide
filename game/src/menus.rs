@@ -45,6 +45,8 @@ pub enum Out {
     Controls,
     /// Open the cheats screen.
     Cheats,
+    /// Ask to reset the current chunk's edits.
+    ResetChunk,
     /// A world was loaded from the card: the player may stand in a portal.
     Loaded,
 }
@@ -247,6 +249,10 @@ pub fn input(
         Kind::Cheats => {
             clear_msg();
             Out::Cheats
+        }
+        Kind::ResetChunk => {
+            clear_msg();
+            Out::ResetChunk
         }
         Kind::SaveSettings => {
             save_shared_settings(fb, font);

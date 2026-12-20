@@ -198,6 +198,56 @@ impl Edits {
         true
     }
 
+    /// Edits held in one chunk, for the reset-chunk confirmation.
+    pub fn count_chunk(&self, dim: u8, cx: i32, cz: i32) -> usize {
+        self.find_chunk(cx, cz, dim)
+            .map_or(0, |c| self.cnt[c] as usize)
+    }
+
+    /// Remove every edit in one chunk and return how many were freed.
+    pub fn clear_chunk(&mut self, dim: u8, cx: i32, cz: i32) -> usize {
+        let Some(c) = self.find_chunk(cx, cz, dim) else {
+            return 0;
+        };
+        let count = self.cnt[c] as usize;
+        if count == 0 {
+            return 0;
+        }
+        let start = self.start[c] as usize;
+        let end = start + count;
+        let n = self.n;
+        if end < n {
+            self.cell.copy_within(end..n, start);
+            self.blk.copy_within(end..n, start);
+        }
+        self.n = n - count;
+        let tail = self.nck - c - 1;
+        if tail > 0 {
+            self.cx.copy_within(c + 1..self.nck, c);
+            self.cz.copy_within(c + 1..self.nck, c);
+            self.dim.copy_within(c + 1..self.nck, c);
+            self.start.copy_within(c + 1..self.nck, c);
+            self.cnt.copy_within(c + 1..self.nck, c);
+        }
+        self.nck -= 1;
+        let mut j = c;
+        while j < self.nck {
+            self.start[j] -= count as u16;
+            j += 1;
+        }
+        self.ck_hash = [0; CK_SLOTS];
+        let mut k = 0;
+        while k < self.nck {
+            let mut s = ck_slot(self.cx[k] as i32, self.cz[k] as i32, self.dim[k]);
+            while self.ck_hash[s] != 0 {
+                s = (s + 1) & (CK_SLOTS - 1);
+            }
+            self.ck_hash[s] = (k + 1) as u16;
+            k += 1;
+        }
+        count
+    }
+
     /// The edit at a position, if there is one.
     pub fn get(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<u8> {
         let (cx, cz, idx) = Self::split(x, y, z);
@@ -701,6 +751,24 @@ mod tests {
         let mut got = Vec::new();
         e.for_each(|d, x, y, z, b| got.push((d, x, y, z, b)));
         assert_eq!(got, vec![(2, -33, 63, 47, 200)]);
+    }
+
+    #[test]
+    fn clearing_a_chunk_frees_only_its_edits() {
+        let mut e = Box::new(Edits::new());
+        e.record(0, 2, 10, 2, 1);
+        e.record(0, 5, 10, 5, 2);
+        e.record(0, 20, 10, 20, 3);
+        e.record(0, 21, 10, 21, 4);
+        assert_eq!(e.count_chunk(0, 0, 0), 2);
+        assert_eq!(e.clear_chunk(0, 0, 0), 2);
+        assert_eq!(e.count_chunk(0, 0, 0), 0);
+        assert_eq!(e.get(0, 2, 10, 2), None);
+        assert_eq!(e.get(0, 20, 10, 20), Some(3));
+        assert_eq!(e.get(0, 21, 10, 21), Some(4));
+        assert_eq!(e.len(), 2);
+        assert!(e.record(0, 1, 1, 1, 9));
+        assert_eq!(e.get(0, 1, 1, 1), Some(9));
     }
 
     #[test]

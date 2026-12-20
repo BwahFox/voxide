@@ -136,6 +136,7 @@ fn the_title_tree_has_only_rows_a_title_can_do() {
                         | Kind::LoadWorld
                         | Kind::SaveQuit
                         | Kind::Cheats
+                        | Kind::ResetChunk
                 ),
                 "{} needs a world",
                 row.label

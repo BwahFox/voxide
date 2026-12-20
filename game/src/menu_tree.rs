@@ -39,6 +39,8 @@ pub enum Kind {
     /// Save the world, then back to the title screen.
     SaveQuit,
     Cheats,
+    /// Erase the edits of the chunk the player is in (after confirmation).
+    ResetChunk,
 }
 
 pub struct Row {
@@ -114,9 +116,10 @@ const STICKS: [Row; 5] = [
     row("MOVE DEADZONE", Kind::Set(S_MOVE_DEADZONE)),
     apart("DONE", Kind::Done),
 ];
-const GAMEPLAY: [Row; 3] = [
+const GAMEPLAY: [Row; 4] = [
     row("TUTORIAL", Kind::Tutorial),
     row("CHEATS...", Kind::Cheats),
+    row("RESET CHUNK...", Kind::ResetChunk),
     apart("DONE", Kind::Done),
 ];
 /// The same page from the title screen: cheats act on a world that is not
