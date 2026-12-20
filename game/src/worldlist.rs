@@ -3,7 +3,7 @@
 
 use crate::save::NAME_BYTES;
 use crate::*;
-use psx_osk::{Action as OskAction, Direction, Keyboard, Palette};
+use crate::osk::{Action as OskAction, Direction, Keyboard};
 
 /// What the worlds menu chose.
 pub enum Action {
@@ -171,7 +171,7 @@ fn edit_field(
         sn += 1;
         let val = unsafe { core::str::from_utf8_unchecked(&shown[..sn]) };
         text(font, 52, val, white);
-        kb.draw(font, &Palette::GRAY, "X: TYPE  O: CANCEL");
+        kb.draw(font, "X: TYPE  O: CANCEL");
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

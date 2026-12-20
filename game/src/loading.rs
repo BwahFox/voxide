@@ -20,6 +20,7 @@ use psx_hw::gpu::packet;
 use psx_math::sincos;
 
 use crate::tex::{self, BlockTex};
+use crate::{rect_now, text_now, ui_map_x, ui_map_y};
 use crate::world::LoadStage;
 
 /// What the loading screen is for, which sets its first line. The caller sets
@@ -214,7 +215,7 @@ fn project(p: (i8, i8, i8), s: i32, c: i32, cx: i32, cy: i32) -> (i16, i16) {
     let zr = (z * c - x * s) * R >> 12;
     let sx = cx + xr;
     let sy = cy - ((y * R * COS_PITCH) >> 12) + ((zr * SIN_PITCH) >> 12);
-    (sx as i16, sy as i16)
+    (ui_map_x(sx as i16), ui_map_y(sy as i16))
 }
 
 /// The brightness of a side by how far it turns toward the light: 0x58 facing
@@ -268,10 +269,9 @@ fn draw_shadow(s: i32, c: i32, y: i32) {
     let p = |x: i32, z: i32| {
         let xr = (x * c + z * s) >> 12;
         let zr = (z * c - x * s) >> 12;
-        (
-            (BLOCK_CX + xr) as i16,
-            (y + ((zr * SIN_PITCH) >> 12)) as i16,
-        )
+        let px = (BLOCK_CX + xr) as i16;
+        let py = (y + ((zr * SIN_PITCH) >> 12)) as i16;
+        (ui_map_x(px), ui_map_y(py))
     };
     gpu::draw_quad_flat([p(-r, -r), p(r, -r), p(-r, r), p(r, r)], 0x12, 0x0E, 0x0A);
 }
@@ -280,20 +280,12 @@ fn draw_shadow(s: i32, c: i32, y: i32) {
 /// edge: Minecraft's bar, thin and bright against the dark backdrop.
 #[optimize(size)]
 fn draw_bar(x: i16, y: i16, filled: i16) {
-    gpu::draw_rect_flat(
-        x - 1,
-        y - 1,
-        (BAR_W + 2) as u16,
-        (BAR_H + 2) as u16,
-        0,
-        0,
-        0,
-    );
-    gpu::draw_rect_flat(x, y, BAR_W as u16, BAR_H as u16, 0x2C, 0x2C, 0x2C);
+    rect_now(x - 1, y - 1, BAR_W + 2, BAR_H + 2, 0, 0, 0);
+    rect_now(x, y, BAR_W, BAR_H, 0x2C, 0x2C, 0x2C);
     if filled > 0 {
-        gpu::draw_rect_flat(x, y, filled as u16, BAR_H as u16, 0x4A, 0xB8, 0x2E);
-        gpu::draw_rect_flat(x, y, filled as u16, 2, 0xB4, 0xFF, 0x8C);
-        gpu::draw_rect_flat(x, y + BAR_H - 2, filled as u16, 2, 0x2C, 0x78, 0x1C);
+        rect_now(x, y, filled, BAR_H, 0x4A, 0xB8, 0x2E);
+        rect_now(x, y, filled, 2, 0xB4, 0xFF, 0x8C);
+        rect_now(x, y + BAR_H - 2, filled, 2, 0x2C, 0x78, 0x1C);
     }
 }
 
@@ -302,8 +294,8 @@ fn draw_bar(x: i16, y: i16, filled: i16) {
 #[optimize(size)]
 fn centred(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
     let x = SCREEN_W / 2 - (font.text_width(text) / 2) as i16;
-    font.draw_text(x + 1, y + 1, text, (0x10, 0x10, 0x10));
-    font.draw_text(x, y, text, color);
+    text_now(font, x + 1, y + 1, text, (0x10, 0x10, 0x10));
+    text_now(font, x, y, text, color);
 }
 
 fn title(kind: Kind) -> &'static str {
