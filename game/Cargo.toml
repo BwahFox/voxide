@@ -103,7 +103,6 @@ psx-hw   = { path = "../.psoxide/crates/psx-hw" }
 psx-pad  = { path = "../.psoxide/sdk/crates/psx-pad" }
 psx-tick = { path = "../.psoxide/sdk/crates/psx-tick" }
 psx-font = { path = "../.psoxide/sdk/crates/psx-font" }
-psx-osk  = { path = "../.psoxide/sdk/crates/psx-osk" }
 psx-splash = { path = "../.psoxide/sdk/crates/psx-splash" }
 # The scene core (SCENES.md): `__core_boot` places the shared core in its window at boot.
 psx-core = { path = "../.psoxide/sdk/crates/psx-core", features = ["link"] }

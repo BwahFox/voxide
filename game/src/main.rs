@@ -61,6 +61,7 @@ mod mode;
 mod music;
 mod music_plan;
 mod musicdata;
+mod osk;
 mod redstone;
 mod save;
 mod screen;
@@ -12631,13 +12632,13 @@ fn apply_ui_safe(level: u8) {
 }
 
 #[inline]
-fn ui_map_x(x: i16) -> i16 {
+pub(crate) fn ui_map_x(x: i16) -> i16 {
     let s = unsafe { UI_SCALE_Q8 } as i32;
     (160 + (((x as i32 - 160) * s + 128) >> 8)) as i16
 }
 
 #[inline]
-fn ui_map_y(y: i16) -> i16 {
+pub(crate) fn ui_map_y(y: i16) -> i16 {
     let s = unsafe { UI_SCALE_Q8 } as i32;
     (120 + (((y as i32 - 120) * s + 128) >> 8)) as i16
 }

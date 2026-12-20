@@ -106,14 +106,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psx-osk"
-version = "0.1.0"
-dependencies = [
- "psx-font",
- "psx-gpu",
-]
-
-[[package]]
 name = "psx-pack"
 version = "0.1.0"
 dependencies = [
@@ -224,7 +216,6 @@ dependencies = [
  "psx-io",
  "psx-math",
  "psx-mc",
- "psx-osk",
  "psx-pack",
  "psx-pad",
  "psx-rt",

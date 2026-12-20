@@ -27,7 +27,7 @@ fn room(s: &save::Space) -> usize {
 
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
-    font.draw_text(x, y, line, color);
+    crate::text_now(font, x, y, line, color);
 }
 
 /// The card as its 15 blocks, two rows.
@@ -49,8 +49,8 @@ fn draw_card(s: &save::Space, wanted: usize) {
         } else {
             (0x40, 0x40, 0x48)
         };
-        gpu::draw_rect_flat(x, y, 20, 20, 0, 0, 0);
-        gpu::draw_rect_flat(x + 2, y + 2, 16, 16, c.0, c.1, c.2);
+        crate::rect_now(x, y, 20, 20, 0, 0, 0);
+        crate::rect_now(x + 2, y + 2, 16, 16, c.0, c.1, c.2);
     }
 }
 
