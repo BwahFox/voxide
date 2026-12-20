@@ -1,12 +1,17 @@
-//! The new world screen: one fixed 128x128 world, beside what the memory card
-//! in slot 1 holds and how much of it that world could come to use.
+//! The new world screen: Endless (default) or one walled 128x128 region,
+//! beside what the memory card in slot 1 holds and how much it could use.
 
 use crate::*;
 
-/// The only world size: one walled 128x128 region.
-pub const REGIONS: u8 = 1;
-/// Blocks the world can come to need: a 3-block main save.
+/// Endless is the default new world. One region is the walled 128x128 option.
+pub const DEFAULT_REGIONS: u8 = 0;
+/// Both choices keep their edits in the same 3-block main save.
 const NEED: usize = 3;
+
+const CHOICES: [(u8, &str, &str, &str); 2] = [
+    (0, "ENDLESS", "NO EDGES.", "4096 CHANGES IN ALL."),
+    (1, "128 X 128", "WALLED.", "4096 CHANGES IN ALL."),
+];
 
 /// Frames between looks at the card, so that a swapped card shows.
 const RESCAN: u32 = 60;
@@ -49,12 +54,13 @@ fn draw_card(s: &save::Space, wanted: usize) {
     }
 }
 
-/// Run the screen until the player creates the world or backs out. With a
-/// world already on the card, Cross asks before erasing it; only the
-/// confirming Cross deletes the old world and returns the fixed region count.
+/// Run the screen until the player creates a world or backs out. With a world
+/// already on the card, Cross asks before erasing it; only the confirming
+/// Cross deletes the old world and returns the chosen region count.
 #[inline(never)]
 #[optimize(size)]
 pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
+    let mut sel = 0usize;
     let mut space = save::space(SETTINGS_FILE);
     let mut prev = poll_pad().buttons;
     let mut confirm = false;
@@ -64,6 +70,7 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
         sfx::tick();
         music::tick();
         let pad = poll_pad().buttons;
+        let (regions, name, shape, about) = CHOICES[sel];
         if confirm {
             if pad.pressed_since(prev, button::CIRCLE) {
                 confirm = false;
@@ -72,23 +79,34 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
             } else if pad.pressed_since(prev, button::CROSS) {
                 if save::erase_world() {
                     sfx::confirm();
-                    return Some(REGIONS);
+                    return Some(regions);
                 }
                 erase_failed = true;
                 sfx::blip();
             }
-        } else if pad.pressed_since(prev, button::CIRCLE) {
-            sfx::blip();
-            return None;
-        } else if pad.pressed_since(prev, button::CROSS) {
-            space = save::space(SETTINGS_FILE);
-            if space.world != 0 {
-                confirm = true;
-                erase_failed = false;
+        } else {
+            if pad.pressed_since(prev, button::CIRCLE) {
                 sfx::blip();
-            } else {
-                sfx::confirm();
-                return Some(REGIONS);
+                return None;
+            }
+            if pad.pressed_since(prev, button::LEFT) {
+                sel = (sel + CHOICES.len() - 1) % CHOICES.len();
+                sfx::blip();
+            }
+            if pad.pressed_since(prev, button::RIGHT) {
+                sel = (sel + 1) % CHOICES.len();
+                sfx::blip();
+            }
+            if pad.pressed_since(prev, button::CROSS) {
+                space = save::space(SETTINGS_FILE);
+                if space.world != 0 {
+                    confirm = true;
+                    erase_failed = false;
+                    sfx::blip();
+                } else {
+                    sfx::confirm();
+                    return Some(regions);
+                }
             }
         }
         prev = pad;
@@ -115,9 +133,11 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
         } else {
             let fits = NEED <= room(&space);
             text(font, 12, "NEW WORLD", white);
-            text(font, 40, "128 X 128, WALLED.", white);
-            text(font, 56, "4096 CHANGES IN ALL.", grey);
-            text(font, 76, "NEEDS UP TO 03 OF 15 BLOCKS", white);
+            text(font, 36, "<             >", grey);
+            text(font, 36, name, white);
+            text(font, 52, shape, grey);
+            text(font, 64, about, grey);
+            text(font, 80, "NEEDS UP TO 03 OF 15 BLOCKS", white);
             draw_card(&space, NEED);
             text(font, 148, "GREEN: THIS WORLD   GREY: OTHER", grey);
             text(font, 160, "BLUE: SETTINGS  ORANGE: OLD WORLD", grey);
