@@ -445,6 +445,59 @@ fn portal_frame_ok(ix: i32, iy: i32, iz: i32, ax: i32, az: i32) -> bool {
     true
 }
 
+/// Breaking an obsidian block in a portal frame extinguishes the portal sheet
+/// touching it. Walk the connected sheet (a 2x3 portal is at most six cells)
+/// and clear it, logging each cell as an edit like any other block change.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn break_portals_around_obsidian(x: i32, y: i32, z: i32) {
+    let mut d = 0;
+    while d < 6 {
+        let (dx, dy, dz) = DIRS[d];
+        let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+        let b = get_block_i32(nx, ny, nz);
+        if is_portal(b) {
+            let mut seen = [(0i32, 0i32, 0i32); 24];
+            let mut n = 1usize;
+            seen[0] = (nx, ny, nz);
+            let mut at = 0usize;
+            while at < n {
+                let (cx, cy, cz) = seen[at];
+                at += 1;
+                let mut k = 0;
+                while k < 6 {
+                    let (ex, ey, ez) = DIRS[k];
+                    let (qx, qy, qz) = (cx + ex, cy + ey, cz + ez);
+                    if get_block_i32(qx, qy, qz) == b {
+                        let mut dup = false;
+                        let mut j = 0;
+                        while j < n {
+                            if seen[j] == (qx, qy, qz) {
+                                dup = true;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        if !dup && n < seen.len() {
+                            seen[n] = (qx, qy, qz);
+                            n += 1;
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            let mut i = 0;
+            while i < n {
+                let (px, py, pz) = seen[i];
+                set_block_i32(px, py, pz, AIR);
+                record_edit(px, py, pz, AIR);
+                i += 1;
+            }
+        }
+        d += 1;
+    }
+}
+
 /// Java's fire odds for a block, (encouragement, flammability), from the wiki's
 /// table (minecraft.wiki/w/Fire#Spread): planks, fences and wood (here the
 /// crafting table) 5 and 20, logs 5 and 5, leaves and wool 30 and 60, TNT
