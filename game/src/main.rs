@@ -12873,6 +12873,22 @@ fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
     });
 }
 
+/// A full-screen clear/fill that ignores the UI safe-area scale: backgrounds
+/// cover the whole framebuffer, never just the HUD's scaled centre.
+fn screen_fill(r: u8, g: u8, b: u8) {
+    ui_quad_flat(
+        [
+            (0, 0),
+            (SCREEN_W as i16, 0),
+            (0, SCREEN_H as i16),
+            (SCREEN_W as i16, SCREEN_H as i16),
+        ],
+        r,
+        g,
+        b,
+    );
+}
+
 /// Filled rectangle via a flat quad (polygon path). HUD must use this, not
 /// `gpu::fill_rect`: GP0(0x02) fill ignores the draw offset and lands in the
 /// wrong double-buffer half (flicker). The polygon path respects the offset.
@@ -12929,7 +12945,7 @@ fn sleep_fade() {
         return;
     }
     if d >= 4 {
-        rect(0, 0, SCREEN_W as i16, SCREEN_H as i16, 0, 0, 0);
+        screen_fill(0, 0, 0);
         return;
     }
     let mut k = 0;
@@ -14080,7 +14096,7 @@ fn draw_frame_sky(cam: &Camera, day: u32, tod: u32, light: u8, sky: (u8, u8, u8)
     // zenith comes from the time of day, not from `sky`, so a darkened horizon
     // alone still left daylight blue showing through the cave roof.
     if world::dimension() != world::DIM_OVERWORLD || unsafe { CAVE } >= CAVE_SOLID {
-        rect(0, 0, SCREEN_W as i16, SCREEN_H as i16, sky.0, sky.1, sky.2);
+        screen_fill(sky.0, sky.1, sky.2);
     } else {
         draw_sky(cam, day, tod, light, sky, raining);
     }
