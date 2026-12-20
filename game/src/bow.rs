@@ -256,10 +256,10 @@ pub fn draw_held(light: u32, tick: u32, kick: i32) {
     let n = project(0, 0, nock_z, yaw, roll, gx, gy);
     let b = project(0, bot_y, bot_z, yaw, roll, gx, gy);
     let sc = (150 * shade / 128).min(255) as u8;
-    crate::ui_line(a.0, a.1, n.0, n.1, sc, sc, sc.saturating_sub(12));
-    crate::ui_line(n.0, n.1, b.0, b.1, sc, sc, sc.saturating_sub(12));
-    crate::ui_line(a.0 + 1, a.1, n.0 + 1, n.1, sc, sc, sc.saturating_sub(12));
-    crate::ui_line(n.0 + 1, n.1, b.0 + 1, b.1, sc, sc, sc.saturating_sub(12));
+    crate::ui_line_raw(a.0, a.1, n.0, n.1, sc, sc, sc.saturating_sub(12));
+    crate::ui_line_raw(n.0, n.1, b.0, b.1, sc, sc, sc.saturating_sub(12));
+    crate::ui_line_raw(a.0 + 1, a.1, n.0 + 1, n.1, sc, sc, sc.saturating_sub(12));
+    crate::ui_line_raw(n.0 + 1, n.1, b.0 + 1, b.1, sc, sc, sc.saturating_sub(12));
 
     if drawing {
         // The arrow, on the string: a shaft, a grey head, white fletching.

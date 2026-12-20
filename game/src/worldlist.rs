@@ -26,7 +26,7 @@ const WORLD_TYPES: [&str; 2] = ["NORMAL", "FLAT"];
 
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
-    font.draw_text(x, y, line, color);
+    crate::text_now(font, x, y, line, color);
 }
 
 fn put_dec(buf: &mut [u8], at: &mut usize, v: usize) {
@@ -302,9 +302,9 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
             let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
             let y = row_y(r);
             if sel == r {
-                gpu::draw_rect_flat(34, y - 3, 252, 11, 0x40, 0x70, 0xE0);
+                crate::rect_now(34, y - 3, 252, 11, 0x40, 0x70, 0xE0);
             }
-            font.draw_text(42, y, s, if sel == r { white } else { grey });
+            crate::text_now(font, 42, y, s, if sel == r { white } else { grey });
         };
         put_row(0, b"NAME: ", name_str(&name).as_bytes());
         let seed_s: &[u8] = if seed_len == 0 {
@@ -320,11 +320,11 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
 
         let button_y = 136i16;
         if sel == 6 {
-            gpu::draw_rect_flat(34, button_y - 3, 252, 13, 0x40, 0x70, 0xE0);
+            crate::rect_now(34, button_y - 3, 252, 13, 0x40, 0x70, 0xE0);
         }
         text(font, button_y, "CREATE WORLD", if sel == 6 { white } else { grey });
         if sel == 7 {
-            gpu::draw_rect_flat(34, button_y + 17, 252, 13, 0x40, 0x70, 0xE0);
+            crate::rect_now(34, button_y + 17, 252, 13, 0x40, 0x70, 0xE0);
         }
         text(font, button_y + 20, "BACK", if sel == 7 { white } else { grey });
         if error {
@@ -433,7 +433,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 let r = slot + create_rows;
                 let y = 32 + r as i16 * 12;
                 if r == sel {
-                    gpu::draw_rect_flat(34, y - 2, 252, 11, 0x40, 0x70, 0xE0);
+                    crate::rect_now(34, y - 2, 252, 11, 0x40, 0x70, 0xE0);
                 }
                 let mut line = [0u8; 32];
                 let mut n = 0;
@@ -445,20 +445,21 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 put_bytes(&mut line, &mut n, name_str(&list.entries[slot].name).as_bytes());
                 let left = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
                 let color = if r == sel { white } else { grey };
-                font.draw_text(42, y, left, color);
+                crate::text_now(font, 42, y, left, color);
                 let mut right = [0u8; 16];
                 let mut rn = 0;
                 put_dec(&mut right, &mut rn, list.entries[slot].blocks as usize);
                 put_bytes(&mut right, &mut rn, b" BLOCKS");
                 let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
-                font.draw_text(278 - rn as i16 * 8, y, right, color);
+                crate::text_now(font, 278 - rn as i16 * 8, y, right, color);
                 slot += 1;
             }
             if allow_create {
                 if sel == 0 {
-                    gpu::draw_rect_flat(34, 30, 252, 11, 0x40, 0x70, 0xE0);
+                    crate::rect_now(34, 30, 252, 11, 0x40, 0x70, 0xE0);
                 }
-                font.draw_text(
+                crate::text_now(
+                    font,
                     42,
                     32,
                     "CREATE NEW WORLD",

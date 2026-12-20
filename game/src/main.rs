@@ -4762,10 +4762,10 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
             if sel == 0 && unsafe { TITLE_UNREADABLE } {
-                font.draw_text(108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
+                text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
             draw_splash_now(font, t);
-            font.draw_text(6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
+            text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
         draw_brightness_now();
         gpu::draw_sync();
@@ -4846,8 +4846,8 @@ fn draw_splash_now(font: &FontAtlas, t: u32) {
         let ch = &sp[i as usize..i as usize + 1];
         let x = x0 + i * 8;
         let y = y0 - (i * 2) / 3;
-        font.draw_text(x + 1, y + 1, ch, (0x30, 0x30, 0x08));
-        font.draw_text(x, y, ch, col);
+        text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
+        text_now(font, x, y, ch, col);
         i += 1;
     }
 }
@@ -4925,6 +4925,7 @@ fn load_shared_settings() {
         sfx::set_volume_pct(SETTINGS_PROFILE.sfx_volume as i32);
         music::set_volume_pct(SETTINGS_PROFILE.music_volume as i32);
     }
+    apply_ui_safe(unsafe { SETTINGS_PROFILE.game_bytes[0] });
     if unsafe { !SETTINGS_PROFILE.screen_offset.is_centre() } {
         apply_screen_offset();
     }
@@ -4977,14 +4978,16 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
 fn present_formatting(fb: &mut screen::Screen, font: &FontAtlas) {
     gpu::draw_rect_flat(0, 0, 320, 240, 14, 14, 22);
     let head = "FORMATTING THE CARD";
-    font.draw_text(
+    text_now(
+        font,
         (320 - head.len() as i16 * 8) / 2,
         100,
         head,
         (0xF0, 0xE0, 0x80),
     );
     let warn = "DO NOT REMOVE THE CARD";
-    font.draw_text(
+    text_now(
+        font,
         (320 - warn.len() as i16 * 8) / 2,
         118,
         warn,
@@ -5014,6 +5017,12 @@ fn setting_adjust(row: usize, dir: i32) {
                 SETTINGS_PROFILE.screen_offset =
                     SETTINGS_PROFILE.screen_offset.stepped_x(dir as i8);
                 apply_screen_offset();
+            }
+            S_UI_SAFE => {
+                let cur = SETTINGS_PROFILE.game_bytes[0] as i32;
+                let next = (cur + dir).clamp(0, 3) as u8;
+                SETTINGS_PROFILE.game_bytes[0] = next;
+                apply_ui_safe(next);
             }
             _ => {
                 SETTINGS_PROFILE.screen_offset =
@@ -5045,6 +5054,12 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_BRIGHTNESS => return SETTINGS_PROFILE.brightness.label().copy_into(buf),
             S_SCREEN_X => return SETTINGS_PROFILE.screen_offset.label_x().copy_into(buf),
             S_SCREEN_Y => return SETTINGS_PROFILE.screen_offset.label_y().copy_into(buf),
+            S_UI_SAFE => {
+                let labels = [b"100%".as_slice(), b"90%".as_slice(), b"80%".as_slice(), b"75%".as_slice()];
+                let l = labels[(SETTINGS_PROFILE.game_bytes[0] as usize).min(3)];
+                buf[..l.len()].copy_from_slice(l);
+                return l.len();
+            }
             S_MOVE_DEADZONE => (SET_MOVE_DZ as i32, false),
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
@@ -5080,53 +5095,37 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
 /// Immediate-mode twin of the in-game dialog chrome (menu_panel), for the
 /// main-menu cards, which draw after the OT has already gone out.
 fn panel_now(x: i16, y: i16, w: i16, h: i16) {
-    gpu::draw_rect_flat(x - 2, y - 2, (w + 4) as u16, (h + 4) as u16, 0, 0, 0);
-    gpu::draw_rect_flat(x, y, w as u16, h as u16, 0xC6, 0xC6, 0xC6);
-    gpu::draw_rect_flat(x, y, w as u16, 1, 0xFF, 0xFF, 0xFF);
-    gpu::draw_rect_flat(x, y, 1, h as u16, 0xFF, 0xFF, 0xFF);
-    gpu::draw_rect_flat(x, y + h - 1, w as u16, 1, 0x55, 0x55, 0x55);
-    gpu::draw_rect_flat(x + w - 1, y, 1, h as u16, 0x55, 0x55, 0x55);
+    rect_now(x - 2, y - 2, w + 4, h + 4, 0, 0, 0);
+    rect_now(x, y, w, h, 0xC6, 0xC6, 0xC6);
+    rect_now(x, y, w, 1, 0xFF, 0xFF, 0xFF);
+    rect_now(x, y, 1, h, 0xFF, 0xFF, 0xFF);
+    rect_now(x, y + h - 1, w, 1, 0x55, 0x55, 0x55);
+    rect_now(x + w - 1, y, 1, h, 0x55, 0x55, 0x55);
 }
 
 /// Immediate twin of ui_badge: the rounded dark pill with a PlayStation
 /// glyph tint. Returns the x just past the pill.
 fn badge_now(font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) -> i16 {
     let w = key.len() as i16 * 8 + 7;
-    gpu::draw_rect_flat(x + 1, y - 2, (w - 2) as u16, 12, 0x22, 0x22, 0x22);
-    gpu::draw_rect_flat(x, y - 1, w as u16, 10, 0x22, 0x22, 0x22);
-    font.draw_text(x + 4, y, key, tint);
+    rect_now(x + 1, y - 2, w - 2, 12, 0x22, 0x22, 0x22);
+    rect_now(x, y - 1, w, 10, 0x22, 0x22, 0x22);
+    text_now(font, x + 4, y, key, tint);
     x + w
 }
 
 /// Immediate twin of mc_button at the in-game row geometry.
 fn row_button_now(y: i16, sel: bool) {
     let (x, w, h) = (MENU_BTN_X, MENU_BTN_W, MENU_BTN_H);
-    gpu::draw_rect_flat(x, y, w as u16, h as u16, 0, 0, 0);
+    rect_now(x, y, w, h, 0, 0, 0);
     let (top, bot) = if sel { (0xA6, 0x8B) } else { (0x8B, 0x6E) };
     let half = h / 2;
-    gpu::draw_rect_flat(
-        x + 1,
-        y + 1,
-        (w - 2) as u16,
-        (half - 1) as u16,
-        top,
-        top,
-        top,
-    );
-    gpu::draw_rect_flat(
-        x + 1,
-        y + half,
-        (w - 2) as u16,
-        (h - half - 1) as u16,
-        bot,
-        bot,
-        bot,
-    );
+    rect_now(x + 1, y + 1, w - 2, half - 1, top, top, top);
+    rect_now(x + 1, y + half, w - 2, h - half - 1, bot, bot, bot);
     let hi = if sel { 0xFF } else { 0xC6 };
-    gpu::draw_rect_flat(x + 1, y + 1, (w - 2) as u16, 1, hi, hi, hi);
-    gpu::draw_rect_flat(x + 1, y + 1, 1, (h - 2) as u16, hi, hi, hi);
-    gpu::draw_rect_flat(x + 1, y + h - 2, (w - 2) as u16, 1, 0x37, 0x37, 0x37);
-    gpu::draw_rect_flat(x + w - 2, y + 1, 1, (h - 2) as u16, 0x37, 0x37, 0x37);
+    rect_now(x + 1, y + 1, w - 2, 1, hi, hi, hi);
+    rect_now(x + 1, y + 1, 1, h - 2, hi, hi, hi);
+    rect_now(x + 1, y + h - 2, w - 2, 1, 0x37, 0x37, 0x37);
+    rect_now(x + w - 2, y + 1, 1, h - 2, 0x37, 0x37, 0x37);
 }
 
 /// The credits card, two pages in the same panel dress as every other menu:
@@ -5155,7 +5154,8 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
     const HEAD: (u8, u8, u8) = (0x10, 0x10, 0x16);
     const BODY: (u8, u8, u8) = (0x2C, 0x2C, 0x34);
     let title = "CREDITS";
-    font.draw_text(
+    text_now(
+        font,
         (SCREEN_W as i16 - title.len() as i16 * 8) / 2,
         10,
         title,
@@ -5164,17 +5164,17 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
     let mut y = 28i16;
     if page == 1 {
         for line in musicdata::CREDITS {
-            font.draw_text(24, y, line, HEAD);
+            text_now(font, 24, y, line, HEAD);
             y += 11;
         }
         y += 11;
-        font.draw_text(24, y, "NOT AFFILIATED WITH MOJANG STUDIOS", BODY);
+        text_now(font, 24, y, "NOT AFFILIATED WITH MOJANG STUDIOS", BODY);
         y += 11;
-        font.draw_text(24, y, "BUILT WITH PSOXIDE", HEAD);
+        text_now(font, 24, y, "BUILT WITH PSOXIDE", HEAD);
     } else {
         for (indent, text, style) in ASSETS {
             if !text.is_empty() {
-                font.draw_text(24 + indent, y, text, if style == 1 { HEAD } else { BODY });
+                text_now(font, 24 + indent, y, text, if style == 1 { HEAD } else { BODY });
             }
             y += 11;
         }
@@ -5184,12 +5184,12 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
     } else {
         "O: BACK"
     };
-    font.draw_text(24, SCREEN_H as i16 - 20, hint, BODY);
+    text_now(font, 24, SCREEN_H as i16 - 20, hint, BODY);
 }
 
 fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bool) {
     let (x, w, h) = (100i16, 120i16, 18i16);
-    gpu::draw_rect_flat(x, y, w as u16, h as u16, 0, 0, 0);
+    rect_now(x, y, w, h, 0, 0, 0);
     // A row that cannot be chosen is flat and dim whatever the cursor does.
     let (top, bot) = if !enabled {
         (0x5C, 0x4E)
@@ -5199,24 +5199,8 @@ fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bo
         (0x8B, 0x6E)
     };
     let half = h / 2;
-    gpu::draw_rect_flat(
-        x + 1,
-        y + 1,
-        (w - 2) as u16,
-        (half - 1) as u16,
-        top,
-        top,
-        top,
-    );
-    gpu::draw_rect_flat(
-        x + 1,
-        y + half,
-        (w - 2) as u16,
-        (h - half - 1) as u16,
-        bot,
-        bot,
-        bot,
-    );
+    rect_now(x + 1, y + 1, w - 2, half - 1, top, top, top);
+    rect_now(x + 1, y + half, w - 2, h - half - 1, bot, bot, bot);
     let hi = if !enabled {
         0x80
     } else if sel {
@@ -5224,10 +5208,10 @@ fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bo
     } else {
         0xC6
     };
-    gpu::draw_rect_flat(x + 1, y + 1, (w - 2) as u16, 1, hi, hi, hi);
-    gpu::draw_rect_flat(x + 1, y + 1, 1, (h - 2) as u16, hi, hi, hi);
-    gpu::draw_rect_flat(x + 1, y + h - 2, (w - 2) as u16, 1, 0x37, 0x37, 0x37);
-    gpu::draw_rect_flat(x + w - 2, y + 1, 1, (h - 2) as u16, 0x37, 0x37, 0x37);
+    rect_now(x + 1, y + 1, w - 2, 1, hi, hi, hi);
+    rect_now(x + 1, y + 1, 1, h - 2, hi, hi, hi);
+    rect_now(x + 1, y + h - 2, w - 2, 1, 0x37, 0x37, 0x37);
+    rect_now(x + w - 2, y + 1, 1, h - 2, 0x37, 0x37, 0x37);
     let tx = x + (w - (label.len() as i16) * 8) / 2;
     let color = if !enabled {
         (0x98, 0x98, 0x98)
@@ -5236,7 +5220,7 @@ fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bo
     } else {
         (0xE0, 0xE0, 0xE0)
     };
-    font.draw_text(tx, y + (h - 8) / 2, label, color);
+    text_now(font, tx, y + (h - 8) / 2, label, color);
 }
 
 /// Reset every gameplay registry for the "NEW WORLD" path: inventory back to
@@ -5340,7 +5324,11 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     let mut buffers = DoubleBuffer::new(Resolution::R320X240);
     let brightness = unsafe { SETTINGS_PROFILE.brightness };
     intro::play(gpu, &mut buffers, brightness);
-    let font = psx_splash::show_keeping_font(
+    // `show` (not `show_keeping_font`): under fat LTO the keeping-font entry
+    // inlined its 16 KiB font-upload buffer alongside play's own 17 KiB frame,
+    // pushing the boot stack 35 KiB deep into .boot. Discard the splash's
+    // font and upload ours here, after the splash has unwound.
+    psx_splash::show(
         gpu,
         &mut buffers,
         "Original project by Bonnie Studios",
@@ -5349,7 +5337,11 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     );
     // The game's own buffer tracking follows the splash's last swap.
     fb.follow(buffers);
-    font
+    FontAtlas::upload(
+        &psx_font::fonts::BASIC,
+        TexturePage::new(320, 0, TextureDepth::Bit4),
+        Clut::new(320, 256),
+    )
 }
 
 /// The lab discs (never shipped) play no splash: they upload the font themselves and leave no
@@ -5471,11 +5463,11 @@ fn draw_mark_text(x: i16, y: i16, text: &str, scale: i16, color: (u8, u8, u8)) {
                 while column < 8 && bits & (0x80 >> column) != 0 {
                     column += 1;
                 }
-                gpu::draw_rect_flat(
+                rect_now(
                     x + (glyph_index as i16 * 8 + start) * scale,
                     y + row as i16 * scale,
-                    ((column - start) * scale) as u16,
-                    scale as u16,
+                    (column - start) * scale,
+                    scale,
                     color.0,
                     color.1,
                     color.2,
@@ -5808,7 +5800,7 @@ fn settle_gpu() {
 
 fn immediate_text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
-    font.draw_text(x, y, line, color);
+    text_now(font, x, y, line, color);
 }
 
 /// Ask before resetting the current chunk's edits. Shows how many edits will
@@ -11791,7 +11783,7 @@ fn draw_box_outline(cam: &Camera, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z
         if let Some((ca, cb)) = clip_line_segment(va, vb) {
             let pa = clip_project(&ca);
             let pb = clip_project(&cb);
-            ui_line(pa.x, pa.y, pb.x, pb.y, 12, 12, 14);
+            ui_line_raw(pa.x, pa.y, pb.x, pb.y, 12, 12, 14);
         }
     }
 }
@@ -12444,15 +12436,95 @@ fn ui_quad_add_depth(v: [(i16, i16); 4], c: (u8, u8, u8), slot: usize) {
 }
 
 /// Monochrome line (GP0 0x40).
-fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
+/// UI safe-area scale, Q8: 256 is the full 320x240 UI, the smaller steps
+/// shrink the HUD and menus toward the centre for televisions that overscan.
+static mut UI_SCALE_Q8: u16 = 256;
+const UI_SAFE_SCALES: [u16; 4] = [256, 230, 205, 192];
+
+fn apply_ui_safe(level: u8) {
+    unsafe {
+        UI_SCALE_Q8 = UI_SAFE_SCALES[(level as usize).min(UI_SAFE_SCALES.len() - 1)];
+    }
+}
+
+#[inline]
+fn ui_map_x(x: i16) -> i16 {
+    let s = unsafe { UI_SCALE_Q8 } as i32;
+    (160 + (((x as i32 - 160) * s + 128) >> 8)) as i16
+}
+
+#[inline]
+fn ui_map_y(y: i16) -> i16 {
+    let s = unsafe { UI_SCALE_Q8 } as i32;
+    (120 + (((y as i32 - 120) * s + 128) >> 8)) as i16
+}
+
+/// Immediate-mode rectangle with the UI safe-area transform (main-menu and
+/// word-list screens draw straight to the GPU, not through the display list).
+pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if unsafe { UI_SCALE_Q8 } == 256 {
+        gpu::draw_rect_flat(x, y, w as u16, h as u16, r, g, b);
+        return;
+    }
+    let x0 = ui_map_x(x);
+    let y0 = ui_map_y(y);
+    let w1 = (ui_map_x(x + w) - x0).max(1) as u16;
+    let h1 = (ui_map_y(y + h) - y0).max(1) as u16;
+    gpu::draw_rect_flat(x0, y0, w1, h1, r, g, b);
+}
+
+/// Immediate-mode text with the UI safe-area transform; fractional scaling
+/// keeps the 8px atlas crisp enough at the 90/80/75% steps.
+pub(crate) fn text_now(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
+    let s = unsafe { UI_SCALE_Q8 };
+    if s == 256 {
+        font.draw_text(x, y, text, tint);
+    } else {
+        font.draw_text_scaled_q8(ui_map_x(x), ui_map_y(y), text, s, s, tint);
+    }
+}
+
+/// Raw line, for world-space wireframes and the held bow; UI lines go through
+/// `ui_line` below and get the safe-area transform.
+pub(crate) fn ui_line_raw(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
     let line = LineMono::new(x0, y0, x1, y1, r, g, b);
     ui_packet(&[line.color_cmd, line.v0, line.v1]);
+}
+
+fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
+    if unsafe { UI_SCALE_Q8 } == 256 {
+        ui_line_raw(x0, y0, x1, y1, r, g, b);
+        return;
+    }
+    let mut ax = ui_map_x(x0);
+    let mut ay = ui_map_y(y0);
+    let mut bx = ui_map_x(x1);
+    let mut by = ui_map_y(y1);
+    if ax == bx && x0 != x1 {
+        bx = ax + 1;
+    }
+    if ay == by && y0 != y1 {
+        by = ay + 1;
+    }
+    ui_line_raw(ax, ay, bx, by, r, g, b);
 }
 
 /// Variable-size textured sprite (GP0 0x64). Rect primitives read their tpage
 /// from draw-mode state, so the packet leads with the material's E1 + E2 --
 /// exactly what `gpu::draw_sprite_material` writes immediately.
 fn ui_sprite(x: i16, y: i16, w: u16, h: u16, uv: (u8, u8), mat: TextureMaterial) {
+    let (x, y, w, h) = if unsafe { UI_SCALE_Q8 } == 256 {
+        (x, y, w, h)
+    } else {
+        let x0 = ui_map_x(x);
+        let y0 = ui_map_y(y);
+        let w1 = (ui_map_x(x + w as i16) - x0).max(1) as u16;
+        let h1 = (ui_map_y(y + h as i16) - y0).max(1) as u16;
+        (x0, y0, w1, h1)
+    };
     let sprite = Sprite::with_material(x, y, w, h, uv, mat);
     ui_packet(&[
         mat.draw_mode_word(),
@@ -12486,14 +12558,47 @@ fn ui_quad_textured(v: [(i16, i16); 4], uvs: [(u8, u8); 4], mat: TextureMaterial
 /// The SDK owns atlas padding, packed origins and glyph advances. This sink
 /// only copies its packets into the deferred UI arena.
 fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
-    font.emit_text_packets(x, y, text, tint, ui_packet);
+    if unsafe { UI_SCALE_Q8 } == 256 {
+        let _ = font.emit_text_packets(x, y, text, tint, ui_packet);
+        return;
+    }
+    let _ = font.emit_text_packets(x, y, text, tint, |words: &[u32]| {
+        if words.len() != 4 {
+            return ui_packet(words);
+        }
+        let px = (words[1] & 0xFFFF) as u16 as i16;
+        let py = (words[1] >> 16) as u16 as i16;
+        let pw = (words[3] & 0xFFFF) as u16 as i16;
+        let ph = (words[3] >> 16) as u16 as i16;
+        let mx = ui_map_x(px);
+        let my = ui_map_y(py);
+        let mw = (ui_map_x(px.wrapping_add(pw)) - mx).max(1);
+        let mh = (ui_map_y(py.wrapping_add(ph)) - my).max(1);
+        ui_packet(&[words[0], xy(mx, my), words[2], xy(mw, mh)])
+    });
 }
 
 /// Filled rectangle via a flat quad (polygon path). HUD must use this, not
 /// `gpu::fill_rect`: GP0(0x02) fill ignores the draw offset and lands in the
 /// wrong double-buffer half (flicker). The polygon path respects the offset.
 fn rect(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
-    ui_quad_flat([(x, y), (x + w, y), (x, y + h), (x + w, y + h)], r, g, b);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if unsafe { UI_SCALE_Q8 } == 256 {
+        ui_quad_flat([(x, y), (x + w, y), (x, y + h), (x + w, y + h)], r, g, b);
+        return;
+    }
+    let x0 = ui_map_x(x);
+    let y0 = ui_map_y(y);
+    let w1 = (ui_map_x(x + w) - x0).max(1);
+    let h1 = (ui_map_y(y + h) - y0).max(1);
+    ui_quad_flat(
+        [(x0, y0), (x0 + w1, y0), (x0, y0 + h1), (x0 + w1, y0 + h1)],
+        r,
+        g,
+        b,
+    );
 }
 
 // -- Minecraft GUI chrome ---------------------------------------------------
