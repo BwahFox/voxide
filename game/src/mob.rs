@@ -574,6 +574,9 @@ fn try_spawn(px: i32, pz: i32, sky: i32) {
         SPAWN_MONSTER = !SPAWN_MONSTER;
         SPAWN_MONSTER
     };
+    if monster && crate::mode::peaceful() {
+        return;
+    }
     if count_kind(monster) >= if monster { MONSTER_CAP } else { ANIMAL_CAP } {
         return;
     }
@@ -675,6 +678,9 @@ fn try_spawn(px: i32, pz: i32, sky: i32) {
 /// when the player arrives, not by the spawn timer: it is a boss, and there is
 /// exactly one.
 pub fn spawn_dragon(px: i32, pz: i32) {
+    if crate::mode::peaceful() {
+        return;
+    }
     let s = match free_slot() {
         Some(s) => s,
         None => return,
@@ -968,6 +974,19 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     lab_setup(px, pz);
     #[cfg(feature = "mob-lab")]
     let sky = if true { 4 } else { sky };
+    // Peaceful: no hostile mob stays alive, including any the cheats or a
+    // previous difficulty left behind.
+    if crate::mode::peaceful() {
+        let mut i = 0;
+        while i < CAP {
+            unsafe {
+                if MOBS[i].alive && is_hostile(MOBS[i].kind) {
+                    MOBS[i] = DEAD;
+                }
+            }
+            i += 1;
+        }
+    }
     // Night: the open sky dark enough for monsters to spawn on it.
     let night = sky <= 7;
     unsafe {
@@ -1710,6 +1729,10 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
 
 /// Arrow + blast damage to the player this frame (taken and cleared).
 pub fn hazard_damage() -> i32 {
+    if crate::mode::peaceful() {
+        unsafe { HAZARD_DMG = 0 };
+        return 0;
+    }
     unsafe {
         let d = HAZARD_DMG;
         HAZARD_DMG = 0;
@@ -2393,6 +2416,9 @@ fn melee_damage(kind: u8) -> i32 {
 
 /// Hostile contact damage to the player this frame (max over touching mobs).
 pub fn contact_damage(px: i32, py: i32, pz: i32) -> i32 {
+    if crate::mode::peaceful() {
+        return 0;
+    }
     let mut dmg = 0;
     let mut who = CAP;
     let mut i = 0;

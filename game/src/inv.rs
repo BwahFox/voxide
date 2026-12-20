@@ -1042,7 +1042,7 @@ fn listed(item: u8) -> bool {
 /// kind is ever invisible.
 #[optimize(size)]
 fn tab_list(tab: usize, all: bool, out: &mut [u8; BLOCK_KINDS]) -> usize {
-    tab_kinds(tab, all, unsafe { &INV }, out)
+    tab_kinds(tab, all || crate::mode::creative(), unsafe { &INV }, out)
 }
 
 /// `tab_list` over any count table: the player's, or a chest's.
@@ -1131,11 +1131,12 @@ fn hotbar_slot_of(item: u8) -> Option<usize> {
 #[inline(never)]
 #[optimize(size)]
 pub fn inventory_open(selected: u8) {
+    let creative = crate::mode::creative();
     unsafe {
-        SHOW_ALL = false;
+        SHOW_ALL = creative;
         CARRY = AIR;
         NOTE_T = 0;
-        ON_PLAYER = true;
+        ON_PLAYER = !creative;
         PZ = Z_ARMOR;
         PI = 0;
         TAB = 0;
@@ -1202,6 +1203,9 @@ fn drop_on_hotbar(j: usize, p: &mut Player) {
             p.offhand = AIR;
         }
         HOTBAR[j] = item;
+        if crate::mode::creative() && INV[item as usize] == 0 {
+            INV[item as usize] = 1;
+        }
         CARRY = AIR;
         if occupant != AIR && occupant != item {
             if from_off {
@@ -1318,11 +1322,16 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
     if pressed(button::CROSS) {
         unsafe { NOTE_T = 0 }; // a new action replaces the last note
         match hand::decide(s, Btn::Cross) {
-            Act::Take => lift(
-                kind,
-                unsafe { INV[kind as usize] },
-                if hot { cx as i8 } else { FROM_GRID },
-            ),
+            Act::Take => {
+                if crate::mode::creative() && unsafe { INV[kind as usize] } == 0 {
+                    unsafe { INV[kind as usize] = 1 };
+                }
+                lift(
+                    kind,
+                    unsafe { INV[kind as usize] },
+                    if hot { cx as i8 } else { FROM_GRID },
+                );
+            }
             Act::Place | Act::Swap => drop_on_hotbar(cx, player),
             _ => why_not(hot, item),
         }
@@ -1339,7 +1348,12 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                 if hotbar_slot_of(item).is_some() {
                     note("ALREADY ON THE HOTBAR");
                 } else if let Some(j) = hotbar_slot_of(AIR) {
-                    unsafe { HOTBAR[j] = item };
+                    unsafe {
+                        if crate::mode::creative() && INV[item as usize] == 0 {
+                            INV[item as usize] = 1;
+                        }
+                        HOTBAR[j] = item;
+                    }
                     note("MOVED TO THE HOTBAR");
                 } else {
                     note("HOTBAR FULL: TAKE ONE AND PLACE IT");
@@ -1369,7 +1383,8 @@ fn item_spot(hot: bool, kind: u8) -> Spot {
     } else {
         unsafe { INV[kind as usize] }
     };
-    let full = kind != AIR && (hot || (count > 0 && holdable(kind)));
+    let full = kind != AIR
+        && (hot || ((count > 0 || crate::mode::creative()) && holdable(kind)));
     spot(
         if hot { Zone::Hotbar } else { Zone::Grid },
         kind,
@@ -1545,8 +1560,14 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
         if i < n {
             let b = list[i];
             let c = unsafe { INV[b as usize] };
-            draw_icon(x + 1, y + 1, b, if c == 0 { 48 } else { 128 });
-            if c > 1 {
+            let creative = crate::mode::creative();
+            draw_icon(
+                x + 1,
+                y + 1,
+                b,
+                if c == 0 && !creative { 48 } else { 128 },
+            );
+            if c > 1 && !creative {
                 draw_count(x, y, c);
             }
         }
@@ -1569,7 +1590,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
         } else {
             let name = block_name(shown);
             ui_text(font, 42, 134, name, LABEL);
-            if unsafe { INV[shown as usize] } > 0 {
+            if !crate::mode::creative() && unsafe { INV[shown as usize] } > 0 {
                 let mut nb = [0u8; 5];
                 let cnt = number(unsafe { INV[shown as usize] }, &mut nb);
                 let nx = 42 + (name.len() as i16 + 1) * 8;
@@ -1586,7 +1607,9 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
     } else if shown != AIR {
         let p = purpose(shown);
         ui_text(font, 42, 148, p, GREY);
-        if holdable(shown) && unsafe { INV[shown as usize] } > 0 {
+        if holdable(shown)
+            && (crate::mode::creative() || unsafe { INV[shown as usize] } > 0)
+        {
             let x = 42 + (p.len() as i16 + 1) * 8;
             match hotbar_slot_of(shown) {
                 Some(j) => {
@@ -1613,14 +1636,16 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
     if np > 1 {
         hint_item(font, x, 180, "L2R2", PS_KEY, "PAGE");
     }
-    hint_item(
-        font,
-        16,
-        192,
-        "SEL",
-        PS_KEY,
-        if all { "SHOW OWNED" } else { "SHOW ALL" },
-    );
+    if !crate::mode::creative() {
+        hint_item(
+            font,
+            16,
+            192,
+            "SEL",
+            PS_KEY,
+            if all { "SHOW OWNED" } else { "SHOW ALL" },
+        );
+    }
 
     // The live hotbar is the grid's fifth row, drawn over the dimming.
     draw_hotbar(hud_tool(player, AIR));

@@ -203,7 +203,11 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
             clear_msg();
         }
         Kind::Tutorial if dir != 0 || cross => toggle_tutorial(),
-        Kind::Set(_) | Kind::Tutorial => return None,
+        Kind::Difficulty if dir != 0 || cross => {
+            crate::mode::set_peaceful(!crate::mode::peaceful());
+            clear_msg();
+        }
+        Kind::Set(_) | Kind::Tutorial | Kind::Difficulty => return None,
         k => return cross.then_some(k),
     }
     sfx::blip();
@@ -305,8 +309,8 @@ pub fn input(
                 }
             }
         }
-        // Set rows and the tutorial never come back from `step`.
-        Kind::Set(_) | Kind::Tutorial => Out::None,
+        // Set rows, difficulty and the tutorial never come back from `step`.
+        Kind::Set(_) | Kind::Tutorial | Kind::Difficulty => Out::None,
     }
 }
 
@@ -398,6 +402,15 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
                 buf[..s.len()].copy_from_slice(s);
                 Some((s.len(), tint))
             }
+            Kind::Difficulty => {
+                let (s, tint) = if crate::mode::peaceful() {
+                    (&b"PEACEFUL"[..], (0x70, 0xE0, 0x70))
+                } else {
+                    (&b"NORMAL"[..], (0x70, 0xE0, 0x70))
+                };
+                buf[..s.len()].copy_from_slice(s);
+                Some((s.len(), tint))
+            }
             _ => None,
         };
         if let Some((k, tint)) = value {
@@ -450,9 +463,9 @@ fn draw_edits_bar(ink: &dyn Ink, font: &FontAtlas) {
     n += 3;
     append_dec(&mut buf, &mut n, total);
     let value = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
-    ink.text(font, x, 145, "EDITS FREE", MC_INK);
-    ink.text(font, x + w - n as i16 * 8, 145, value, MC_INK);
-    let (bx, by, bh) = (x, 157, 8);
+    ink.text(font, x, 162, "EDITS FREE", MC_INK);
+    ink.text(font, x + w - n as i16 * 8, 162, value, MC_INK);
+    let (bx, by, bh) = (x, 172, 6);
     let pct = if total == 0 { 0 } else { w as usize * free / total };
     let fill = pct.min(w as usize) as i16;
     let color = if free == 0 {

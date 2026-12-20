@@ -82,6 +82,9 @@ pub fn darkness() -> u8 {
 
 /// Is a hostile mob close enough to the bed to refuse sleep?
 pub fn monsters_near(bx: i32, by: i32, bz: i32) -> bool {
+    if crate::mode::peaceful() {
+        return false;
+    }
     let mut i = 0;
     while i < crate::mob::CAP {
         let m = crate::mob::get(i);

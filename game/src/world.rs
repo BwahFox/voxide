@@ -1189,6 +1189,9 @@ fn shape_from(cont: i32, ero: i32, hill: i32, mtn: i32) -> i32 {
 }
 
 pub fn height_at(wx: i32, wz: i32) -> i32 {
+    if crate::mode::flat() {
+        return 3;
+    }
     shape_from(
         vnoise::<192>(wx, wz, seedx()),
         vnoise::<112>(wx, wz, seedx() + 31),
@@ -1223,6 +1226,9 @@ fn biome_from(temp: i32, h: i32) -> u8 {
 }
 
 pub fn biome_at(wx: i32, wz: i32, h: i32) -> u8 {
+    if crate::mode::flat() {
+        return B_PLAINS;
+    }
     biome_from(vnoise::<96>(wx, wz, seedx() + 50), h)
 }
 
@@ -1238,6 +1244,9 @@ pub const PRECIP_SNOW: u8 = 2;
 pub fn precipitation(wx: i32, wz: i32) -> u8 {
     if unsafe { DIM } != DIM_OVERWORLD {
         return PRECIP_NONE;
+    }
+    if crate::mode::flat() {
+        return PRECIP_RAIN;
     }
     let h = height_at(wx, wz);
     let temp = vnoise::<96>(wx, wz, seedx() + 50);
@@ -1268,6 +1277,9 @@ pub fn precipitation(wx: i32, wz: i32) -> u8 {
 /// follows a new seed instead of being re-tuned for one.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 pub fn pick_spawn(bx: i32, bz: i32) -> (i32, i32) {
+    if crate::mode::flat() {
+        return (bx, bz);
+    }
     /// Open plains at an altitude worth looking at: above the waterline, below
     /// the point where the surface turns to mountain snow and stone.
     fn open_plains(wx: i32, wz: i32) -> bool {
@@ -1847,6 +1859,19 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
     // Hash each shape noise's lattice ONCE for the chunk (45 hashes) instead of
     // per column (5120). Streaming calls this several times per chunk with the
     // same origin, so the rebuild is amortised anyway.
+    if crate::mode::flat() {
+        if from == 0 {
+            blk.fill(AIR);
+        }
+        let mut col = from;
+        while col < end {
+            let lx = col % CWU;
+            let lz = col / CWU;
+            gen_flat_column(blk, lx, lz);
+            col += 1;
+        }
+        return col;
+    }
     let t = shape_tiles(ox, oz);
     let caves = cave_tile(ox, oz);
     if from == 0 {
@@ -1860,6 +1885,21 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
         col += 1;
     }
     col
+}
+
+/// A superflat overworld column: grass (y3) over two dirt layers over
+/// unbreakable stone (y0), air above. Every column is identical.
+fn gen_flat_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize) {
+    const STRIDE: usize = CWU * CWU;
+    let base = lidx(lx, 0, lz);
+    unsafe {
+        GEN_H[lz * CWU + lx] = 3;
+        GEN_BM[lz * CWU + lx] = B_PLAINS;
+    }
+    blk[base] = STONE;
+    blk[base + STRIDE] = DIRT;
+    blk[base + 2 * STRIDE] = DIRT;
+    blk[base + 3 * STRIDE] = GRASS;
 }
 
 /// Scatter trees over the finished scratch, pack it into slot `s`'s 5-bit store,
@@ -1976,10 +2016,10 @@ fn replay_edits(s: usize, cx: i32, cz: i32) {
 
 fn finish_chunk(s: usize, cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
-    if unsafe { DIM } == DIM_OVERWORLD {
+    if unsafe { DIM } == DIM_OVERWORLD && !crate::mode::flat() {
         scatter_ores(blk, cx, cz); // no overworld ores down there
+        decorate_columns(cx, cz, 0, CHUNK_AREA);
     }
-    decorate_columns(cx, cz, 0, CHUNK_AREA);
     if pack_blocks(s, 0, CHUNK_VOL) == usize::MAX {
         return; // no block RAM: stays unloaded (rle::BLK_SHORT counts it)
     }
@@ -5430,14 +5470,20 @@ pub fn gen_tick() {
                 let (ox, oz, from) = (GEN_CX * CW, GEN_CZ * CW, GEN_COL);
                 GEN_COL = StreamStack::run(|| gen_columns(ox, oz, from, GEN_BATCH));
                 if GEN_COL >= CHUNK_AREA {
-                    scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
+                    if DIM == DIM_OVERWORLD && !crate::mode::flat() {
+                        scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
+                    }
                     GEN_PHASE = 1;
                     GEN_COL = 0;
                 }
             }
             1 => {
                 let (cx, cz, from) = (GEN_CX, GEN_CZ, GEN_COL);
-                GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
+                if crate::mode::flat() && DIM == DIM_OVERWORLD {
+                    GEN_COL = CHUNK_AREA;
+                } else {
+                    GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
+                }
                 if GEN_COL >= CHUNK_AREA {
                     GEN_PHASE = 2;
                     GEN_COL = 0;
