@@ -76,6 +76,8 @@ pub const S_SCREEN_X: usize = 7;
 pub const S_SCREEN_Y: usize = 8;
 /// The SAVE SETTINGS row of `setting_value`: the save status.
 pub const S_SAVE: usize = 9;
+/// VIEW BOBBING: walk sway/roll of the camera (off by default).
+pub const S_BOBBING: usize = 10;
 
 const PAUSE: [Row; 6] = [
     row("BACK TO GAME", Kind::Resume),
@@ -93,10 +95,11 @@ const OPTIONS: [Row; 6] = [
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];
-const VIDEO: [Row; 4] = [
+const VIDEO: [Row; 5] = [
     row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
     row("SCREEN X", Kind::Set(S_SCREEN_X)),
     row("SCREEN Y", Kind::Set(S_SCREEN_Y)),
+    row("VIEW BOBBING", Kind::Set(S_BOBBING)),
     apart("DONE", Kind::Done),
 ];
 const SOUND: [Row; 3] = [

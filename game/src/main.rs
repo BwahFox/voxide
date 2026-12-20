@@ -930,6 +930,7 @@ static mut SET_MOVE_DZ: i16 = MOVE_DEADZONE;
 static mut SET_LOOK_DZ: i16 = LOOK_DEADZONE;
 static mut SET_LOOK_PCT: i32 = 100; // look-speed scale, percent
 static mut SET_INVERT_Y: bool = false;
+static mut SET_BOBBING: bool = false; // walk camera sway/roll, off by default
 const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
 const SETTINGS_TITLE: &str = "VoXide Settings";
 const ACT_FORWARD: usize = 0;
@@ -949,6 +950,9 @@ static mut SETTINGS_DIRTY: bool = false;
 /// Game flag: the tutorial is switched off. Clear means on, so older records
 /// keep it. Bit 1 is taken: earlier builds marked "controls seen" with it.
 const TUTORIAL_OFF: u8 = 1 << 2;
+/// Game flag: walk view-bobbing is enabled. Clear means off, so older records
+/// default to level camera.
+const BOBBING_ON: u8 = 1 << 3;
 static mut SETTINGS_SAVE_STATUS: &str = "";
 /// The player has been told the card is blank and pressed SAVE SETTINGS again.
 static mut SETTINGS_FORMAT_OK: bool = false;
@@ -4841,6 +4845,7 @@ fn load_shared_settings() {
         SET_LOOK_PCT = SETTINGS_PROFILE.look_speed_percent as i32;
         SET_INVERT_Y = SETTINGS_PROFILE.invert_y();
         TUT_ENABLED = SETTINGS_PROFILE.game_flags() & TUTORIAL_OFF == 0;
+        SET_BOBBING = SETTINGS_PROFILE.game_flags() & BOBBING_ON != 0;
         sfx::set_volume_pct(SETTINGS_PROFILE.sfx_volume as i32);
         music::set_volume_pct(SETTINGS_PROFILE.music_volume as i32);
     }
@@ -4855,6 +4860,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
         SETTINGS_PROFILE.look_speed_percent = SET_LOOK_PCT as u8;
         SETTINGS_PROFILE.set_invert_y(SET_INVERT_Y);
+        SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
         SETTINGS_PROFILE.music_volume = music::volume_pct() as u8;
         let mut card = save::card();
@@ -4922,6 +4928,7 @@ fn setting_adjust(row: usize, dir: i32) {
             S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 40),
             S_LOOK_SPEED => SET_LOOK_PCT = (SET_LOOK_PCT + dir * 20).clamp(60, 160),
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
+            S_BOBBING => SET_BOBBING = !SET_BOBBING,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
             S_MUSIC => music::set_volume_pct(music::volume_pct() + dir * 25),
             S_BRIGHTNESS => {
@@ -4965,14 +4972,19 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_MOVE_DEADZONE => (SET_MOVE_DZ as i32, false),
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
-            S_INVERT_Y => {
-                return if SET_INVERT_Y {
+            S_INVERT_Y | S_BOBBING => {
+                let on = if row == S_INVERT_Y {
+                    SET_INVERT_Y
+                } else {
+                    SET_BOBBING
+                };
+                return if on {
                     buf[..2].copy_from_slice(b"ON");
                     2
                 } else {
                     buf[..3].copy_from_slice(b"OFF");
                     3
-                }
+                };
             }
             S_MUSIC => (music::volume_pct(), true),
             _ => (sfx::volume_pct(), true),
@@ -6378,7 +6390,11 @@ fn camera_from_player(p: Player) -> Camera {
     // Two peaks per stride: the vertical bob runs at twice the sway's rate, as
     // in Java. 26 world units of travel is roughly one step.
     let ph = ((p.bob / 3) & 0x0FFF) as u16;
-    let amp = p.bob_amp.min(256) as i32;
+    let amp = if unsafe { SET_BOBBING } {
+        p.bob_amp.min(256) as i32
+    } else {
+        0
+    };
     let sway = (sincos::sin_q12(ph) * amp) >> 8; // Q12, -4096..4096
     let lift = (sincos::sin_q12(ph.wrapping_mul(2) & 0x0FFF) * amp) >> 8;
     // 3 degrees of roll is 34 Q12 units; the vertical throw is ~3 world units.

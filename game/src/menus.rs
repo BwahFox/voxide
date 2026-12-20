@@ -194,7 +194,9 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
     // A direction and Cross in the same poll must not toggle twice.
     let cross = pad.pressed_since(prev, button::CROSS);
     match kind {
-        Kind::Set(i) if dir != 0 || (cross && i == tree::S_INVERT_Y) => {
+        Kind::Set(i)
+            if dir != 0 || (cross && matches!(i, tree::S_INVERT_Y | tree::S_BOBBING)) =>
+        {
             setting_adjust(i, dir);
             clear_msg();
         }
