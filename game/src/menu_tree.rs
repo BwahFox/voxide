@@ -82,6 +82,8 @@ pub const S_SCREEN_Y: usize = 8;
 pub const S_SAVE: usize = 9;
 /// VIEW BOBBING: walk sway/roll of the camera (off by default).
 pub const S_BOBBING: usize = 10;
+/// UI SAFE AREA: shrink the HUD and menus toward the centre for TV overscan.
+pub const S_UI_SAFE: usize = 11;
 
 const PAUSE: [Row; 7] = [
     row("BACK TO GAME", Kind::Resume),
@@ -100,10 +102,11 @@ const OPTIONS: [Row; 6] = [
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];
-const VIDEO: [Row; 5] = [
+const VIDEO: [Row; 6] = [
     row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
     row("SCREEN X", Kind::Set(S_SCREEN_X)),
     row("SCREEN Y", Kind::Set(S_SCREEN_Y)),
+    row("UI SAFE AREA", Kind::Set(S_UI_SAFE)),
     row("VIEW BOBBING", Kind::Set(S_BOBBING)),
     apart("DONE", Kind::Done),
 ];

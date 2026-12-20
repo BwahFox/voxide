@@ -50,14 +50,15 @@ impl Ink for Now {
         panel_now(x + 2, y + 2, w - 4, h - 4);
     }
     fn text(&self, font: &FontAtlas, x: i16, y: i16, s: &str, c: (u8, u8, u8)) {
-        font.draw_text(x, y, s, c);
+        crate::text_now(font, x, y, s, c);
     }
     fn pill(&self, font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) -> i16 {
         badge_now(font, x, y, key, tint)
     }
     fn frame(&self, font: &FontAtlas, title: &str) {
         panel_now(MENU_PANEL_X, MENU_PANEL_Y, MENU_PANEL_W, MENU_PANEL_H);
-        font.draw_text(
+        crate::text_now(
+            font,
             (SCREEN_W as i16 - title.len() as i16 * 8) / 2,
             12,
             title,
