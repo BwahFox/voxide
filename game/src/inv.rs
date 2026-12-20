@@ -65,6 +65,16 @@ const FROM_BOX: i8 = -6;
 const FROM_FIN: i8 = -7;
 const FROM_FOUT: i8 = -8;
 
+/// A fresh creative catalogue pick is a full stack, as in Java's creative
+/// inventory. The catalogue shows every kind even when INV is 0; taking one
+/// has to materialise a stack so it can be stacked or put in a chest.
+#[optimize(size)]
+fn creative_stack(item: u8) {
+    if crate::mode::creative() && unsafe { INV[item as usize] } == 0 {
+        unsafe { INV[item as usize] = 64 };
+    }
+}
+
 /// Pick up `n` of `item`, lifted from `from`. The stack stays where it is
 /// until it is placed; the hand is a pointer to it.
 #[optimize(size)]
@@ -254,7 +264,12 @@ fn chest_move(idx: usize, item: u8, m: u16, to_chest: bool) -> u16 {
             return 0;
         }
         if to_chest {
-            INV[item as usize] -= m;
+            // In creative the catalogue is unlimited; putting a stack in a
+            // chest copies it instead of emptying the player's stack, so the
+            // item stays in your pane and can be stacked into the chest again.
+            if !crate::mode::creative() {
+                INV[item as usize] -= m;
+            }
             CHEST_INV[idx][item as usize] = CHEST_INV[idx][item as usize].saturating_add(m);
         } else {
             CHEST_INV[idx][item as usize] -= m;
@@ -1204,9 +1219,7 @@ fn drop_on_hotbar(j: usize, p: &mut Player) {
             p.offhand = AIR;
         }
         HOTBAR[j] = item;
-        if crate::mode::creative() && INV[item as usize] == 0 {
-            INV[item as usize] = 1;
-        }
+        creative_stack(item);
         CARRY = AIR;
         if occupant != AIR && occupant != item {
             if from_off {
@@ -1324,9 +1337,7 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
         unsafe { NOTE_T = 0 }; // a new action replaces the last note
         match hand::decide(s, Btn::Cross) {
             Act::Take => {
-                if crate::mode::creative() && unsafe { INV[kind as usize] } == 0 {
-                    unsafe { INV[kind as usize] = 1 };
-                }
+                creative_stack(kind);
                 lift(
                     kind,
                     unsafe { INV[kind as usize] },
@@ -1349,12 +1360,8 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                 if hotbar_slot_of(item).is_some() {
                     note("ALREADY ON THE HOTBAR");
                 } else if let Some(j) = hotbar_slot_of(AIR) {
-                    unsafe {
-                        if crate::mode::creative() && INV[item as usize] == 0 {
-                            INV[item as usize] = 1;
-                        }
-                        HOTBAR[j] = item;
-                    }
+                    creative_stack(item);
+                    unsafe { HOTBAR[j] = item };
                     note("MOVED TO THE HOTBAR");
                 } else {
                     note("HOTBAR FULL: TAKE ONE AND PLACE IT");
