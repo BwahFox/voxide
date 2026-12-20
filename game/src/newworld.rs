@@ -5,8 +5,8 @@ use crate::*;
 
 /// The only world size: one walled 128x128 region.
 pub const REGIONS: u8 = 1;
-/// Blocks the world can come to need: a 4-block main save.
-const NEED: usize = 4;
+/// Blocks the world can come to need: a 3-block main save.
+const NEED: usize = 3;
 
 /// Frames between looks at the card, so that a swapped card shows.
 const RESCAN: u32 = 60;
@@ -116,8 +116,8 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
             let fits = NEED <= room(&space);
             text(font, 12, "NEW WORLD", white);
             text(font, 40, "128 X 128, WALLED.", white);
-            text(font, 56, "7680 CHANGES IN ALL.", grey);
-            text(font, 76, "NEEDS UP TO 04 OF 15 BLOCKS", white);
+            text(font, 56, "4096 CHANGES IN ALL.", grey);
+            text(font, 76, "NEEDS UP TO 03 OF 15 BLOCKS", white);
             draw_card(&space, NEED);
             text(font, 148, "GREEN: THIS WORLD   GREY: OTHER", grey);
             text(font, 160, "BLUE: SETTINGS  ORANGE: OLD WORLD", grey);
