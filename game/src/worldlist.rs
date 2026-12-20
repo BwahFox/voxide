@@ -1,5 +1,8 @@
 //! The unified WORLDS screen: saved worlds (with names) plus CREATE NEW WORLD,
-//! and the create screen with name, seed and Endless/128x128 mode.
+//! and the create screen with name, seed and world options. The 128x128 size
+//! choice is a leftover from the abandoned finite-region experiment; the
+//! supported direction is the endless streaming world with RESET CHUNK... to
+//! reset edits in loaded chunks.
 
 use crate::save::NAME_BYTES;
 use crate::*;
