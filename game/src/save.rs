@@ -33,13 +33,41 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
 const VERSION: u16 = 16;
-/// BIOS file names: region+product code + label, 20 ASCII chars max. New saves
-/// overwrite the slot they already use in place (no second full copy); the
-/// second name is kept for reading and cleaning up saves from older builds.
-const FILE_NAME: &str = "BESLES-00000VOXIDE01";
-const FILE_NAME_B: &str = "BESLES-00000VOXIDE02";
+/// BIOS file names: region+product code + label, 20 ASCII chars max.
+/// Worlds use `BESLES-00000VOXIDE01` .. `...99`; old builds used 01/02 as an
+/// A/B pair, and both still read as ordinary worlds. Each world is replaced
+/// in place, so there is no second copy.
+const MAX_WORLD_SLOTS: usize = 99;
+fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
+    let mut out = *b"BESLES-00000VOXIDE00";
+    let n = slot as usize + 1;
+    out[18] = b'0' + (n / 10) as u8;
+    out[19] = b'0' + (n % 10) as u8;
+    out
+}
+fn world_slot_of(name: &str) -> Option<u8> {
+    let b = name.as_bytes();
+    if b.len() != psx_mc::MAX_NAME_LEN || &b[..18] != b"BESLES-00000VOXIDE" {
+        return None;
+    }
+    let d0 = b[18].checked_sub(b'0')?;
+    let d1 = b[19].checked_sub(b'0')?;
+    if d0 > 9 || d1 > 9 {
+        return None;
+    }
+    let n = d0 as u16 * 10 + d1 as u16;
+    if n == 0 || n > MAX_WORLD_SLOTS as u16 {
+        None
+    } else {
+        Some((n - 1) as u8)
+    }
+}
+fn world_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
+    // SAFETY: world_name writes ASCII digits into an ASCII template.
+    unsafe { core::str::from_utf8_unchecked(buf) }
+}
 /// Human-readable label shown by the console's memory-card manager.
-const FILE_TITLE: &str = "VOXIDE";
+const FILE_TITLE: &str = "VOXIDE DELUXE";
 
 // Version 1 offsets. The header ends with the progression fields; edit
 // records follow at V1_HDR, 8 bytes apiece (x i16, y i16, z i16, block u8, dim).
@@ -198,32 +226,78 @@ pub struct Space {
 }
 
 fn is_world_file(name: &[u8]) -> bool {
-    NAMES.iter().any(|n| n.as_bytes() == name)
+    (name.len() == psx_mc::MAX_NAME_LEN
+        && &name[..18] == b"BESLES-00000VOXIDE"
+        && name[18].is_ascii_digit()
+        && name[19].is_ascii_digit()
+        && &name[18..] != b"00")
         || REGION_NAMES.iter().flatten().any(|n| n.as_bytes() == name)
 }
 
-/// Erase every world file (both main copies and all region files) from the
-/// card, leaving settings and other games' files alone. Called when a new world
-/// is confirmed, so the old world is gone before the new one begins. False
-/// leaves the card as it was found.
+/// One saved world on the card.
+#[derive(Copy, Clone)]
+pub struct WorldEntry {
+    pub slot: u8,
+    pub blocks: u8,
+}
+
+/// All saved worlds the card directory lists, plus its free block count.
+pub const WORLD_CAP: usize = 15;
+pub struct Worlds {
+    pub card: bool,
+    pub count: usize,
+    pub entries: [WorldEntry; WORLD_CAP],
+    pub free: usize,
+}
+
 #[inline(never)]
 #[optimize(size)]
-pub fn erase_world() -> bool {
+pub fn worlds() -> Worlds {
+    let mut out = Worlds {
+        card: false,
+        count: 0,
+        entries: [WorldEntry { slot: 0, blocks: 0 }; WORLD_CAP],
+        free: 0,
+    };
+    let mut c = card();
+    match c.is_formatted() {
+        Ok(true) => {}
+        _ => return out,
+    }
+    out.card = true;
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
+    let Ok(n) = c.list(&mut list) else {
+        out.card = false;
+        return out;
+    };
+    let mut used = 0usize;
+    for e in &list[..n] {
+        used += e.blocks as usize;
+        if let Some(slot) = world_slot_of(e.name()) {
+            if out.count < WORLD_CAP {
+                out.entries[out.count] = WorldEntry {
+                    slot,
+                    blocks: e.blocks,
+                };
+                out.count += 1;
+            }
+        }
+    }
+    out.free = psx_mc::DATA_BLOCKS.saturating_sub(used);
+    out
+}
+
+/// Delete one saved world from the card.
+#[inline(never)]
+#[optimize(size)]
+pub fn delete_world(slot: u8) -> bool {
     let mut c = card();
     match c.is_formatted() {
         Ok(true) => {}
         _ => return false,
     }
-    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
-    let Ok(n) = c.list(&mut list) else {
-        return false;
-    };
-    for e in &list[..n] {
-        if is_world_file(e.name().as_bytes()) && c.delete(e.name()).is_err() {
-            return false;
-        }
-    }
-    true
+    let name = world_name(slot);
+    c.delete(world_name_str(&name)).is_ok()
 }
 
 #[inline(never)]
@@ -473,7 +547,7 @@ pub fn probe() -> Probe {
     };
     let mut i = 0;
     while i < n {
-        if list[i].name() == NAMES[0] || list[i].name() == NAMES[1] {
+        if world_slot_of(list[i].name()).is_some() {
             return Probe::Save;
         }
         i += 1;
@@ -681,8 +755,8 @@ static mut PAYLOAD: usize = 0;
 static mut WRITING: bool = false;
 /// The save counter of the newest save this session wrote or loaded.
 static mut SAVE_SEQ: u32 = 0;
-/// Which name holds this session's save (0 = FILE_NAME, 1 = FILE_NAME_B),
-/// once known; the next save goes under the other.
+/// The world slot this session's save lives in (0..98), once loaded, saved,
+/// or picked from a free slot when a new world is first saved.
 static mut CUR_SLOT: Option<u8> = None;
 static mut TARGET: u8 = 0;
 /// A blank-card prompt is waiting for the next press on this save row.
@@ -863,7 +937,30 @@ pub fn pump() -> Option<Outcome> {
     }
 }
 
-const NAMES: [&str; 2] = [FILE_NAME, FILE_NAME_B];
+fn listed_name(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, slot: u8) -> bool {
+    let name = world_name(slot);
+    let name = world_name_str(&name);
+    let mut i = 0;
+    while i < n {
+        if list[i].name() == name {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: usize, s: usize) -> bool {
+    let name = REGION_NAMES[file][s];
+    let mut i = 0;
+    while i < n {
+        if list[i].name() == name {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 /// Keep the previous save until the alternate copy is complete. The SDK
 /// needs fresh blocks even for same-name replacement. Report NoSpace
@@ -874,21 +971,9 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     crate::settings_menu::prepare_card(card, unsafe { FORMAT_OK })?;
     let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
     let n = card.list(&mut list)?;
-    let mut have = [false; 2];
-    let mut held = [[false; 2]; FILES];
     let mut used = 0;
     for e in &list[..n] {
         used += e.blocks as usize;
-        for s in 0..2 {
-            if e.name() == NAMES[s] {
-                have[s] = true;
-            }
-            for r in 0..FILES {
-                if e.name() == REGION_NAMES[r][s] {
-                    held[r][s] = true;
-                }
-            }
-        }
     }
     let (regions, table, next, owned) = unsafe { (REGIONS, TABLE, NEXT, OWNED) };
     let region = file_of(crate::world::dimension());
@@ -898,59 +983,55 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if owned && regions > 1 {
         for r in 0..FILES {
             let rewritten = r == region && !part.is_empty();
-            if !rewritten && table[r] != 0 && !held[r][table[r] as usize - 1] {
+            if !rewritten
+                && table[r] != 0
+                && !listed_region(&list, n, r, table[r] as usize - 1)
+            {
                 unsafe { WRONG_CARD = true };
                 return Err(McError::NotFound);
             }
         }
     }
-    // The file this session's save lives in, if any: keep using the same slot
-    // and replace it in place rather than alternating A/B copies.
-    let cur = match unsafe { CUR_SLOT } {
-        Some(s) if have[s as usize] => Some(s),
-        _ if have[0] => Some(0),
-        _ if have[1] => Some(1),
-        _ => None,
-    };
-    let mut target = cur.unwrap_or(0);
-    // A new world replaces the card's old one. In the cramped case there is no
-    // room even for the old files alongside the new save, so free them first;
-    // otherwise overwrite the names in place and clean up stale files after.
-    let blocks = |len: usize| (len + 256).div_ceil(8192);
-    let need = blocks(main.len()) + if part.is_empty() { 0 } else { blocks(part.len()) };
-    if !owned && psx_mc::DATA_BLOCKS - used < need {
-        for s in 0..2 {
-            if have[s] {
-                card.delete(NAMES[s])?;
-                have[s] = false;
+    let cur = unsafe { CUR_SLOT };
+    let target = match cur {
+        Some(slot) => {
+            if owned && !listed_name(&list, n, slot) {
+                unsafe { WRONG_CARD = true };
+                return Err(McError::NotFound);
             }
-            for r in 0..FILES {
-                if held[r][s] {
-                    card.delete(REGION_NAMES[r][s])?;
-                    held[r][s] = false;
+            slot
+        }
+        None => {
+            // A new world takes the first free world slot; it never erases
+            // another save just because the card is crowded.
+            let mut slot = 0u8;
+            let mut found = None;
+            while (slot as usize) < MAX_WORLD_SLOTS {
+                if !listed_name(&list, n, slot) {
+                    found = Some(slot);
+                    break;
                 }
+                slot += 1;
+            }
+            match found {
+                Some(slot) => slot,
+                None => return Err(McError::NoSpace),
             }
         }
-        target = 0;
+    };
+    let target_name = world_name(target);
+    let target_name = world_name_str(&target_name);
+    let exists = listed_name(&list, n, target);
+    let blocks = |len: usize| (len + 256).div_ceil(8192);
+    let need = blocks(main.len()) + if part.is_empty() { 0 } else { blocks(part.len()) };
+    if !exists && psx_mc::DATA_BLOCKS - used < need {
+        return Err(McError::NoSpace);
     }
     if !part.is_empty() {
         let s = next[region] as usize - 1;
         card.write_in_place(REGION_NAMES[region][s], FILE_TITLE, part)?;
     }
-    card.write_in_place(NAMES[target as usize], FILE_TITLE, main)?;
-    for s in 0..2 {
-        if have[s] && s != target as usize {
-            card.delete(NAMES[s])?;
-        }
-        // Region files the new main save does not name.
-        for r in 0..FILES {
-            let in_world = regions > 1 && (r < regions as usize || r >= FILE_INFERNO);
-            let named = in_world && next[r] as usize == s + 1;
-            if held[r][s] && !named {
-                card.delete(REGION_NAMES[r][s])?;
-            }
-        }
-    }
+    card.write_in_place(target_name, FILE_TITLE, main)?;
     unsafe { TARGET = target };
     Ok(())
 }
@@ -978,37 +1059,24 @@ fn readable_seq(len: usize) -> Option<u32> {
     })
 }
 
-/// Read one of the two names into BUF: its length and counter, if readable.
-#[inline(never)]
-#[optimize(size)] // card I/O dominates; keep the bytes
-fn read_slot(s: usize, failure: &mut LoadError) -> Option<(usize, u32)> {
-    let buf = unsafe { &mut BUF[..] };
-    let len = failure.observe(card().read(NAMES[s], buf))?.min(buf.len());
-    readable_seq(len).map(|q| (len, q))
-}
-
-/// Load a save from the card: the dimension the player saved in, or None,
-/// touching nothing, if there is no save it understands. Edits land in the
-/// EDIT log; the caller enters that dimension, then calls [`apply_edits`] to
-/// replay them into the world (raw sets, then one remesh).
-///
-/// With both names on the card (a save cut short by pulling the card, before
-/// the old file was deleted) the higher save counter wins; a half-written
-/// file does not read back, so the old one is used.
+/// Load one saved world from the card: the dimension the player saved in, or
+/// None, touching nothing, if there is no save it understands. Edits land in
+/// the EDIT log; the caller enters that dimension, then calls [`apply_edits`]
+/// to replay them into the world (raw sets, then one remesh).
 ///
 /// Saves before version 5 load in the overworld. A version 1 save's edit log
 /// does know each edit's dimension, but not where the player stood, so it
 /// cannot say which dimension the player was in without guessing.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-pub fn load(p: &mut Player, failure: &mut LoadError) -> Option<(u8, WorldMeta)> {
-    let b = read_slot(1, failure);
-    let a = read_slot(0, failure);
-    let (slot, len, seq) = match (a, b) {
-        (Some(a), Some(b)) if b.1 > a.1 => (1, read_slot(1, failure)?.0, b.1),
-        (Some(a), _) => (0, a.0, a.1),
-        (None, Some(b)) => (1, read_slot(1, failure)?.0, b.1),
-        (None, None) => return None,
+pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, WorldMeta)> {
+    let name_bytes = world_name(slot);
+    let name = world_name_str(&name_bytes);
+    let buf = unsafe { &mut BUF[..] };
+    let len = failure.observe(card().read(name, buf))?.min(buf.len());
+    let Some(seq) = readable_seq(len) else {
+        *failure = LoadError::Unreadable;
+        return None;
     };
     // A world of regions also needs the file of the one the player is in. Read
     // it behind the main save, before anything changes.
@@ -1106,6 +1174,7 @@ pub fn load(p: &mut Player, failure: &mut LoadError) -> Option<(u8, WorldMeta)> 
         SAVE_SEQ = seq;
         CUR_SLOT = Some(slot);
     }
+    // (slot is the world slot passed in; see world_name.)
     if out.is_some() {
         unsafe {
             REGIONS = regions;

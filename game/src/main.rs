@@ -72,6 +72,7 @@ mod units;
 mod picklab;
 mod weather;
 mod world;
+mod worldlist;
 
 // Profiler stage IDs (PSoXide --profile-log). Arbitrary distinct numbers; the
 // CSV reports cycles per id per frame. Mapping: sim / gen / mesh / render.
@@ -932,7 +933,7 @@ static mut SET_LOOK_PCT: i32 = 100; // look-speed scale, percent
 static mut SET_INVERT_Y: bool = false;
 static mut SET_BOBBING: bool = false; // walk camera sway/roll, off by default
 const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
-const SETTINGS_TITLE: &str = "VoXide Settings";
+const SETTINGS_TITLE: &str = "Voxide Deluxe";
 const ACT_FORWARD: usize = 0;
 const ACT_BACK: usize = 1;
 const ACT_LEFT: usize = 2;
@@ -3203,13 +3204,20 @@ fn main() {
         // player back to a title that says so, rather than into a new world.
         if unsafe { TITLE_LOAD } {
             unsafe { TITLE_LOAD = false };
-            if load_game(&mut player, &mut day, &mut fb, &font).is_ok() {
-                portal_dwell = PORTAL_IMMUNE;
-                previous = poll_pad().buttons;
-            } else {
-                unsafe { TITLE_UNREADABLE = true };
-                quit_to_title(&mut fb, &font, frame);
-                continue;
+            match load_game(&mut player, &mut day, &mut fb, &font) {
+                Ok(true) => {
+                    portal_dwell = PORTAL_IMMUNE;
+                    previous = poll_pad().buttons;
+                }
+                Ok(false) => {
+                    quit_to_title(&mut fb, &font, frame);
+                    continue;
+                }
+                Err(_) => {
+                    unsafe { TITLE_UNREADABLE = true };
+                    quit_to_title(&mut fb, &font, frame);
+                    continue;
+                }
             }
         }
 
@@ -4681,6 +4689,8 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         // terrain alike, the job the Minecraft logo's dark outline does.
         draw_mark_text(91, 43, "VoXide", 3, (0x20, 0x20, 0x28));
         draw_mark_text(88, 40, "VoXide", 3, (0xF4, 0xF4, 0xF4));
+        draw_mark_text(114, 70, "DELUXE", 2, (0x20, 0x20, 0x28));
+        draw_mark_text(112, 68, "DELUXE", 2, (0xE8, 0xD8, 0x80));
         if controls {
             controls::draw(&controls::Now, font);
         } else if credits != 0 {
@@ -5379,6 +5389,10 @@ fn mark_glyph(ch: u8) -> [u8; 8] {
         b'i' => [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
         b'd' => [0x03, 0x03, 0x03, 0x3F, 0xC3, 0xC3, 0xC3, 0x3F],
         b'e' => [0x00, 0x00, 0x3C, 0xC3, 0xFF, 0xC0, 0x3F, 0x00],
+        b'D' => [0xFC, 0xC6, 0xC3, 0xC3, 0xC3, 0xC6, 0xFC, 0x00],
+        b'E' => [0xFF, 0xC0, 0xC0, 0xFC, 0xC0, 0xC0, 0xFF, 0x00],
+        b'L' => [0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xFF, 0x00],
+        b'U' => [0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x7E, 0x00],
         b'P' => [0xFC, 0xC3, 0xC3, 0xFC, 0xC0, 0xC0, 0xC0, 0x00],
         b'S' => [0x3F, 0xC0, 0xC0, 0x3C, 0x03, 0x03, 0x7E, 0x00],
         _ => [0; 8],
@@ -5883,10 +5897,16 @@ fn load_game(
     day: &mut u32,
     fb: &mut screen::Screen,
     font: &FontAtlas,
-) -> Result<(), save::LoadError> {
+) -> Result<bool, save::LoadError> {
+    if !matches!(save::probe(), save::Probe::Save) {
+        return Err(save::LoadError::Missing);
+    }
+    let Some(slot) = worldlist::pick(font, fb) else {
+        return Ok(false);
+    };
     settle_gpu();
     let mut failure = save::LoadError::Missing;
-    let Some((dim, meta)) = save::load(player, &mut failure) else {
+    let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
     };
     let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
@@ -5937,7 +5957,7 @@ fn load_game(
     mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
     player.vy = 0;
     player.fall_peak = player.y;
-    Ok(())
+    Ok(true)
 }
 
 /// Switch the chunk ring to `dim` around (bx, bz) behind the loading bar,

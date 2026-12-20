@@ -54,60 +54,36 @@ fn draw_card(s: &save::Space, wanted: usize) {
     }
 }
 
-/// Run the screen until the player creates a world or backs out. With a world
-/// already on the card, Cross asks before erasing it; only the confirming
-/// Cross deletes the old world and returns the chosen region count.
+/// Run the screen until the player creates a world or backs out. Other saved
+/// worlds stay on the card; this world takes the first free slot when saved.
 #[inline(never)]
 #[optimize(size)]
 pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
     let mut sel = 0usize;
     let mut space = save::space(SETTINGS_FILE);
     let mut prev = poll_pad().buttons;
-    let mut confirm = false;
-    let mut erase_failed = false;
     let mut t = 0u32;
     loop {
         sfx::tick();
         music::tick();
         let pad = poll_pad().buttons;
         let (regions, name, shape, about) = CHOICES[sel];
-        if confirm {
-            if pad.pressed_since(prev, button::CIRCLE) {
-                confirm = false;
-                erase_failed = false;
-                sfx::blip();
-            } else if pad.pressed_since(prev, button::CROSS) {
-                if save::erase_world() {
-                    sfx::confirm();
-                    return Some(regions);
-                }
-                erase_failed = true;
-                sfx::blip();
-            }
-        } else {
-            if pad.pressed_since(prev, button::CIRCLE) {
-                sfx::blip();
-                return None;
-            }
-            if pad.pressed_since(prev, button::LEFT) {
-                sel = (sel + CHOICES.len() - 1) % CHOICES.len();
-                sfx::blip();
-            }
-            if pad.pressed_since(prev, button::RIGHT) {
-                sel = (sel + 1) % CHOICES.len();
-                sfx::blip();
-            }
-            if pad.pressed_since(prev, button::CROSS) {
-                space = save::space(SETTINGS_FILE);
-                if space.world != 0 {
-                    confirm = true;
-                    erase_failed = false;
-                    sfx::blip();
-                } else {
-                    sfx::confirm();
-                    return Some(regions);
-                }
-            }
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        }
+        if pad.pressed_since(prev, button::LEFT) {
+            sel = (sel + CHOICES.len() - 1) % CHOICES.len();
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::RIGHT) {
+            sel = (sel + 1) % CHOICES.len();
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            space = save::space(SETTINGS_FILE);
+            sfx::confirm();
+            return Some(regions);
         }
         prev = pad;
         t = t.wrapping_add(1);
@@ -118,40 +94,27 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
+        let fits = NEED <= room(&space);
         gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
-        if confirm {
-            text(font, 48, "ERASE THE SAVED WORLD?", white);
-            text(font, 80, "Creating a new world will", grey);
-            text(font, 92, "erase the world on this card.", grey);
-            text(font, 112, "THIS CANNOT BE UNDONE.", amber);
-            if erase_failed {
-                text(font, 136, "COULD NOT ERASE THE WORLD.", amber);
-                text(font, 148, "CHECK THE MEMORY CARD.", amber);
-            }
-            text(font, 190, "X: ERASE AND CREATE", white);
-            text(font, 202, "O: BACK", white);
-        } else {
-            let fits = NEED <= room(&space);
-            text(font, 12, "NEW WORLD", white);
-            text(font, 36, "<             >", grey);
-            text(font, 36, name, white);
-            text(font, 52, shape, grey);
-            text(font, 64, about, grey);
-            text(font, 80, "NEEDS UP TO 03 OF 15 BLOCKS", white);
-            draw_card(&space, NEED);
-            text(font, 148, "GREEN: THIS WORLD   GREY: OTHER", grey);
-            text(font, 160, "BLUE: SETTINGS  ORANGE: OLD WORLD", grey);
-            if !space.card {
-                text(font, 178, "NO MEMORY CARD IN SLOT 1.", amber);
-            } else if !fits {
-                text(font, 178, "NOT ENOUGH FREE BLOCKS.", amber);
-                text(font, 190, "YOU CAN PLAY, BUT NOT SAVE UNTIL", amber);
-                text(font, 202, "THERE IS ROOM.", amber);
-            } else if space.world != 0 {
-                text(font, 178, "ERASES THE WORLD ON THIS CARD.", amber);
-            }
-            text(font, 224, "X: CREATE     O: BACK", white);
+        text(font, 12, "NEW WORLD", white);
+        text(font, 36, "<             >", grey);
+        text(font, 36, name, white);
+        text(font, 52, shape, grey);
+        text(font, 64, about, grey);
+        text(font, 80, "NEEDS UP TO 03 OF 15 BLOCKS", white);
+        draw_card(&space, NEED);
+        text(font, 148, "GREEN: THIS WORLD   GREY: OTHER", grey);
+        text(font, 160, "BLUE: SETTINGS  ORANGE: OLD WORLD", grey);
+        if !space.card {
+            text(font, 178, "NO MEMORY CARD IN SLOT 1.", amber);
+        } else if !fits {
+            text(font, 178, "NOT ENOUGH FREE BLOCKS.", amber);
+            text(font, 190, "YOU CAN PLAY, BUT NOT SAVE UNTIL", amber);
+            text(font, 202, "THERE IS ROOM.", amber);
+        } else if space.world != 0 {
+            text(font, 178, "OTHER WORLDS STAY ON THE CARD.", grey);
         }
+        text(font, 224, "X: CREATE     O: BACK", white);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

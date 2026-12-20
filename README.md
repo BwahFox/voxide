@@ -1,4 +1,4 @@
-# VoXide
+# Voxide Deluxe
 
 **[Download the latest version on itch.io](https://bonnie-studios.itch.io/voxide)**
 

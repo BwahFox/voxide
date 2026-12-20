@@ -282,9 +282,13 @@ pub fn input(
                 return Out::None;
             };
             match load_game(player, day, fb, font) {
-                Ok(()) => {
+                Ok(true) => {
                     unsafe { OPT_MSG = "LOADED" };
                     Out::Loaded
+                }
+                Ok(false) => {
+                    unsafe { OPT_MSG = "" };
+                    Out::None
                 }
                 Err(error) => {
                     unsafe { OPT_MSG = error.message() };
