@@ -6,7 +6,7 @@
 //!
 //! The store keeps edits grouped by chunk, sorted by cell inside each chunk:
 //! 3 bytes an edit in RAM instead of the old expanded chains and hash table,
-//! so the fixed 128x128 world's 4,096 edits fit in about 14 KB. A chunk's
+//! so the world's 4,096 edits fit in about 14 KB. A chunk's
 //! replay reads only its own run of the arrays; the card still gets the
 //! chunk-grouped packed layout.
 //!

@@ -140,6 +140,7 @@ const OFF_INV: usize = 52;
 const OFF_EXTRA: usize = OFF_INV + BLOCK_KINDS * 2;
 
 // Version 16 (14 and 15 were unreleased proofs of concept and are not read)
+// is legacy compatibility from the abandoned finite-region experiment. It
 // appends, after the equipment, the number of regions (0 for an endless world),
 // the one the player is in and a slot per edit file (0 none, 1 file A, 2 file
 // B). Endless and one-region worlds keep their edits in this file. A world of

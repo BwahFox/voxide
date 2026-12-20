@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Abandoned the finite multi-region world experiment in favour of the endless streaming world. OPTIONS > GAMEPLAY > RESET CHUNK... now lists loaded edited chunks, lets you mark several with Square, and resets the chosen chunks' edits and containers after confirmation.
+
 ## 0.4.4 | Release candidate
 
 - If you insert a formatted card at a blank-card warning, confirming cancels the save and shows “CARD CHANGED - NOT SAVED” in Settings and the Game Menu. Choose Save again to use the new card.

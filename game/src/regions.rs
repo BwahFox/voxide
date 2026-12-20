@@ -1,7 +1,10 @@
-//! Worlds of one to four 128x128 regions, one in RAM at a time. One has walls
-//! all round; two or three loop east to west; four make a 2x2 that loops both
-//! ways. With two or more, each region, the Inferno and the Void keep their
-//! edits in files of their own on the card (save.rs).
+//! Abandoned experiment: worlds of one to four 128x128 regions, one in RAM at
+//! a time. We dropped finite regions in favour of the endless streaming world
+//! plus OPTIONS > GAMEPLAY > RESET CHUNK... to reset edits in loaded chunks.
+//! This module and its save compatibility remain only as legacy; do not build
+//! new features on it. Originally: one region has walls all round; two or
+//! three loop east to west; four make a 2x2 that loops both ways. With two or
+//! more, each region, the Inferno and the Void keep edits in card files.
 
 use crate::*;
 

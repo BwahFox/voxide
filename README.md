@@ -141,9 +141,10 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   a two-page card), SAVE WORLD and LOAD WORLD (memory card) and SAVE AND QUIT
   TO TITLE (saves, then back to the title screen; PLAY GAME there starts a new
   world, LOAD WORLD there or in the game menu brings the saved one back). OPTIONS... opens
-  VIDEO SETTINGS (brightness, screen position), MUSIC & SOUNDS (the two
-  volumes), STICK SETTINGS (look speed, invert, deadzones) and GAMEPLAY (the
-  tutorial toggle and CHEATS), then SAVE SETTINGS to keep what you changed.
+  VIDEO SETTINGS (brightness, screen position, UI safe area, view bobbing),
+  MUSIC & SOUNDS (the two volumes), STICK SETTINGS (look speed, invert,
+  deadzones) and GAMEPLAY (the tutorial toggle, CHEATS and RESET CHUNK...),
+  then SAVE SETTINGS to keep what you changed.
   Cross enters a page or does the row, left/right changes a value, Circle goes
   up one page (and closes the menu from the first), Start closes it from
   anywhere. Each page remembers its row
@@ -177,6 +178,17 @@ swing at mobs is your choice, from the player page: fist, sword, axe, pickaxe
 or shovel, each with Java's damage and attack speed.
 
 Holding up or down in any menu autorepeats after a beat.
+
+### Resetting parts of the world
+
+Finite multi-region worlds were explored and abandoned; the world stays the
+single endless streaming map. To undo builds without starting over, open
+OPTIONS > GAMEPLAY > RESET CHUNK.... It lists the loaded chunks in the 5x5
+ring around you that hold edits, with their coordinates and edit counts.
+Square marks or unmarks chunks (the footer shows `MARKED: n`), and Cross
+confirms the marked set (or just the highlighted chunk if none are marked).
+The chosen chunks' edits, chests and furnaces are cleared and the world reloads
+once, keeping edits in every other chunk. Circle goes back to the list or menu.
 
 ### Cheats
 

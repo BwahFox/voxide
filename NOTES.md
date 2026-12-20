@@ -1,4 +1,4 @@
-# My VoXide changes (notes as of 2026-12-19)
+# My VoXide changes (notes as of 2026-12-20)
 
 ## Where everything is
 
@@ -7,7 +7,7 @@
 | Height limit fix (issue #3, PR #4) | `fix-height-limit-items` | `~/.build/voxide` | yes |
 | Tutorial setting fix (issue #5, PR #6) | `fix-tutorial-setting` | `~/.build/voxide-tutorial` | yes |
 | Both fixes together | `combined-fixes` | `~/.build/voxide-combined` | yes |
-| Regions + packed saves (includes both fixes) | `regions-poc` | `~/.build/voxide-regions` | **no** |
+| Fixed-world work (both fixes, UI safe area, model viewer, chunk reset; regions abandoned) | `fixed-world` | `~/.build/voxide-regions` | **no** |
 
 Both PRs were open when last checked. Each regenerates `pgo/voxide.layout`, so
 whichever is merged second will conflict there: regenerate it, don't hand-merge.
@@ -18,7 +18,7 @@ whichever is merged second will conflict there: regenerate it, don't hand-merge.
 cd ~/.build/voxide-regions
 T=~/.cache/voxide-toolchain
 export RUSTUP_HOME=$T/rustup CARGO_HOME=$T/cargo PATH=$T/cargo/bin:$PATH
-make disc GAME_NAME=VoXide-regions        # -> dist/voxide.cue + .bin
+make disc GAME_NAME=VoXide-thps           # -> dist/voxide.cue + .bin
 make host-tests
 ```
 
@@ -31,61 +31,38 @@ Regenerate it first:
 make pgo-order FRONTEND=$T/PSoXide-emulator/target/release/frontend
 ```
 
-## What `regions-poc` does
+## Regions: abandoned
 
-- NEW WORLD opens a screen showing the memory card: Endless, or 1 to 4 regions.
-- A region is 128x128. 1 has walls; 2 and 3 loop east-west; 4 is a 2x2 that
-  loops both ways. Select at a border crosses.
-- With 2+ regions, each region has 4096 edits, and the Inferno and Void have
-  2000 each, in their own files. Portals save and load like borders.
-- Endless and 1 region share 4096 edits across all dimensions.
-- Chests (16) and furnaces (8) are limits for the whole world.
-- Saves are packed (format 16). Released saves load; these don't load in the
-  released game.
+The finite 128x128 multi-region experiment (`regions-poc`, the walled / looping
+1-4 region worlds, border crossings and per-region VOXR files) is **abandoned**.
+We decided not to take VoXide in that direction. Some legacy region code and
+save compatibility remain in the tree, but it is not a current feature and
+should not guide new work or testing.
 
-| World | Peak card blocks, with settings (of 15) |
-| --- | --- |
-| Endless / 1 region | 7 |
-| 2 regions | 10 |
-| 3 regions | 12 |
-| 4 regions | 14 |
+In its place, players keep the normal endless streaming world and can reset
+parts of it directly from **OPTIONS > GAMEPLAY > RESET CHUNK...**:
 
-Code: `game/src/regions.rs` (borders, swapping), `newworld.rs` (creation
-screen), `save.rs` (files), `edits.rs` (packing, edit limits).
+- Lists the loaded chunks in the 5x5 ring around the player that contain edits,
+  with their coordinates, edit counts and a `HERE` marker on the player's chunk.
+- Square marks or unmarks a chunk (`[ ]` / `[X]`), and the footer shows
+  `MARKED: n`.
+- Cross confirms the marked chunks (or the highlighted chunk when none are
+  marked), clears their edits and removes their chests and furnaces, then
+  reloads the world once. Edits in every other chunk are kept.
+- The confirmation screen shows the number of chunks and total edits freed,
+  and the HUD reports `CHUNK RESET` / `CHUNKS RESET`.
+- Circle goes back from the confirmation to the list, or from the list to the
+  menu. If no loaded chunks have edits, it reports `NO EDITS IN LOADED CHUNKS`.
 
-## Tested / not tested
+The packed save work from the same branch is retained; only the finite-region
+direction was dropped.
 
-Tested in the PSoXide emulator with 32-block regions (`HALF` in `regions.rs`
-set to 16, then restored to 64): all four regions visited, an Inferno round trip,
-a dug block surviving crossings and a cold load, a crowded card refused.
+## Other fixed-world notes
 
-Not tested: **anything on real hardware**, chests across regions, dying in the
-Inferno or Void, the Void, 3 regions looping, card missing/full/swapped during a
-crossing, speed.
-
-## PS1 test list (spare card)
-
-1. [ ] 2 regions: place blocks, save, power off, load.
-2. [ ] Fill a chest, cross over and back.
-3. [ ] Inferno and back; check builds on both sides.
-4. [ ] 4 regions: walk one way until back at the start.
-5. [ ] Watch for frame drops and long crossings.
-6. [ ] Cross with no card inserted. Never pull it during a write.
-
-## Known rough edges
-
-- Crossing moves the respawn point (replaces a bed), clears mobs and dropped
-  items, and probably restarts crop growth.
-- Terrain doesn't match across the looping edges.
-- A saved 2+ region world refuses to save to a card lacking its other regions.
-- If a card can't hold the old and new world together, the old one is deleted
-  before the new one is written.
-- A portal home returns to the region you left from.
-- Memory is tight: about 18 KB spare below the startup safety line. `build.rs`
-  relaxes limits for the throwaway measuring link only.
-
-## Ideas not built
-
-- Raising the per-region edit limit (RAM and card space both constrain it).
-- Chest limit above 16 (likely costs more card blocks).
-- 5 regions (dropped to make room for Inferno and Void).
+- UI SAFE AREA (Video Settings: 100% / 90% / 80% / 75%) scales the HUD, menus,
+  on-screen keyboard and loading/world screens toward screen centre for CRT
+  overscan.
+- The PC model viewer lives at `tools/model-viewer/viewer.py` (`make
+  model-viewer`), with headless contact sheets via `--all`.
+- Memory is still tight; the linker map is the source of truth for `.bss` and
+  `.boot` headroom.

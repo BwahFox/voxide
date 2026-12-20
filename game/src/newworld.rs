@@ -1,5 +1,7 @@
-//! The new world screen: Endless (default) or one walled 128x128 region,
-//! beside what the memory card in slot 1 holds and how much it could use.
+//! Legacy screen from the abandoned finite-region experiment: Endless
+//! (default) or one walled 128x128 region beside what the memory card holds.
+//! The region direction was dropped in favour of the endless streaming world
+//! and OPTIONS > GAMEPLAY > RESET CHUNK...; this screen is no longer opened.
 
 use crate::*;
 
