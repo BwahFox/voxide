@@ -9333,6 +9333,10 @@ fn spawn_drop(wx: i32, wy: i32, wz: i32, block: u8, seed: u32) {
 /// Spawn an already-resolved item (mob loot, sapling rolls) rather than a block
 /// to run through `drop_of`.
 fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) {
+    let item = kind_of(item);
+    if item as usize >= BLOCK_KINDS {
+        return;
+    }
     let mut i = 0usize;
     while i < MAX_DROPS {
         if unsafe { DROP_ITEM[i] } == AIR {
@@ -14402,7 +14406,11 @@ fn drop_of(block: u8) -> u8 {
         | FLOWER_R
         | FLOWER_Y => AIR, // flowers are decor only
         SIGN => SIGN,
-        _ => block,
+        // Stateful blocks (doors, beds, wall torches, levers, ladders, ...)
+        // live in cells at ids >= 128. Their item is the base kind, never the
+        // cell byte: indexing INV with an ext id was an out-of-bounds crash
+        // when a facing door dropped (and broke the door recipe too).
+        _ => kind_of(block),
     }
 }
 
@@ -14417,6 +14425,13 @@ fn inv_add(block: u8) {
 /// owned kind auto-fills the first free hotbar slot, as in Bedrock.
 fn inv_give(item: u8, n: u16) {
     if n == 0 {
+        return;
+    }
+    // Defense in depth: a cell id (stateful block, >= 128) is not an item
+    // id. Normalising here keeps any stray drop from indexing INV out of
+    // bounds.
+    let item = kind_of(item);
+    if item as usize >= BLOCK_KINDS {
         return;
     }
     unsafe {
