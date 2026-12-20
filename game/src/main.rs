@@ -980,28 +980,16 @@ pub static mut VOXIDE_SETTINGS_STATE: [u32; 21] =
     [u32::from_le_bytes(*b"VSET"), 3, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 }
 
-/// The title's LOAD WORLD was chosen: `main` loads the card's save once the
-/// world around the player is set up, by the same `load_game` the game menu's
-/// LOAD WORLD runs.
+/// A saved world was picked from the title's PLAY GAME list: `main` loads the
+/// card's save once the world around the player is set up, by the same
+/// `load_game` the game menu's LOAD WORLD runs.
 static mut TITLE_LOAD: bool = false;
 static mut TITLE_LOAD_SLOT: u8 = 0;
-/// What the title last found on the card, for the LOAD WORLD row.
+/// What the title last found on the card, for the telemetry receipt.
 static mut TITLE_PROBE: save::Probe = save::Probe::NoCard;
 /// The save the title offered could not be read back: shown under the buttons
-/// until the card is looked at again.
+/// until the player opens the world list again.
 static mut TITLE_UNREADABLE: bool = false;
-
-/// The reason LOAD WORLD cannot be chosen, or "" when it can.
-fn title_load_reason() -> &'static str {
-    if unsafe { TITLE_UNREADABLE } {
-        return "SAVE CANNOT BE READ";
-    }
-    match unsafe { TITLE_PROBE } {
-        save::Probe::Save => "",
-        save::Probe::NoCard => "NO MEMORY CARD IN SLOT 1",
-        save::Probe::NoSave => "NO SAVE ON THIS CARD",
-    }
-}
 
 psx_telemetry::receipts! {
 /// The title row's state as a number for the gate receipt: none 0 (not on the
@@ -3200,9 +3188,9 @@ fn main() {
         let mut menu_sel = 0usize;
         let mut chest_idx = 0usize;
 
-        // LOAD WORLD on the title: the same load the game menu runs, over the
-        // world the title was showing. A save that will not read back sends the
-        // player back to a title that says so, rather than into a new world.
+        // A saved world picked from the title's PLAY GAME list: the same load
+        // the game menu runs. A save that will not read back sends the player
+        // back to a title that says so, rather than into a new world.
         if unsafe { TITLE_LOAD } {
             unsafe { TITLE_LOAD = false };
             let slot = unsafe { TITLE_LOAD_SLOT };
@@ -3216,7 +3204,7 @@ fn main() {
             }
         }
 
-        // PLAY GAME or LOAD WORLD may still be held after the title exits.
+        // PLAY GAME or the world list may still be held after the title exits.
         let mut confirm_held = previous.is_held(button::CROSS);
         loop {
             // Stop any SFX voice whose sample has ended. Ahead of everything that
@@ -4355,8 +4343,7 @@ fn main() {
 }
 
 /// Leave a world for the title screen. The title shows a freshly seeded
-/// vista, as NEW WORLD does, and PLAY GAME starts that world: the saved one
-/// comes back with LOAD WORLD in the game menu, as it does after a boot.
+/// vista; PLAY GAME opens the world list to load or create one.
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
@@ -4491,9 +4478,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
-    // 0 = play, 1 = worlds, 2 = controls, 3 = settings, 4 = credits.
-    // Back from a save that would not read, the cursor waits on WORLDS.
-    let mut sel = unsafe { TITLE_UNREADABLE } as usize;
+    // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits.
+    // Back from a save that would not read, the cursor waits on PLAY GAME.
+    let mut sel = 0usize;
     let mut credits = 0u8; // the credits card is up, and its page (1 music, 2 the rest)
     let mut controls = false; // the controls card is up
     let mut settings = false; // the settings card is up (menus.rs holds its cursors)
@@ -4555,11 +4542,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             let up = pad.pressed_since(prev, button::UP);
             let down = pad.pressed_since(prev, button::DOWN);
             if up {
-                sel = (sel + 4) % 5;
+                sel = (sel + 3) % 4;
                 sfx::blip();
             }
             if down {
-                sel = (sel + 1) % 5;
+                sel = (sel + 1) % 4;
                 sfx::blip();
             }
             go = !up
@@ -4568,7 +4555,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         }
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;
-        if go && sel == 1 {
+        if go && sel == 0 {
+            unsafe {
+                TITLE_UNREADABLE = false;
+                TITLE_PROBE = save::probe();
+            }
             match worldlist::menu(font, fb, t as i32 | 1, true) {
                 worldlist::Action::Load(slot) => {
                     unsafe {
@@ -4604,20 +4595,17 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                     continue;
                 }
             }
-        } else if go && sel == 2 {
+        } else if go && sel == 1 {
             controls = true;
             controls::open();
             sfx::confirm();
-        } else if go && sel == 3 {
+        } else if go && sel == 2 {
             settings = true;
             menus::open_title();
             sfx::confirm();
-        } else if go && sel == 4 {
+        } else if go && sel == 3 {
             credits = 1;
             sfx::confirm();
-        } else if go {
-            sfx::confirm();
-            return;
         }
 
         psx_telemetry::receipts! {
@@ -4685,12 +4673,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menus::draw(&controls::Now, font);
         } else {
             menu_button_now(font, 108, "PLAY GAME", sel == 0, true);
-            menu_button_now(font, 128, "WORLDS", sel == 1, true);
-            menu_button_now(font, 148, "CONTROLS", sel == 2, true);
-            menu_button_now(font, 168, "SETTINGS", sel == 3, true);
-            menu_button_now(font, 188, "CREDITS", sel == 4, true);
-            if sel == 1 && unsafe { TITLE_UNREADABLE } {
-                font.draw_text(160, 204, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
+            menu_button_now(font, 128, "CONTROLS", sel == 1, true);
+            menu_button_now(font, 148, "SETTINGS", sel == 2, true);
+            menu_button_now(font, 168, "CREDITS", sel == 3, true);
+            if sel == 0 && unsafe { TITLE_UNREADABLE } {
+                font.draw_text(108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
             draw_splash_now(font, t);
             font.draw_text(6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
@@ -5267,7 +5254,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     let font = psx_splash::show_keeping_font(
         gpu,
         &mut buffers,
-        "Built with PSoXide",
+        "Original project by Bonnie Studios",
         unsafe { SETTINGS_PROFILE.brightness },
         || poll_pad().buttons,
     );
