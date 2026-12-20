@@ -6363,6 +6363,14 @@ fn eat(player: &mut Player, food: i32, sat: i32) {
 
 #[inline(never)]
 fn update_survival(player: &mut Player) {
+    // Falling past the bottom of the world kills, as the Void expects: its
+    // island floats over open air, so the bedrock that stops a fall in the
+    // other dimensions is not there. (update_player clamps y at -2 blocks as
+    // a runaway guard; reaching negative y is still the kill plane.)
+    if player.y < 0 {
+        player.health = 0;
+        return;
+    }
     if crate::mode::creative() {
         player.health = MAX_HEALTH;
         player.food = MAX_FOOD;
