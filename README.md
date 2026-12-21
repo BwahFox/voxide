@@ -1,11 +1,5 @@
 # Voxide Deluxe
 
-**[Download the latest version on itch.io](https://bonnie-studios.itch.io/voxide)**
-
-> **Largely written with agentic coding.** I direct the agents and test their work in two places: PSoXide's emulator, which profiles every cycle, and a real PlayStation, which shows me where the emulator is wrong. Working between them is where the accuracy and the speed come from. [How PSoXide is built](https://ebonura.github.io/PSoXide/how-its-built/)
-
-It's also on the [PSoXide Demo Disc](https://bonnie-studios.itch.io/psoxide-demo-disc) with the other Bonnie Studios PlayStation games, and you can [play it in your browser](https://bonnie-studios.itch.io/psoxide).
-
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
 
@@ -14,7 +8,7 @@ player as you walk, so it never runs out. Terrain comes from seeded fixed-point
 noise, which gives biomes, caves, ore banded by depth, lava pockets and a sea
 level, with trees scattered on top of that.
 
-From there it's most of the survival loop: mining and placing, crafting,
+From there it is most of the survival loop: mining and placing, crafting,
 furnace smelting, hunger and health, farming, fluids that flow, fire that
 spreads, animals you can breed and hostiles that come out at night, XP and
 enchanting, and two other dimensions, the Inferno and the Void, if you build
@@ -25,57 +19,77 @@ book, with a 2x2 grid on the player page that R2 fills in for a recipe, rather
 than a 3x3 grid at the table, because placing items into a grid with a d-pad is
 worse than picking what you want to make; Minecraft's own console editions made
 the same call. You choose the weapon you swing at mobs, and the game still
-picks the tool that suits the block you're aiming at. Music follows Java too: a piece plays, then silence for 10 to 20 minutes.
-Doors, beds, levers, redstone dust and torches, pistons and ladders are real
-shaped blocks (a door is two blocks that face and swing, a bed is a foot and a
-head, dust carries power 15 blocks and fades), and a block can carry state.
-Structures, falling sand, boats and rails, hoppers and signs aren't in yet.
+picks the tool that suits the block you are aiming at. Doors, beds, levers,
+redstone dust and torches, pistons and ladders are real shaped blocks (a door
+is two blocks that face and swing, a bed is a foot and a head, dust carries
+power 15 blocks and fades), and a block can carry state. Structures, falling
+sand, boats, rails and hoppers are not in yet.
 
-Detailed terrain
-draws 20 blocks ahead (the outermost ring as coarse two-block tops), projected on the GTE, using 2D
-greedy meshing over cached per-chunk face pools that only rebuild the planes an
-edit actually touches.
+Detailed terrain draws 20 blocks ahead (the outermost ring as coarse two-block
+tops), projected on the GTE, using 2D greedy meshing over cached per-chunk face
+pools that only rebuild the planes an edit actually touches.
 
-The measured rate is **20fps** in the grassy, tree-and-flower terrain the game spawns you
-into. The same renderer holds a locked **30fps** in sparse terrain: the sandier
-spawn it used to ship measures exactly that on the same route. So roughly a
-third of the frame budget goes on trees and ground plants, and vegetation won
-that trade on purpose, because a green world looks like the game it is nodding
-to and a beige one does not.
+The measured rate is **20fps** in the grassy, tree-and-flower terrain the game
+spawns you into. The same renderer holds a locked **30fps** in sparse terrain:
+the sandier spawn it used to ship measures exactly that on the same route. So
+roughly a third of the frame budget goes on trees and ground plants, and
+vegetation won that trade on purpose, because a green world looks like the game
+it is nodding to and a beige one does not.
 
 What limits draw distance is the cost of projecting faces, not memory. I tried
 imposters for the far ring and pulled them back out after measuring that they
 drew no visible pixels.
 
-Every asset is CC0. Block art is the "16x16 Block Texture Set" from
-OpenGameArt, quantised to per-block CLUTs by `tools/voxide-tools` (`convert-pack`); tiles the
-pack doesn't cover are drawn in code. Sources are credited in
-`assets/pack/CREDITS.md` and on the in-game credits screen. No Mojang assets,
-code or data are used.
+Block art is the "16x16 Block Texture Set" from OpenGameArt, quantised to
+per-block CLUTs by `tools/voxide-tools` (`convert-pack`); tiles the pack does
+not cover are drawn in code. Sources are credited in `assets/pack/CREDITS.md`
+and on the in-game credits screen. No Mojang assets, code or data are used.
 
-## Play it
+## Worlds and options
 
-The disc image is on [itch.io](https://bonnie-studios.itch.io/voxide). VoXide
-also ships on the
-[PSoXide Demo Disc](https://bonnie-studios.itch.io/psoxide-demo-disc), which
-runs [in your browser](https://bonnie-studios.itch.io/psoxide) on the PSoXide
-page, no console needed.
+- **Up to 99 named worlds** are kept on the memory card (`BESLES-00000VOXIDE01`
+  through `...99`), each with its own name, seed and save. Saves are replaced in
+  place; the loading screen shows the card icon where supported.
+- **CREATE NEW WORLD** lets you set the world name, seed and options:
+  **ENDLESS** (the normal streaming world) or a legacy **128×128** walled world;
+  **SURVIVAL** or **CREATIVE**; **NORMAL** or **PEACEFUL**; and **NORMAL** or
+  **FLAT** terrain.
+- Creative mode puts a short cooldown between broken blocks, gives fresh
+  catalogue picks a full stack, and copies stacks into chests without emptying
+  your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
+- **OPTIONS > GAMEPLAY > RESET CHUNK...** lists the loaded chunks in the 5x5
+  ring around you that hold edits, with their coordinates and edit counts.
+  Square marks or unmarks chunks (the footer shows `MARKED: n`), and Cross
+  confirms the marked set (or just the highlighted chunk if none are marked).
+  The chosen chunks' edits, chests and furnaces are cleared and the world
+  reloads once, keeping edits in every other chunk.
+- When a chunk is generated again, any saved edit that matches the generated
+  terrain is dropped automatically, so undoing a change back to the natural
+  block does not leave an edit behind once the chunk reloads.
+- **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
+  PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
+  back without leaving the title screen.
 
 ## Build
 
-VoXide uses the [PSoXide SDK](https://github.com/EBonura/PSoXide) as Cargo
-path dependencies. `make` imports the exact SDK, editor/engine and
-emulator-library revisions in `components.lock.json` into ignored `.psoxide/`
-(the same lock the other PSoXide games use); a sibling checkout is not
-required. For a checkout that predates the lock, preserve or remove its old
-`.psoxide/` cache once before building: imports refuse to overwrite unowned or
-edited files.
+VoXide uses the PSoXide SDK as Cargo path dependencies. `make` imports the
+exact SDK, editor/engine and emulator-library revisions in
+`components.lock.json` into ignored `.psoxide/`; a sibling checkout is not
+required. The lock pins the Voxide PSoXide fork (`BwahFox/PSoXide`) at the
+December SDK revision plus the in-place memory-card write fix needed for
+space-constrained saves.
 
 ```bash
-git clone https://github.com/EBonura/voxide.git
+git clone https://github.com/BwahFox/voxide.git
 cd voxide
 make disc
 ```
+
+The repository has two long-lived branches:
+
+- **`main`** — the PlayStation 1 game (this branch).
+- **`pc-port`** — the PS1 game plus the experimental native PC port, GUI map
+  editor and PC tooling; see `pc/README.md` on that branch.
 
 ```bash
 make psoxide      # import the revisions in components.lock.json
@@ -83,6 +97,9 @@ make compile      # PSX-EXE only
 make disc         # dist/voxide.cue + dist/voxide.bin
 make install      # copy the disc into the local game library
 make smoke        # boot through PSoXide headless and write captures/
+make host-tests   # run the host test suite
+make pc           # PC port on the pc-port branch
+make pc-map-editor
 ```
 
 The build needs a nightly Rust toolchain (pinned by `rust-toolchain.toml`,
@@ -98,6 +115,14 @@ Keep each BIN/CUE pair together. For smoke tests, build the separate
 `make smoke FRONTEND=/absolute/path/to/frontend`. `PSOXIDE_FROM` is an
 explicit source override for SDK development and demo-disc integration.
 
+Release builds from GitHub use no `SYSTEM_AREA` and the repository does not
+include `assets/intro/INTRO.XA`, so downloadable builds ship **without the
+PlayStation license/splash screen and without the Purring Cat Studios intro
+soundtrack** (the intro logo plays silently). For a local build with the PS
+license screen, pass a retail disc to `./build.sh --logo path/to/disc.cue`.
+Local copies of `assets/intro/INTRO.XA` and `build/system-area.bin` are ignored
+by git and never committed.
+
 ## Controls
 
 The layout follows Minecraft Bedrock's PS4/PS5 defaults.
@@ -106,8 +131,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   (up/down walk, left/right strafe)
 - Right stick: turn and look (a full push turns 117 degrees a second and
   pitches 98 at LOOK SPEED 100%)
-- Cross: jump; hold it in water to swim up; in creative fly (toggled in the
-  options menu) Cross rises and Circle sinks
+- Cross: jump; hold it in water to swim up; in creative fly Cross rises and
+  Circle sinks
 - Circle: hold to sneak (slow, and you will not walk off a ledge); backs
   out of any menu
 - Square: pocket crafting (planks, sticks, torches, the crafting table);
@@ -140,27 +165,24 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   hand)
 - L3 or double-tap forward: sprint (drops when forward stops)
 - Start: the game menu -- BACK TO GAME, OPTIONS..., CONTROLS (every button on
-  a two-page card), SAVE WORLD and LOAD WORLD (memory card) and SAVE AND QUIT
-  TO TITLE (saves, then back to the title screen; PLAY GAME there starts a new
-  world, LOAD WORLD there or in the game menu brings the saved one back). OPTIONS... opens
-  VIDEO SETTINGS (brightness, screen position, UI safe area, view bobbing),
-  MUSIC & SOUNDS (the two volumes), STICK SETTINGS (look speed, invert,
-  deadzones) and GAMEPLAY (the tutorial toggle, CHEATS and RESET CHUNK...),
-  then SAVE SETTINGS to keep what you changed.
-  Cross enters a page or does the row, left/right changes a value, Circle goes
-  up one page (and closes the menu from the first), Start closes it from
-  anywhere. Each page remembers its row
-- Main menu: up/down moves between PLAY GAME, LOAD WORLD, NEW WORLD, CONTROLS,
-  SETTINGS and CREDITS; Cross confirms. PLAY GAME goes straight into the world;
-  LOAD WORLD loads the world saved on the memory card in slot 1 (it is dim, and
-  says why when you move onto it, with no card or no saved world); the
-  controls card is on the CONTROLS row (and in the game menu). SETTINGS opens the same OPTIONS pages as the game menu, minus CHEATS
+  a two-page card), SAVE WORLD, LOAD WORLD and SAVE AND QUIT TO TITLE.
+  OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
+  view bobbing), MUSIC & SOUNDS (music and SFX volumes), STICK SETTINGS (look
+  speed, invert look Y, look deadzone, move deadzone) and GAMEPLAY (the
+  tutorial toggle, CHEATS and RESET CHUNK...), then SAVE SETTINGS to keep what
+  you changed. Cross enters a page or does the row, left/right changes a value,
+  Circle goes up one page (and closes the menu from the first), Start closes it
+  from anywhere. Each page remembers its row
+- Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS and CREDITS;
+  Cross confirms. PLAY GAME opens the worlds list, where you can load a named
+  save or create a new world; CONTROLS and CREDITS open their cards; SETTINGS
+  opens the same OPTIONS pages as the game menu, minus CHEATS
 
-Settings are never written on their own. Changes to the sticks, volume,
-brightness, screen position and the tutorial switch last until you power off, unless you choose SAVE
-SETTINGS on the OPTIONS page (SETTINGS on the main menu). That writes
-them to the memory card. On a blank card, the first SAVE SETTINGS asks and the
-second formats it.
+Settings are never written on their own. Changes to the sticks, volumes,
+brightness, screen position, UI safe area, view bobbing and the tutorial switch
+last until you power off, unless you choose SAVE SETTINGS on the OPTIONS page
+(SETTINGS on the main menu). That writes them to the memory card. On a blank
+card, the first SAVE SETTINGS asks and the second formats it.
 
 Earlier builds showed the controls card on the first PLAY and kept a "seen" mark
 for it in the settings record. Nothing reads or writes that mark now; cards
@@ -181,24 +203,10 @@ or shovel, each with Java's damage and attack speed.
 
 Holding up or down in any menu autorepeats after a beat.
 
-### Resetting parts of the world
-
-Finite multi-region worlds were explored and abandoned; the world stays the
-single endless streaming map. To undo builds without starting over, open
-OPTIONS > GAMEPLAY > RESET CHUNK.... It lists the loaded chunks in the 5x5
-ring around you that hold edits, with their coordinates and edit counts.
-Square marks or unmarks chunks (the footer shows `MARKED: n`), and Cross
-confirms the marked set (or just the highlighted chunk if none are marked).
-The chosen chunks' edits, chests and furnaces are cleared and the world reloads
-once, keeping edits in every other chunk. Circle goes back to the list or menu.
-When a chunk is generated again, any saved edit that matches the generated
-terrain is dropped automatically, so undoing a change back to the natural block
-does not leave an edit behind once the chunk reloads.
-
 ### Jukebox
 
 Craft a JUKEBOX at a crafting table from 8 planks and a diamond (8 planks and
-one diamond ore here). L2 on a placed jukebox opens its picker: the four
+one diamond ore here). L2 on a placed jukebox opens its picker: the eleven
 in-game SOUNDTRACK pieces are listed first, followed by the tracks of an audio
 CD in the drive. Square cycles the play mode (ONCE / LOOP / ALL; ONCE plays a
 track and stops), Cross plays the highlighted track, Triangle stops playback,
@@ -261,7 +269,9 @@ breakdown and links; the short version:
   qubodup, Zozzy, sqeeeek, MBPL, OwNathan, Kneeling, Reitanna and
   swordofkings128.
 - **The SDK** is [PSoXide](https://github.com/EBonura/PSoXide), which provides
-  the GPU, GTE, SPU, pad, memory-card and CD layers this game is built on.
+  the GPU, GTE, SPU, pad, memory-card and CD layers this game is built on. The
+  Voxide fork (`BwahFox/PSoXide`) adds the in-place memory-card write path used
+  for space-constrained saves.
 
 Tiles the texture pack doesn't cover (the crafting table, chest, tool icons,
 crack overlays and mob faces) are drawn procedurally in `game/src/tex.rs`, and
@@ -296,13 +306,6 @@ are not in the repo; `make music-check` with the same arguments cooks again and
 fails if a single committed byte changes. Swapping the music is a change to
 `tracks.txt`.
 
-## Provenance
-
-VoXide is developed with substantial AI assistance, with a human directing the
-architecture, debugging and hardware verification. This is disclosed openly and
-is **not** a clean-room claim. The same holds for the SDK underneath it; see
-PSoXide's own provenance note.
-
 ## Trademark
 
 VoXide is an original implementation inspired by Minecraft. It ships no Mojang
@@ -311,23 +314,10 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**0.3.2**: dying in the Inferno or the Void respawns you in the overworld,
-holding L2 keeps placing blocks and holding Cross keeps hopping, saving to a
-blank memory card asks before formatting it, portals draw as Java's blended
-sheets, and the world builds faster, so a flowing lake no longer drags the
-frame rate down.
+**0.5.0**: eleven-piece soundtrack with seven CC0 OpenGameArt tracks and random
+title splashes with a travelling wave; title music starts immediately; the
+first world piece waits the standard 10–20 minutes; saved edits that match
+regenerated terrain are pruned when chunks reload; fluids no longer overwrite
+solid blocks sideways; stick deadzones can reach 60 for older controllers.
 
-**0.3.1**: Java's thunderstorms (lightning, thunder, storm clouds, rain,
-snow or nothing by biome, a rain sound); saves keep the weather, no longer
-freeze the screen and survive a card pulled mid-save; the cheats are in
-OPTIONS.
-
-**0.3.0**: Java Edition parity, round two: Java's day, weather, hunger,
-attack cooldown and durability; only the pause menu pauses; mobs that see,
-keep their distance and fight like Java's, tamed wolves that follow and
-fight; blocks held as 3D models; saves that keep the world's seed.
-
-**0.2.1**: the camera turns 30% faster, the crosshair picks the mob in
-front of a block the way Java does, and a hidden cheat menu for testing
-(now OPTIONS > CHEATS, see Cheats above).
-See the [changelog](CHANGELOG.md) for the remaining changes and published download versions.
+See the [changelog](CHANGELOG.md) for the full history.
