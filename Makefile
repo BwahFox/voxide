@@ -53,6 +53,7 @@ help:
 # psoxide-components is installed once per SDK revision, from the revision the
 # lock pins, under target/.
 SDK_REV    := $(shell sed -n '/"sdk": *{/,/"revision"/s/.*"revision": *"\([0-9a-f]*\)".*/\1/p' "$(ROOT)/components.lock.json")
+SDK_REPO   := $(shell sed -n '/"sdk": *{/,/"repository"/s/.*"repository": *"\([^"]*\)".*/\1/p' "$(ROOT)/components.lock.json")
 COMPONENTS := $(ROOT)/target/psoxide-components/$(SDK_REV)
 # A sibling PSoXide working tree (the local optimization fork) overrides the
 # pinned revision. It is re-hydrated only when its files are newer than the
@@ -69,7 +70,7 @@ psoxide:
 			--from "$(PSOXIDE_FROM)" --into "$(PSOXIDE)"; \
 	else \
 		[ -x "$(COMPONENTS)/bin/psoxide-components" ] || cargo install -q --locked \
-			--git https://github.com/EBonura/PSoXide --rev $(SDK_REV) --root "$(COMPONENTS)" psoxide-link; \
+			--git https://github.com/$(SDK_REPO) --rev $(SDK_REV) --root "$(COMPONENTS)" psoxide-link; \
 		"$(COMPONENTS)/bin/psoxide-components" --root "$(PSOXIDE)" --lock "$(ROOT)/components.lock.json"; \
 	fi
 
