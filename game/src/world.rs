@@ -60,7 +60,7 @@ const CHUNK_VOL: usize = CWU * CWU * CHU; // 16384
 pub const GRID: i32 = 5; // 5x5 loaded ring (~80 blocks)
 const GRIDU: usize = 5;
 const NCHUNKS: usize = GRIDU * GRIDU; // 25  GRID fits RAM but boots slow -- needs a screen.
-const MAX_FACES: usize = 2048; // 68% over the 1,219-face survey max, plus sea-floor headroom
+const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
 // 14,337 bytes a chunk whatever it held.
