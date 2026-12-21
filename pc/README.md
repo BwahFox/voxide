@@ -1,8 +1,9 @@
-# VoXide Deluxe — PC port
+# VoXide Deluxe — PC port (experimental)
 
-Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. The
-PlayStation 1 build remains the main version; this port shares the PS1 world
-format, terrain generator, save payloads and gameplay rules.
+Experimental native desktop port of VoXide Deluxe, kept on the `pc-port`
+branch. The PlayStation 1 build remains the main version; this port shares the
+PS1 world format, terrain generator, save payloads and gameplay rules, but is
+still treated as experimental and may differ in feel from the console game.
 
 The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
 software renderer and SDL2 for windowing, input and sound.
