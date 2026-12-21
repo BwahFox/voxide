@@ -6,8 +6,9 @@ changes, then read the document that owns the area you are changing.
 ## Start here
 
 - **What this is**: VoXide Deluxe, a Rust voxel survival sandbox for the
-  PlayStation 1 built on the PSoXide SDK, plus a native PC port with the same
-  world generator, gameplay rules and PS1 memory-card save format.
+  PlayStation 1 built on the PSoXide SDK, plus an experimental native PC port
+  with the same world generator, gameplay rules and PS1 memory-card save
+  format.
 - **`README.md`** — player-facing mechanics, controls, build instructions and
   release notes summary.
 - **`pc/README.md`** — PC port commands, features, save format, map editor and
@@ -199,10 +200,11 @@ the current directory to `assets/sfx`; run from the repo root or set
   weather state, and the shared-module compatibility layer.
 - `pc/src/bin/map_editor.rs` — top-down GUI map editor.
 
-The PC port now covers the PS1 gameplay loop (mobs/combat/bows, drops/particles,
-fluids/fire/TNT/blasts, redstone/pistons, crops/trees/fishing, sleep, weather/
-lightning, dimensions/portals, enchant/potions, jukebox/soundtrack). The PS1
-system-area logo and licensed intro soundtrack are intentionally absent on PC.
+The PC port is experimental and remains secondary to the PS1 build, but now
+covers the PS1 gameplay loop (mobs/combat/bows, drops/particles, fluids/fire/
+TNT/blasts, redstone/pistons, crops/trees/fishing, sleep, weather/lightning,
+dimensions/portals, enchant/potions, jukebox/soundtrack). The PS1 system-area
+logo and licensed intro soundtrack are intentionally absent on PC.
 
 ### Shared simulation conventions
 
