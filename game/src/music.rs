@@ -5,10 +5,10 @@
 //! its head is.
 //!
 //! When a piece plays follows Java Edition (music_plan.rs, AUDIT.md): music is
-//! not looped, a random delay separates the pieces, the title screen has its
-//! own, the menu music stops when a world loads, and the pause menu does not
-//! stop it. The MUSIC slider is Java's: at 0 nothing plays and the delay runs
-//! on, and it is saved only by SAVE SETTINGS.
+//! not looped, a random delay separates the pieces, the title screen starts
+//! immediately, the menu music stops when a world loads, and the pause menu
+//! does not stop it. The MUSIC slider is Java's: at 0 nothing plays and the
+//! delay runs on, and it is saved only by SAVE SETTINGS.
 //!
 //! The drive cannot read data while a piece streams, so every disc read the
 //! game makes (the sound bank, the song files' directory entries) happens in
@@ -17,7 +17,7 @@
 //! next piece at its own delay.
 
 use crate::music_plan as plan;
-use crate::musicdata::{FILES, TRACKS};
+use crate::musicdata::{FILES, SONG_NAMES, TRACKS};
 use psx_fx::rng::LcgRng;
 use psx_hw::cd::{MODE_CDDA, STAT_PLAYING};
 use psx_io::cd::xa::{DriveSpeed, Event, File, Player};
@@ -257,8 +257,6 @@ fn find_song_files() -> [Option<File>; FILES] {
 fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WORDS]) -> bool {
     reader.read_at(lba, sector)
 }
-
-const SONG_NAMES: [&str; FILES] = ["MUSIC1.XA"];
 
 /// The audio tracks on the inserted disc, if it is a music CD rather than the
 /// game disc. Used by the jukebox picker.
@@ -566,7 +564,8 @@ fn jukebox_tick(x: &mut Music, now: u32) {
     }
 }
 
-/// The title screen is up: the menu song comes after Java's 1 to 30 seconds.
+/// The title screen is up: the menu song starts immediately (the one screen
+/// that should not wait, unlike Java's 1 to 30 second menu delay).
 #[inline(never)]
 pub fn enter_title() {
     let now = interrupts::vblank_count();
@@ -580,14 +579,14 @@ pub fn enter_title() {
         x.player.stop();
     }
     x.rng = LcgRng::new(0x4D55_5349 ^ now);
-    let d = plan::delay_vblanks(plan::MENU_DELAY, x.rng.next_mixed());
-    wait(now, d);
+    wait(now, 0);
     publish();
 }
 
-/// A world is loading: the menu song stops, and the first game song comes
-/// after Java's starting delay. The seed is the time since boot, which the
-/// player's own pace through the menus makes different every session.
+/// A world is loading: the menu song stops, and the first game song waits out
+/// the same 10 to 20 minute gap as the songs after it. The seed is the time
+/// since boot, which the player's own pace through the menus makes different
+/// every session.
 #[inline(never)]
 pub fn enter_world() {
     let now = interrupts::vblank_count();
@@ -601,7 +600,8 @@ pub fn enter_world() {
         x.player.stop();
     }
     x.rng = LcgRng::new(0x4D55_5349 ^ now.rotate_left(7));
-    wait(now, plan::START_DELAY * 3);
+    let d = game_delay(&mut x.rng);
+    wait(now, d);
     publish();
 }
 

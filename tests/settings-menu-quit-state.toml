@@ -1,6 +1,6 @@
 # What a world leaves behind must not follow the player through SAVE AND QUIT TO
 # TITLE: a world is dirtied (flight, god mode, coordinates, a full kit, noon,
-# thunder, a spawned pig, a placed block, the world's music playing), the player quits to
+# thunder, a spawned pig, a placed block, the world's music waiting out its delay), the player quits to
 # the title, and the world PLAY starts has a cold boot's inventory, clock, mobs, weather,
 # flags and sim tick, with the title's and the world's music rules running again.
 # VOXIDE_SETTINGS_STATE offsets 44.. are the world summary (game/src/main.rs
@@ -210,9 +210,6 @@ press = ["l2"]
 hold = 4
 wait = 30
 [[step]]
-wait_until = { kind = "ram", sym = "VOXIDE_MUSIC_STATE", offset = 12, op = "eq", value = 2 }
-timeout = 1500
-[[step]]
 press = ["start"]
 hold = 4
 wait = 12
@@ -266,7 +263,14 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 12
 op = "eq"
-value = 2
+value = 1
+[[step.assert]]
+kind = "ram"
+sym = "VOXIDE_MUSIC_STATE"
+offset = 48
+op = "between"
+value = 36000
+value_hi = 72000
 [[step]]
 press = ["down"]
 hold = 4
@@ -302,7 +306,7 @@ wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "e
 timeout = 3000
 [[step]]
 wait = 60
-# The title's music rules again: waiting for the menu piece, the drive stopped, the delay a title's.
+# The title's music rules again: the title piece starts immediately, no delay.
 [[step]]
 checkpoint = "title-after-quit"
 golden = false
@@ -320,22 +324,12 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 12
 op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_MUSIC_STATE"
-offset = 36
-op = "zero"
+value = 2
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 48
-op = "between"
-value = 60
-value_hi = 1800
-[[step]]
-wait_until = { kind = "ram", sym = "VOXIDE_MUSIC_STATE", offset = 12, op = "eq", value = 2 }
-timeout = 3800
+op = "zero"
 [[step]]
 checkpoint = "title-piece-plays-again"
 golden = false
@@ -435,7 +429,7 @@ kind = "ram"
 sym = "VOXIDE_GATE_STATE"
 offset = 20
 op = "zero"
-# And the world's music rules: waiting out Java's starting delay.
+# And the world's music rules: waiting out the game delay before the first piece.
 [[step]]
 checkpoint = "new-world-music-restarts"
 golden = false
@@ -449,8 +443,9 @@ value = 1
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 48
-op = "eq"
-value = 300
+op = "between"
+value = 36000
+value_hi = 72000
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
@@ -461,4 +456,4 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 28
 op = "le"
-value = 300
+value = 72000

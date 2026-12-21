@@ -86,15 +86,16 @@ pub fn mix(piece: &Piece, loops: &[Audio]) -> [Vec<f64>; 2] {
     out
 }
 
-/// Mix, resample and dither one piece.
-pub fn render(piece: &Piece, loops: &[Audio], dither: &mut Rng) -> Rendered {
-    let rate = loops[0].rate;
-    let mixed = mix(piece, loops);
-    let mut ch: [Vec<f64>; 2] = [resample(&mixed[0], rate, OUT_RATE), resample(&mixed[1], rate, OUT_RATE)];
+/// Level, quantise and dither an already resampled stereo signal.
+fn master(mut ch: [Vec<f64>; 2], allow_boost: bool, dither: &mut Rng) -> Rendered {
     let refs = [&ch[0][..], &ch[1][..]];
     let lufs = loudness::integrated_lufs(refs, OUT_RATE);
     let peak = loudness::true_peak(refs, OUT_RATE);
-    let mut gain = if lufs > TARGET_LUFS { 10f64.powf((TARGET_LUFS - lufs) / 20.0) } else { 1.0 };
+    let mut gain = if lufs > TARGET_LUFS || allow_boost {
+        10f64.powf((TARGET_LUFS - lufs) / 20.0)
+    } else {
+        1.0
+    };
     let limit = 10f64.powf(TRUE_PEAK_LIMIT_DB / 20.0);
     if peak * gain > limit {
         gain = limit / peak;
@@ -112,4 +113,27 @@ pub fn render(piece: &Piece, loops: &[Audio], dither: &mut Rng) -> Rendered {
     let left = quantise(&mut ch[0]);
     let right = quantise(&mut ch[1]);
     Rendered { left, right, lufs, peak, gain, peak_db }
+}
+
+/// Mix, resample and dither one piece.
+pub fn render(piece: &Piece, loops: &[Audio], dither: &mut Rng) -> Rendered {
+    let rate = loops[0].rate;
+    let mixed = mix(piece, loops);
+    let ch: [Vec<f64>; 2] = [resample(&mixed[0], rate, OUT_RATE), resample(&mixed[1], rate, OUT_RATE)];
+    master(ch, false, dither)
+}
+
+/// One finished track, resampled to [`OUT_RATE`], repeated `repeats` times
+/// and levelled to [`TARGET_LUFS`] (up or down) under the true-peak limit.
+pub fn render_whole(audio: &Audio, repeats: u32, dither: &mut Rng) -> Rendered {
+    let mut ch: [Vec<f64>; 2] = [resample(&audio.ch[0], audio.rate, OUT_RATE), resample(&audio.ch[1], audio.rate, OUT_RATE)];
+    if repeats > 1 {
+        for c in &mut ch {
+            let one = c.clone();
+            for _ in 1..repeats {
+                c.extend_from_slice(&one);
+            }
+        }
+    }
+    master(ch, true, dither)
 }

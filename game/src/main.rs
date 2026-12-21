@@ -4621,6 +4621,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
+    // The splash picks a new random line each cycle, seeded by this visit to
+    // the title so two sessions do not show the same order.
+    let splash_seed = interrupts::vblank_count();
     // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits.
     // Back from a save that would not read, the cursor waits on PLAY GAME.
     let mut sel = 0usize;
@@ -4823,7 +4826,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
-            draw_splash_now(font, t);
+            draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
         draw_brightness_now();
@@ -4870,7 +4873,7 @@ fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas, pocket_done: &mut
 /// frame's UI display list, so it cannot use `mc_button`/`rect`. Same colours.
 // The yellow splash line -- in-house PS1 jokes where Mojang keeps theirs.
 // Cycles every ~10s so an idle menu shows a few.
-const SPLASHES: [&str; 13] = [
+const SPLASHES: [&str; 36] = [
     "NOW WITH 2MB OF RAM!",
     "ALSO TRY CELESTE!",
     "RUNS ON REAL HARDWARE!",
@@ -4884,30 +4887,74 @@ const SPLASHES: [&str; 13] = [
     "PRESS X TO CRAFT!",
     "NOT AN N64 GAME!",
     "LOADS IN ONE BAR!",
+    "MARIO WHO?",
+    "NO WEENIES ALLOWED!",
+    "A Z-BUFFER? WHAT'S THAT?",
+    "TOTALLY WONT EAT YOUR MEMORY CARD!",
+    "PROBABLY WORKS ON PS2!",
+    "PRO PLUS ULTRA MAX",
+    "WHAT'S THIS? A GAME FOR ANTS?",
+    "CLAUDE, PORT MINECRAFT TO THE\nPS1, MAKE NO MISTAKES",
+    "WORLD EDIT LIMIT- NEVERMIND.",
+    "PROBABLY PLAYABLE!",
+    "99% BUG!",
+    "TEMPORARY MODELS, THEY SAID...",
+    "FEATURING MEOWZIE FROM THE\nMEOWZIE'S ADVENTURE SERIES!",
+    "OUT OF MEMORY!",
+    "BANNED IN 6421 COUNTRIES!",
+    "OR IS IT?",
+    "THE CPU IS MELTING!",
+    "DOOR STUCK DOOOR STUCCKKKK!",
+    "DO NOT REDEEEMM!!!!",
+    "MEOW MA MEOW MEOW!",
+    "PS1 FOREVER!",
+    "LEGALLY DISTINCT!",
+    "HERE TO CONTACT YOU ABOUT YOUR\nCAR'S EXTENDED WARRANTY!",
 ];
 
-/// The splash, tilted and pulsing like the original. The font cannot rotate,
-/// so the line climbs a pixel every couple of characters -- a stair that
-/// reads as the classic slant at 320x240 -- and pulses between two yellows.
-fn draw_splash_now(font: &FontAtlas, t: u32) {
-    let sp = SPLASHES[(t / 300) as usize % SPLASHES.len()];
-    let n = sp.len() as i16;
-    let bob = ((t / 20) % 2) as i16;
+/// The splash, tilted and pulsing like the original, with each letter riding
+/// a travelling sine wave (the Sonic 3D Blast level-select bounce). The font
+/// cannot rotate, so the line still climbs a stair that reads as the slant at
+/// 320x240, and the tint pulses between two yellows.
+#[inline(never)]
+#[optimize(size)]
+fn draw_splash_now(font: &FontAtlas, t: u32, seed: u32) {
+    let cycle = t / 300;
+    let mut h = seed.wrapping_add(cycle.wrapping_mul(0x9E37_79B1));
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    let sp = SPLASHES[(h as usize) % SPLASHES.len()];
     let col = if (t / 10) % 2 == 0 {
         (0xFF, 0xFF, 0x40)
     } else {
         (0xD8, 0xD8, 0x20)
     };
-    let x0 = SCREEN_W as i16 - 14 - n * 8;
-    let y0 = 92 + bob;
-    let mut i = 0i16;
-    while i < n {
-        let ch = &sp[i as usize..i as usize + 1];
-        let x = x0 + i * 8;
-        let y = y0 - (i * 2) / 3;
-        text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
-        text_now(font, x, y, ch, col);
-        i += 1;
+    let bytes = sp.as_bytes();
+    let mut line_start = 0usize;
+    let mut y0 = if bytes.contains(&b'\n') { 82i16 } else { 92i16 };
+    while line_start <= bytes.len() {
+        let mut line_end = line_start;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            line_end += 1;
+        }
+        let n = (line_end - line_start) as i16;
+        let x0 = SCREEN_W as i16 - 14 - n * 8;
+        let mut i = 0i16;
+        let mut idx = line_start;
+        while idx < line_end {
+            let ch = &sp[idx..idx + 1];
+            let x = x0 + i * 8;
+            let phase = (t.wrapping_mul(64).wrapping_add(idx as u32 * 300) & 0x0FFF) as u16;
+            let wave = ((sincos::sin_q12(phase) * 3) >> 12) as i16;
+            let y = y0 - (i * 2) / 3 + wave;
+            text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
+            text_now(font, x, y, ch, col);
+            idx += 1;
+            i += 1;
+        }
+        line_start = line_end + 1;
+        y0 += 10;
     }
 }
 
@@ -5062,8 +5109,8 @@ fn setting_adjust(row: usize, dir: i32) {
     use menu_tree::*;
     unsafe {
         match row {
-            S_MOVE_DEADZONE => SET_MOVE_DZ = (SET_MOVE_DZ + dir as i16 * 2).clamp(4, 40),
-            S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 40),
+            S_MOVE_DEADZONE => SET_MOVE_DZ = (SET_MOVE_DZ + dir as i16 * 2).clamp(4, 60),
+            S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 60),
             S_LOOK_SPEED => SET_LOOK_PCT = (SET_LOOK_PCT + dir * 20).clamp(60, 160),
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
@@ -5220,15 +5267,15 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
         title,
         (0x14, 0x14, 0x1A),
     );
-    let mut y = 28i16;
+    let mut y = 24i16;
     if page == 1 {
         for line in musicdata::CREDITS {
             text_now(font, 24, y, line, HEAD);
-            y += 11;
+            y += 10;
         }
-        y += 11;
+        y += 10;
         text_now(font, 24, y, "NOT AFFILIATED WITH MOJANG STUDIOS", BODY);
-        y += 11;
+        y += 10;
         text_now(font, 24, y, "BUILT WITH PSOXIDE", HEAD);
     } else {
         for (indent, text, style) in ASSETS {

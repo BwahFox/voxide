@@ -143,3 +143,17 @@ fn wav_round_trips_16_bit() {
     assert_eq!(a.ch[0].len(), 3);
     assert!((a.ch[1][2] - -6.0 / 32768.0).abs() < 1e-12);
 }
+
+#[test]
+fn render_whole_repeats_short_tracks_and_levels_quiet_ones_up() {
+    let quiet = wav::Audio { rate: 44_100, ch: [stereo_tone(440.0, -40.0, 5, 44_100), stereo_tone(440.0, -40.0, 5, 44_100)] };
+    let r = mix::render_whole(&quiet, 2, &mut Rng::new(1));
+    assert_eq!(r.left.len(), 10 * 37_800);
+    assert!(r.gain > 1.0, "quiet track was not turned up: {}", r.gain);
+    assert!(r.peak_db <= -1.7 + 1e-9);
+    let one = mix::render_whole(&quiet, 1, &mut Rng::new(1));
+    assert_eq!(one.left.len(), 5 * 37_800);
+    // The repeated track is the same audio twice; only the dither differs.
+    let (a, b) = r.left.split_at(5 * 37_800);
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 2));
+}

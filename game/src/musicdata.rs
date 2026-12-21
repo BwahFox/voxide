@@ -13,41 +13,45 @@ pub struct Track {
 }
 
 /// Song files on the disc.
-pub const FILES: usize = 1;
+pub const FILES: usize = 3;
 
-pub const TRACKS: [Track; 4] = [
-    Track {
-        name: "Piece 1",
-        file: 1,
-        channel: 0,
-        length_ms: 159269,
-    },
-    Track {
-        name: "Piece 2",
-        file: 1,
-        channel: 1,
-        length_ms: 159269,
-    },
-    Track {
-        name: "Piece 3",
-        file: 1,
-        channel: 2,
-        length_ms: 161004,
-    },
-    Track {
-        name: "Piece 4",
-        file: 1,
-        channel: 3,
-        length_ms: 164984,
-    },
+/// The song files on the disc, in file-number order.
+pub const SONG_NAMES: [&str; FILES] = [
+    "MUSIC1.XA",
+    "MUSIC2.XA",
+    "MUSIC3.XA",
+];
+
+pub const TRACKS: [Track; 11] = [
+    Track { name: "Piece 1", file: 1, channel: 0, length_ms: 159269 },
+    Track { name: "Piece 2", file: 1, channel: 1, length_ms: 159269 },
+    Track { name: "Piece 3", file: 1, channel: 2, length_ms: 161004 },
+    Track { name: "Piece 4", file: 1, channel: 3, length_ms: 164984 },
+    Track { name: "Cave Theme", file: 2, channel: 0, length_ms: 280000 },
+    Track { name: "Lost Meadows", file: 2, channel: 1, length_ms: 108069 },
+    Track { name: "Bleeding Out", file: 2, channel: 2, length_ms: 159331 },
+    Track { name: "From Here", file: 2, channel: 3, length_ms: 79385 },
+    Track { name: "Crystal Cave", file: 3, channel: 0, length_ms: 99125 },
+    Track { name: "Silver Tower", file: 3, channel: 1, length_ms: 76800 },
+    Track { name: "Mysterious", file: 3, channel: 2, length_ms: 85821 },
 ];
 
 /// Lines of the credits card.
-pub const CREDITS: [&str; 6] = [
-    "MUSIC  (CC BY 4.0)",
-    "MULULA VGM LOOPS",
+pub const CREDITS: [&str; 16] = [
+    "MUSIC (CC0 / CC BY 4.0)",
+    "MULULA VGM LOOPS - CC BY 4.0",
     "SIMPLE PIANO MUSIC VOL 1",
     "ARANHA, MELODIA, NULO, PIANETA,",
     "SIDE LABEL, TALHER",
     "MULULAVGMLOOPS.ITCH.IO",
+    "OPEN GAME ART - CC0",
+    "CAVE THEME: BRANDON75689",
+    "LOST IN THE MEADOWS: AUGMENTALITY",
+    "BLEEDING OUT: BRANDON MORRIS",
+    "FROM HERE TO WHERE?: ECRIVAIN",
+    "CRYSTAL CAVE + MYSTERIOUS",
+    "AMBIENCE: CYNICMUSIC / PIXELSPHERE",
+    "DREAMS OF A SILVER TOWER:",
+    "TSORTHAN GROVE",
+    "OPENGAMEART.ORG",
 ];

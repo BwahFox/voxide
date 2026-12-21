@@ -302,10 +302,10 @@ Music is scheduled like Java's (`game/src/music_plan.rs`, `music.rs`). `W:` is
 
 | Item | Code | Java value | Source | Result |
 |---|---|---|---|---|
-| Title screen | one piece starts a random 20 to 600 game ticks (1 to 30 s) after the title appears, `MENU_DELAY` | "a random menu track starts playing after 1 to 30 seconds" | wiki | matches |
+| Title screen | one piece starts immediately when the title appears, `enter_title` | "a random menu track starts playing after 1 to 30 seconds" | wiki | deliberate deviation |
 | Joining a world | the menu piece stops when the world loads; `enter_world` | "Menu music stops playing" at the loading world screen | wiki | matches |
 | Gap between pieces | a random 12,000 to 24,000 game ticks (10 to 20 min) after a piece finishes, `GAME_DELAY` | "randomly plays 10 to 20 minutes" after the current track | wiki (minutes); the tick figures are the same span at 20 ticks a second | matches |
-| First piece in a world | 100 game ticks (5 s) after joining, `START_DELAY` | not on the wiki | recalled from the client's music manager source (its starting delay), not verified against the wiki | unverified |
+| First piece in a world | 12,000 to 24,000 game ticks (10 to 20 min) after joining, the same `GAME_DELAY` as the gap between pieces | not on the wiki; the client's 100 tick starting delay is not used | deliberate deviation | changed |
 | Looping | a piece plays once, then the gap | background music is not looped | wiki (jukebox music loops, background music does not) | matches |
 | Pause menu | the music and the gap carry on | "When the game is paused, game music continues to play in Java Edition" | wiki | matches |
 | MUSIC slider | 0 plays nothing and the gap runs on; changing it never restarts a piece; saved only by SAVE SETTINGS | Java has a music volume slider; the wiki does not describe its behaviour at 0 | slider position at 0 follows the client's sound engine as recalled, not the wiki | unverified |
@@ -316,10 +316,14 @@ Deviations, deliberate:
 - One shared pool. Java picks "a random general track" for the overworld and
   keeps separate lists only for some biomes (caves with dripstone or lush
   growth, the Deep Dark, oceans, the Nether, the End) and Creative mode. VoXide has
-  four pieces, so the title screen, the overworld by day and night, caves, the
-  Inferno and the Void all draw from the same four, with no mood tags.
-- The pieces are four, not Java's fifty. With 10 to 20 minutes between them a
-  session hears a piece or two an hour.
+  eleven pieces, so the title screen, the overworld by day and night, caves, the
+  Inferno and the Void all draw from the same eleven, with no mood tags.
+- The pieces are eleven (four Mulula VGM Loops pieces and seven OpenGameArt
+  tracks), not Java's fifty. With 10 to 20 minutes between them a session
+  hears a piece or two an hour.
+- The first piece in a world uses `GAME_DELAY` like every later gap, not the
+  client's 100 game tick starting delay; the title screen starts its piece
+  immediately instead of waiting 1 to 30 seconds.
 - No Music Frequency option and no music toast (Java 25w20a and later).
 - The pieces are made offline from loops (`tools/loop-mixer`) because the PS1
   drive decodes one XA stream at a time, so two loops cannot overlap at run time.

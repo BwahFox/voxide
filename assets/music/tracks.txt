@@ -1,17 +1,15 @@
 # The music on the disc. Edit this and run `make music`; the game, the credits
 # card and the disc follow.
 #
-# The pieces are rendered from the six loops below by tools/loop-mixer, whose
-# README text is its crate doc: a seeded sequence of whole loops (each played 1
+# Pieces 1-4 are rendered from the six loops below by tools/loop-mixer, whose
+# crate doc explains the mix: a seeded sequence of whole loops (each played 1
 # to 3 times, no loop twice in a row, every loop used) joined by 4 s equal-power
 # crossfades, 1.5 s fade-in, 5 s fade-out, resampled to 37.8 kHz, turned down to
 # -16 LUFS integrated (EBU R128; never turned up) and to a true peak under
-# -1.7 dBTP, and dithered to 16 bits. The WAV pieces and the loops are not in the repo; the cooked
-# MUSIC<n>.XA is. To render them again:
+# -1.7 dBTP, and dithered to 16 bits.
 #
 #   loop-mixer --src "<Simple Piano Music Vol 1>" --out PIECES --seed 20261015 \
 #     --pieces 4 Aranha.wav Melodia.wav Nulo.wav Pianeta.wav "Side Label.wav" Talher.wav
-#   make music MUSIC_SRC=PIECES PSX_AUDIO_COOK=<built psx-audio-cook>
 #
 # Loops: Mulula VGM Loops, Simple Piano Music Vol 1, CC BY 4.0,
 # https://mululavgmloops.itch.io/ (44.1 kHz 24-bit stereo WAV), sha256:
@@ -22,15 +20,66 @@
 #   2f17bc36b03753df4ad0d9b469831283afcac8ceb2c1270a1742220c5be0acdf  Side Label.wav
 #   47fd474f5f8a770682e2a6eca675c606d986b6bed00bbdc3c5a02f75dcf04b1f  Talher.wav
 #
+# Tracks 5-11 are finished OpenGameArt pieces (all CC0; see the source URLs and
+# authors below), decoded to 24-bit PCM WAVs with ffmpeg and processed by
+# `loop-mixer --tracks`: Crystal Cave and Mysterious Ambience are under a
+# minute and play twice; every track is resampled to 37.8 kHz, levelled to
+# -16 LUFS (up or down) under a true peak of -1.7 dBTP, and dithered to 16 bits.
+#
+#   ffmpeg -i "cave themeb4.ogg" -c:a pcm_s24le cave-theme.wav
+#   ffmpeg -i "lost in the meadows_0.flac" -c:a pcm_s24le lost-in-the-meadows.wav
+#   ffmpeg -i bleeding_out2.flac -c:a pcm_s24le bleeding-out.wav
+#   ffmpeg -i music.ogg -c:a pcm_s24le from-here-to-where.wav
+#   ffmpeg -i song18.mp3 -c:a pcm_s24le crystal-cave.wav
+#   7z e dreams_of_a_silver_tower.7z "Dreams of a Silver Tower.flac"
+#   ffmpeg -i "Dreams of a Silver Tower.flac" -c:a pcm_s24le dreams-of-a-silver-tower.wav
+#   ffmpeg -i song21.mp3 -c:a pcm_s24le mysterious-ambience.wav
+#   loop-mixer --tracks --src DECODED --out PIECES --repeat-under 60 --seed 20261015 \
+#     cave-theme.wav lost-in-the-meadows.wav bleeding-out.wav from-here-to-where.wav \
+#     crystal-cave.wav dreams-of-a-silver-tower.wav mysterious-ambience.wav
+#
+# OpenGameArt sources (sha256 of the downloaded file):
+#   cave themeb4.ogg  Cave Theme by Brandon75689 (submitted by HaeIDB), CC0, OGA-BY 3.0
+#     https://opengameart.org/content/cave-theme
+#     1ddf7a0845c808136edfda7ea829e48fa2b7c57793e008d706dadbb5917dff9c
+#   lost in the meadows_0.flac  Lost in the meadows by Augmentality (submitted by HaeIDB), CC0, OGA-BY 3.0
+#     https://opengameart.org/content/lost-in-the-meadows
+#     1b11acb81dc34b0cfa73739c268fcf8ef14f425319ac288f741d4541455846aa
+#   bleeding_out2.flac  Bleeding Out by Brandon Morris (submitted by HaeIDB), CC0, OGA-BY 3.0
+#     https://opengameart.org/content/bleeding-out
+#     0f76d09dfff29f0cf615456d7a74cba6f5034428bf24a0bdda99ad52f7698fcd
+#   music.ogg  From Here to Where? by Écrivain, CC0
+#     https://opengameart.org/content/from-here-to-where
+#     6a912959f7f5886c8dbba551ac9d3b2d30b36e2c9a069d15b40195db808e1530
+#   song18.mp3  Crystal Cave (song18) by cynicmusic / The Cynic Project (pixelsphere.org), CC0
+#     https://opengameart.org/content/crystal-cave-song18
+#     42349d7c615fe947866100a90289d61a1e64620e11f2d041b37166eaaa4e5840
+#   dreams_of_a_silver_tower.7z  Dreams of a Silver Tower by Tsorthan Grove, CC0
+#     https://opengameart.org/content/dreams-of-a-silver-tower
+#     79e9110b198ccd06329a3eabd86698f4603edc38f7404dfd44257dfd5b80240d
+#   song21.mp3  Mysterious Ambience (song21) by cynicmusic / The Cynic Project (pixelsphere.org), CC0 (also CC-BY 3.0, CC-BY-SA 3.0, GPL 3.0)
+#     https://opengameart.org/content/mysterious-ambience-song21
+#     9b83b4c7e86ade6aeeffa71e2d928c3d84be30802c239151eaae7365f12d9151
+#
 # Lines of the credits card, at most 34 characters each (credits page 1).
 
 [credits]
-line = MUSIC  (CC BY 4.0)
-line = MULULA VGM LOOPS
+line = MUSIC (CC0 / CC BY 4.0)
+line = MULULA VGM LOOPS - CC BY 4.0
 line = SIMPLE PIANO MUSIC VOL 1
 line = ARANHA, MELODIA, NULO, PIANETA,
 line = SIDE LABEL, TALHER
 line = MULULAVGMLOOPS.ITCH.IO
+line = OPEN GAME ART - CC0
+line = CAVE THEME: BRANDON75689
+line = LOST IN THE MEADOWS: AUGMENTALITY
+line = BLEEDING OUT: BRANDON MORRIS
+line = FROM HERE TO WHERE?: ECRIVAIN
+line = CRYSTAL CAVE + MYSTERIOUS
+line = AMBIENCE: CYNICMUSIC / PIXELSPHERE
+line = DREAMS OF A SILVER TOWER:
+line = TSORTHAN GROVE
+line = OPENGAMEART.ORG
 
 [track]
 name = Piece 1
@@ -47,3 +96,31 @@ file = piece-3.wav
 [track]
 name = Piece 4
 file = piece-4.wav
+
+[track]
+name = Cave Theme
+file = cave-theme.wav
+
+[track]
+name = Lost Meadows
+file = lost-in-the-meadows.wav
+
+[track]
+name = Bleeding Out
+file = bleeding-out.wav
+
+[track]
+name = From Here
+file = from-here-to-where.wav
+
+[track]
+name = Crystal Cave
+file = crystal-cave.wav
+
+[track]
+name = Silver Tower
+file = dreams-of-a-silver-tower.wav
+
+[track]
+name = Mysterious
+file = mysterious-ambience.wav

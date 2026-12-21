@@ -2,8 +2,15 @@
 //!
 //! Renders the pieces as `piece-1.wav`, `piece-2.wav`, ... (shortest first, so
 //! pieces that share an XA file are of a length) and prints one line each.
+//!
+//! `loop-mixer --tracks --src DIR --out DIR [--seed N] [--repeat-under S] TRACK.wav...`
+//!
+//! Treats each WAV as one finished track (decoded from OGG/FLAC/MP3 with
+//! ffmpeg, not a seamless loop), writes it under its own name, repeats tracks
+//! shorter than `--repeat-under` seconds twice, resamples to 37.8 kHz and
+//! levels it to -16 LUFS (up or down) under the true-peak limit.
 
-use loop_mixer::{mix, plan, wav};
+use loop_mixer::{mix, plan, rng::Rng, wav};
 use std::path::PathBuf;
 
 fn main() {
@@ -16,6 +23,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let (mut src, mut out) = (None, None);
     let (mut seed, mut count, mut max) = (20_261_015u64, 4usize, 168.0f64);
+    let (mut tracks, mut repeat_under) = (false, 60.0f64);
     let mut names: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -26,13 +34,42 @@ fn run() -> Result<(), String> {
             "--seed" => seed = value()?.parse().map_err(|_| "--seed is a whole number")?,
             "--pieces" => count = value()?.parse().map_err(|_| "--pieces is a whole number")?,
             "--max-seconds" => max = value()?.parse().map_err(|_| "--max-seconds is a number")?,
+            "--tracks" => tracks = true,
+            "--repeat-under" => repeat_under = value()?.parse().map_err(|_| "--repeat-under is a number")?,
             _ if a.starts_with("--") => return Err(format!("unknown flag {a}")),
             _ => names.push(a),
         }
     }
     let (src, out) = (src.ok_or("--src DIR is required")?, out.ok_or("--out DIR is required")?);
     if names.is_empty() {
-        return Err("name the loop WAVs".into());
+        return Err("name the WAV files".into());
+    }
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut dither = Rng::new(seed ^ 0xD17E_D17E);
+    if tracks {
+        let mut total = 0.0;
+        for n in &names {
+            let bytes = std::fs::read(src.join(n)).map_err(|e| format!("{n}: {e}"))?;
+            let a = wav::read(&bytes).map_err(|e| format!("{n}: {e}"))?;
+            let secs = a.ch[0].len() as f64 / a.rate as f64;
+            let repeats = if secs < repeat_under { 2 } else { 1 };
+            let r = mix::render_whole(&a, repeats, &mut dither);
+            let secs_out = r.left.len() as f64 / mix::OUT_RATE as f64;
+            total += secs_out;
+            let path = out.join(n);
+            std::fs::write(&path, wav::write16(mix::OUT_RATE, &r.left, &r.right)).map_err(|e| e.to_string())?;
+            println!(
+                "{} {:7.2} s  {:6.2} LUFS  true peak {:5.2} dBTP  gain {:6.2} dB  x{}",
+                n,
+                secs_out,
+                r.lufs,
+                r.peak_db,
+                20.0 * r.gain.log10(),
+                repeats
+            );
+        }
+        println!("{} tracks, {:.1} minutes", names.len(), total / 60.0);
+        return Ok(());
     }
     let mut loops = Vec::new();
     for n in &names {
@@ -46,8 +83,6 @@ fn run() -> Result<(), String> {
     let lengths: Vec<f64> = loops.iter().map(|a| a.ch[0].len() as f64 / a.rate as f64).collect();
     let mut pieces = plan::set(seed, &lengths, count, max);
     pieces.sort_by(|a, b| plan::seconds(a, &lengths).total_cmp(&plan::seconds(b, &lengths)));
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let mut dither = loop_mixer::rng::Rng::new(seed ^ 0xD17E_D17E);
     let mut total = 0.0;
     for (i, p) in pieces.iter().enumerate() {
         let r = mix::render(p, &loops, &mut dither);
