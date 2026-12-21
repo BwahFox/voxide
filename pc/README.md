@@ -1,0 +1,118 @@
+# VoXide Deluxe — PC port (experimental)
+
+Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. The
+PlayStation 1 build remains the main version; this port exists for experiments
+and shares the PS1 world format, terrain generator and save payloads.
+
+The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
+software renderer and SDL2 for windowing, input and sound.
+
+## Build and run
+
+Requirements:
+
+- Rust (stable or the repo's pinned nightly) and Cargo
+- SDL2 and SDL2_mixer development libraries (`sdl2`, `sdl2_mixer` on Arch,
+  `libsdl2-dev` / `libsdl2-mixer-dev` on Debian/Ubuntu)
+- `make psoxide` once, so the shared SDK crates are present under `.psoxide/`
+
+From the repository root:
+
+```bash
+make psoxide     # import the SDK crates (only needed once)
+make pc          # release build -> pc/target/release/voxide-pc
+make pc-test     # unit + CLI tests
+make pc-run      # build and run
+```
+
+Or directly:
+
+```bash
+cd pc
+cargo run --release
+cargo test
+```
+
+## Memory card and saves
+
+The PC port reads and writes the **exact PS1 memory-card format**, so a save
+made on either version can be copied to the other:
+
+- Card image: raw 128 KiB `.mcd`/`.mcr` with the standard PS1 BIOS filesystem
+  and PMC1 file headers. Copy it to/from a PlayStation memory card image (or
+  use a tool that reads `.mcd`/`.mcr` images).
+- World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
+  `VOXIDE DELUXE`.
+- Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
+- Payload: `VOXS` version 19, byte-for-byte the same layout as
+  `game/src/save.rs`. Older versions 1..19 (except the unreleased 14/15) are
+  read; new saves are written as version 19.
+
+Default card path, in order:
+
+1. `--card PATH` or `$VOXIDE_CARD`
+2. `$XDG_DATA_HOME/voxide-pc/memorycard.mcd`
+3. `~/.local/share/voxide-pc/memorycard.mcd`
+
+A missing or blank card is formatted on the first confirmed save, matching the
+PS1 behaviour (the first save asks for confirmation, the second formats).
+
+## Playing
+
+- `W A S D` move / strafe
+- Mouse look
+- Left click mine/attack (hold), right click place/use/open, middle click pick
+- `Space` jump / swim / fly up
+- `Shift` sneak / fly down, `Ctrl` sprint
+- `1`–`9` / `0` or mouse wheel hotbar
+- `E` inventory and crafting, `Q` drop one item
+- `Tab` switch pane in chests/furnaces, `F3` debug overlay
+- `Esc` pause / back
+
+The port includes the streaming chunk world, the shared terrain generator and
+seed behaviour, block breaking/placing, shaped blocks (doors, beds, signs,
+stairs, slabs, fences, ladders, levers, torches), crafting recipes, inventory
+and hotbar, chests, furnaces, survival stats, day/night, the title/menu/load
+screens and settings profile. Mobs, full redstone/farming/fire/TNT simulation,
+music playback and the intro are not fully ported yet.
+
+## CLI
+
+```
+voxide-pc [--card PATH] [play]
+voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N]
+
+voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
+voxide-pc card list PATH                    list files on a PS1 card image
+voxide-pc card extract PATH NAME OUT        extract a file payload from a card
+voxide-pc card import PATH NAME FILE        write a file payload into a card
+
+voxide-pc save inspect FILE                 inspect a .voxs/.mcd save
+voxide-pc save extract-card CARD SLOT OUT   extract world slot (1..99)
+voxide-pc save import-card CARD SLOT FILE   write a world payload into a card
+voxide-pc save info                         print save format details
+```
+
+`--shot` is headless (SDL dummy drivers) and writes a PPM screenshot, which is
+useful for automated smoke tests:
+
+```bash
+make pc
+pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
+    --new-world --seed 42 --frames 2
+```
+
+## How it stays in sync with the PS1 code
+
+`pc/build.rs` copies the shared PS1 source files from `game/src/` into
+`OUT_DIR` on every build and `include!`s them:
+
+- `bstate.rs`, `mode.rs`, `edits.rs`, `shape.rs`, `texdata.rs`, `tex.rs`,
+  `units.rs`, `music_plan.rs`, `musicdata.rs`
+
+The generated copies strip MIPS-only `#[optimize]` attributes and inner doc
+comments, and append a host-only texel accessor to `tex.rs`. The PS1 source
+files are not modified for PC. Save serialization is implemented separately in
+`pc/src/save.rs` against the same byte layout, and uses the same shared
+`psx-mc` / `psx-settings` crates as the PS1 build for the card filesystem and
+settings record.

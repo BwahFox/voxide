@@ -1,0 +1,433 @@
+//! Minimal hand-written SDL2 bindings (video + events + audio via SDL2_mixer).
+//! No Rust crates beyond std: the system SDL2 library is linked directly so
+//! the port builds in this repo's offline toolchain.
+
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
+
+pub type SdlWindow = c_void;
+pub type SdlRenderer = c_void;
+pub type SdlTexture = c_void;
+pub type MixChunk = c_void;
+
+#[repr(C)]
+pub struct Rect {
+    pub x: c_int,
+    pub y: c_int,
+    pub w: c_int,
+    pub h: c_int,
+}
+
+const SDL_INIT_VIDEO: u32 = 0x0000_0020;
+const SDL_INIT_AUDIO: u32 = 0x0000_0010;
+const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
+const SDL_WINDOW_SHOWN: u32 = 0x0000_0004;
+const SDL_WINDOW_RESIZABLE: u32 = 0x0000_0020;
+const SDL_WINDOW_ALLOW_HIGHDPI: u32 = 0x0000_2000;
+const SDL_RENDERER_ACCELERATED: u32 = 0x0000_0002;
+const SDL_RENDERER_PRESENTVSYNC: u32 = 0x0000_0004;
+const SDL_RENDERER_SOFTWARE: u32 = 0x0000_0001;
+const SDL_PIXELFORMAT_ARGB8888: u32 = 0x1636_2004;
+
+#[link(name = "SDL2")]
+extern "C" {
+    fn SDL_Init(flags: u32) -> c_int;
+    fn SDL_Quit();
+    fn SDL_GetError() -> *const c_char;
+    fn SDL_CreateWindow(
+        title: *const c_char,
+        x: c_int,
+        y: c_int,
+        w: c_int,
+        h: c_int,
+        flags: u32,
+    ) -> *mut SdlWindow;
+    fn SDL_DestroyWindow(window: *mut SdlWindow);
+    fn SDL_SetWindowTitle(window: *mut SdlWindow, title: *const c_char);
+    fn SDL_CreateRenderer(window: *mut SdlWindow, index: c_int, flags: u32) -> *mut SdlRenderer;
+    fn SDL_DestroyRenderer(renderer: *mut SdlRenderer);
+    fn SDL_SetRenderDrawColor(
+        renderer: *mut SdlRenderer,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) -> c_int;
+    fn SDL_RenderClear(renderer: *mut SdlRenderer) -> c_int;
+    fn SDL_RenderCopy(
+        renderer: *mut SdlRenderer,
+        texture: *mut SdlTexture,
+        srcrect: *const Rect,
+        dstrect: *const Rect,
+    ) -> c_int;
+    fn SDL_RenderPresent(renderer: *mut SdlRenderer);
+    fn SDL_CreateTexture(
+        renderer: *mut SdlRenderer,
+        format: u32,
+        access: c_int,
+        w: c_int,
+        h: c_int,
+    ) -> *mut SdlTexture;
+    fn SDL_DestroyTexture(texture: *mut SdlTexture);
+    fn SDL_UpdateTexture(
+        texture: *mut SdlTexture,
+        rect: *const Rect,
+        pixels: *const c_void,
+        pitch: c_int,
+    ) -> c_int;
+    fn SDL_PollEvent(event: *mut c_void) -> c_int;
+    fn SDL_StartTextInput();
+    fn SDL_StopTextInput();
+    fn SDL_Delay(ms: u32);
+    fn SDL_GetTicks() -> u32;
+    fn SDL_SetRelativeMouseMode(enabled: i32) -> c_int;
+    fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int) -> u32;
+}
+
+#[link(name = "SDL2_mixer")]
+extern "C" {
+    fn Mix_OpenAudio(freq: c_int, format: u16, channels: c_int, chunksize: c_int) -> c_int;
+    fn Mix_CloseAudio();
+    fn Mix_LoadWAV(file: *const c_char) -> *mut MixChunk;
+    fn Mix_FreeChunk(chunk: *mut MixChunk);
+    fn Mix_PlayChannelTimed(channel: c_int, chunk: *mut MixChunk, loops: c_int, ticks: c_int) -> c_int;
+    fn Mix_Volume(channel: c_int, volume: c_int) -> c_int;
+    fn Mix_VolumeChunk(chunk: *mut MixChunk, volume: c_int) -> c_int;
+    fn Mix_HaltChannel(channel: c_int) -> c_int;
+}
+
+// SDL scancodes
+pub const SC_A: i32 = 4;
+pub const SC_B: i32 = 5;
+pub const SC_C: i32 = 6;
+pub const SC_D: i32 = 7;
+pub const SC_E: i32 = 8;
+pub const SC_F: i32 = 9;
+pub const SC_G: i32 = 10;
+pub const SC_H: i32 = 11;
+pub const SC_I: i32 = 12;
+pub const SC_J: i32 = 13;
+pub const SC_K: i32 = 14;
+pub const SC_L: i32 = 15;
+pub const SC_M: i32 = 16;
+pub const SC_N: i32 = 17;
+pub const SC_O: i32 = 18;
+pub const SC_P: i32 = 19;
+pub const SC_Q: i32 = 20;
+
+pub const SC_R: i32 = 21;
+pub const SC_S: i32 = 22;
+pub const SC_T: i32 = 23;
+pub const SC_U: i32 = 24;
+pub const SC_V: i32 = 25;
+pub const SC_W: i32 = 26;
+pub const SC_X: i32 = 27;
+pub const SC_Y: i32 = 28;
+pub const SC_Z: i32 = 29;
+pub const SC_1: i32 = 30;
+pub const SC_2: i32 = 31;
+pub const SC_3: i32 = 32;
+pub const SC_4: i32 = 33;
+pub const SC_5: i32 = 34;
+pub const SC_6: i32 = 35;
+pub const SC_7: i32 = 36;
+pub const SC_8: i32 = 37;
+pub const SC_9: i32 = 38;
+pub const SC_0: i32 = 39;
+pub const SC_RETURN: i32 = 40;
+pub const SC_ESCAPE: i32 = 41;
+pub const SC_BACKSPACE: i32 = 42;
+pub const SC_TAB: i32 = 43;
+pub const SC_SPACE: i32 = 44;
+pub const SC_F1: i32 = 58;
+pub const SC_F2: i32 = 59;
+pub const SC_F3: i32 = 60;
+pub const SC_F4: i32 = 61;
+pub const SC_F5: i32 = 62;
+pub const SC_DELETE: i32 = 76;
+pub const SC_RIGHT: i32 = 79;
+pub const SC_LEFT: i32 = 80;
+pub const SC_DOWN: i32 = 81;
+pub const SC_UP: i32 = 82;
+pub const SC_LCTRL: i32 = 224;
+pub const SC_LSHIFT: i32 = 225;
+pub const SC_LALT: i32 = 226;
+pub const SC_RCTRL: i32 = 228;
+pub const SC_RSHIFT: i32 = 229;
+pub const SC_RALT: i32 = 230;
+
+const SDL_QUIT_EVENT: u32 = 0x100;
+const SDL_KEYDOWN: u32 = 0x300;
+const SDL_KEYUP: u32 = 0x301;
+const SDL_TEXTINPUT: u32 = 0x303;
+const SDL_MOUSEMOTION: u32 = 0x400;
+const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
+const SDL_MOUSEBUTTONUP: u32 = 0x402;
+const SDL_MOUSEWHEEL: u32 = 0x403;
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Quit,
+    Key { sc: i32, down: bool, shift: bool, ctrl: bool },
+    Text(char),
+    MouseMove { dx: i32, dy: i32 },
+    MouseButton { button: u8, down: bool },
+    Wheel { y: i32 },
+}
+
+pub struct Sdl {
+    pub window: *mut SdlWindow,
+    pub renderer: *mut SdlRenderer,
+    pub texture: *mut SdlTexture,
+    pub w: usize,
+    pub h: usize,
+    pub headless: bool,
+}
+
+unsafe impl Send for Sdl {}
+
+impl Sdl {
+    pub fn new(title: &str, w: usize, h: usize, headless: bool) -> Result<Self, String> {
+        unsafe {
+            if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0 {
+                let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
+                // Audio/gamepad may be absent on a headless box; retry video only.
+                if SDL_Init(SDL_INIT_VIDEO) != 0 {
+                    return Err(format!("SDL_Init failed: {err}"));
+                }
+            }
+            let title_c = CString::new(title).unwrap();
+            let (ww, hh) = (w as c_int * 3, h as c_int * 3);
+            let window = SDL_CreateWindow(
+                title_c.as_ptr(),
+                -1,
+                -1,
+                ww,
+                hh,
+                SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI,
+            );
+            if window.is_null() {
+                if !headless {
+                    let err =
+                        std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
+                    return Err(format!("SDL_CreateWindow failed: {err}"));
+                }
+            }
+            let mut renderer = std::ptr::null_mut();
+            if !window.is_null() {
+                renderer = SDL_CreateRenderer(
+                    window,
+                    -1,
+                    SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
+                );
+                if renderer.is_null() {
+                    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+                }
+            }
+            let texture = if !renderer.is_null() {
+                SDL_CreateTexture(
+                    renderer,
+                    SDL_PIXELFORMAT_ARGB8888,
+                    1, // SDL_TEXTUREACCESS_STREAMING
+                    w as c_int,
+                    h as c_int,
+                )
+            } else {
+                std::ptr::null_mut()
+            };
+            Ok(Self {
+                window,
+                renderer,
+                texture,
+                w,
+                h,
+                headless: headless || window.is_null() || renderer.is_null(),
+            })
+        }
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        if !self.window.is_null() {
+            if let Ok(c) = CString::new(title) {
+                unsafe { SDL_SetWindowTitle(self.window, c.as_ptr()) };
+            }
+        }
+    }
+
+    pub fn present(&mut self, pixels: &[u32]) {
+        if self.headless || self.renderer.is_null() || self.texture.is_null() {
+            return;
+        }
+        unsafe {
+            SDL_UpdateTexture(
+                self.texture,
+                std::ptr::null(),
+                pixels.as_ptr() as *const c_void,
+                (self.w * 4) as c_int,
+            );
+            SDL_SetRenderDrawColor(self.renderer, 0, 0, 0, 255);
+            SDL_RenderClear(self.renderer);
+            SDL_RenderCopy(
+                self.renderer,
+                self.texture,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            SDL_RenderPresent(self.renderer);
+        }
+    }
+
+    pub fn poll_events(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        let mut raw = [0u8; 64];
+        unsafe {
+            while SDL_PollEvent(raw.as_mut_ptr() as *mut c_void) != 0 {
+                let ty = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                match ty {
+                    SDL_QUIT_EVENT => out.push(Event::Quit),
+                    SDL_KEYDOWN | SDL_KEYUP => {
+                        let down = ty == SDL_KEYDOWN;
+                        let sc = i32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                        let mods = u16::from_le_bytes([raw[24], raw[25]]);
+                        out.push(Event::Key {
+                            sc,
+                            down,
+                            shift: mods & 0x0003 != 0,
+                            ctrl: mods & 0x00C0 != 0,
+                        });
+                    }
+                    SDL_TEXTINPUT => {
+                        let s = &raw[12..44];
+                        let end = s.iter().position(|&b| b == 0).unwrap_or(32);
+                        if let Ok(text) = std::str::from_utf8(&s[..end]) {
+                            for ch in text.chars() {
+                                out.push(Event::Text(ch));
+                            }
+                        }
+                    }
+                    SDL_MOUSEMOTION => {
+                        let dx = i32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
+                        let dy = i32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+                        out.push(Event::MouseMove { dx, dy });
+                    }
+                    SDL_MOUSEBUTTONDOWN | SDL_MOUSEBUTTONUP => {
+                        let button = raw[16];
+                        out.push(Event::MouseButton {
+                            button,
+                            down: ty == SDL_MOUSEBUTTONDOWN,
+                        });
+                    }
+                    SDL_MOUSEWHEEL => {
+                        let y = i32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
+                        out.push(Event::Wheel { y });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    pub fn delay(ms: u32) {
+        unsafe { SDL_Delay(ms) };
+    }
+    pub fn ticks() -> u32 {
+        unsafe { SDL_GetTicks() }
+    }
+    pub fn set_relative_mouse(&self, on: bool) {
+        unsafe { SDL_SetRelativeMouseMode(on as i32) };
+    }
+    pub fn mouse_delta(&self) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        unsafe { SDL_GetRelativeMouseState(&mut x, &mut y) };
+        (x, y)
+    }
+    pub fn start_text_input(&self) {
+        unsafe { SDL_StartTextInput() };
+    }
+    pub fn stop_text_input(&self) {
+        unsafe { SDL_StopTextInput() };
+    }
+}
+
+impl Drop for Sdl {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.texture.is_null() {
+                SDL_DestroyTexture(self.texture);
+            }
+            if !self.renderer.is_null() {
+                SDL_DestroyRenderer(self.renderer);
+            }
+            if !self.window.is_null() {
+                SDL_DestroyWindow(self.window);
+            }
+            SDL_Quit();
+        }
+    }
+}
+
+/// Simple SDL2_mixer wrapper. Missing assets simply silence the port.
+pub struct Mixer {
+    pub ok: bool,
+    pub volume: i32,
+    chunks: std::collections::HashMap<String, *mut MixChunk>,
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        let ok = unsafe {
+            // AUDIO_S16SYS = 0x8010 on little-endian hosts.
+            Mix_OpenAudio(44_100, 0x8010, 2, 1024) == 0
+        };
+        Self { ok, volume: 100, chunks: std::collections::HashMap::new() }
+    }
+    pub fn set_volume(&mut self, pct: i32) {
+        self.volume = pct.clamp(0, 100);
+        if self.ok {
+            unsafe {
+                Mix_Volume(-1, (self.volume * 128 / 100).clamp(0, 128));
+            }
+        }
+    }
+    pub fn play_wav(&mut self, key: &str, path: &str) {
+        if !self.ok {
+            return;
+        }
+        let chunk = if let Some(&c) = self.chunks.get(key) {
+            c
+        } else {
+            let Ok(c) = CString::new(path) else {
+                return;
+            };
+            let ptr = unsafe { Mix_LoadWAV(c.as_ptr()) };
+            if ptr.is_null() {
+                return;
+            }
+            self.chunks.insert(key.to_string(), ptr);
+            ptr
+        };
+        unsafe {
+            Mix_VolumeChunk(chunk, (self.volume * 128 / 100).clamp(0, 128));
+            Mix_PlayChannelTimed(-1, chunk, 0, -1);
+        }
+    }
+    pub fn stop_all(&self) {
+        if self.ok {
+            unsafe { Mix_HaltChannel(-1) };
+        }
+    }
+}
+
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        if self.ok {
+            unsafe {
+                for (_, chunk) in self.chunks.drain() {
+                    Mix_FreeChunk(chunk);
+                }
+                Mix_CloseAudio();
+            }
+        }
+    }
+}

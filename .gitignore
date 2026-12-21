@@ -14,3 +14,4 @@
 # Work dir of the retired per-game `make pgo` (psoxide-pgo's driver now works
 # under game/target); still ignored so an old checkout's leftovers stay out.
 /.pgo/
+/pc/target/

@@ -1,0 +1,31 @@
+[package]
+name = "voxide-pc"
+version = "0.4.4"
+edition = "2021"
+description = "Native PC port of VoXide Deluxe with PlayStation memory-card compatible saves"
+license = "GPL-2.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "voxide_pc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voxide-pc"
+path = "src/main.rs"
+
+[dependencies]
+psx-math = { path = "../.psoxide/sdk/crates/psx-math" }
+psx-mc = { path = "../.psoxide/sdk/crates/psx-mc", default-features = false }
+psx-settings = { path = "../.psoxide/sdk/crates/psx-settings", default-features = false, features = ["card"] }
+psx-pad = { path = "../.psoxide/sdk/crates/psx-pad" }
+psx-display = { path = "../.psoxide/sdk/crates/psx-display" }
+psx-vram = { path = "crates/psx-vram-mini" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

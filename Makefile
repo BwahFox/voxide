@@ -25,7 +25,7 @@ PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
 .PHONY: help psoxide build compile pack music music-check disc gate-disc gate-symbols install release run smoke profile \
-	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check
+	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check pc pc-test pc-run
 
 help:
 	@echo "VoXide targets:"
@@ -33,6 +33,9 @@ help:
 	@echo "  make            - build + install into the PSoXide game library"
 	@echo "  make compile    - build PSX-EXE only -> $(EXE) (PGO_VARIANT=off for no PGO)"
 	@echo "  make music      - cook assets/music/tracks.txt (MUSIC_SRC=dir PSX_AUDIO_COOK=path)"
+	@echo "  make pc         - build the experimental native PC port -> pc/target/release/voxide-pc"
+	@echo "  make pc-test    - run the PC port unit + CLI tests"
+	@echo "  make pc-run     - build and launch the PC port"
 	@echo "  make disc       - compile + pack dist/voxide.cue/.bin"
 	@echo "  make gate-disc  - compile + pack build/gate/voxide.cue/.bin and exact journey symbols"
 	@echo "  make install    - install into $(GAMES_DIR)"
@@ -317,6 +320,20 @@ smoke: disc
 # clean leaves $(CAPTURE_DIR) alone: captures/ is local run history, not build output.
 model-viewer:
 	python3 tools/model-viewer/viewer.py
+
+# Experimental native PC port (pc/). Kept separate from the PS1 build.
+PC_DIR := $(ROOT)/pc
+PC_BIN := $(PC_DIR)/target/release/voxide-pc
+
+pc: psoxide
+	cd "$(PC_DIR)" && cargo build --release
+	@echo "PC BIN -> $(PC_BIN)"
+
+pc-test: psoxide
+	cd "$(PC_DIR)" && cargo test
+
+pc-run: pc
+	"$(PC_BIN)" $(if $(strip $(CARD)),--card "$(CARD)",)
 
 clean:
 	rm -rf "$(DIST)" "$(GAME)/target"

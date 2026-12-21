@@ -1,0 +1,1481 @@
+//! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
+//!
+//! Payload: `VOXS` + u16 version 19, then the player, inventory, hotbar,
+//! containers, packed chunk-grouped edits and signs. Older versions 1..=19
+//! (except the unreleased 14/15) are read with the same layout rules as the
+//! PS1 build, so saves made by either version load on the other.
+
+use crate::card::CardFile;
+use crate::signs::Signs;
+use crate::{bstate, edits::Edits, mode, AIR, ARMOR_KINDS, ARMOR_DUR, BLOCK_KINDS, HOTBAR_VIS,
+            MAX_CHESTS, MAX_FURNACES, TAMED_CAP, TOOL_DUR, TOOL_NONE, TOOL_SWORD};
+
+pub const MAGIC_V1: [u8; 4] = *b"MCPX";
+pub const MAGIC: [u8; 4] = *b"VOXS";
+pub const VERSION: u16 = 19;
+pub const NAME_BYTES: usize = 8;
+pub const MAX_WORLD_SLOTS: usize = 99;
+pub const FILE_TITLE: &str = "VOXIDE DELUXE";
+pub const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
+pub const SETTINGS_TITLE: &str = "Voxide Deluxe";
+
+pub fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
+    let mut out = *b"BESLES-00000VOXIDE00";
+    let n = slot as usize + 1;
+    out[18] = b'0' + (n / 10) as u8;
+    out[19] = b'0' + (n % 10) as u8;
+    out
+}
+
+pub fn world_slot_of(name: &str) -> Option<u8> {
+    let b = name.as_bytes();
+    if b.len() != psx_mc::MAX_NAME_LEN || &b[..18] != b"BESLES-00000VOXIDE" {
+        return None;
+    }
+    let d0 = b[18].checked_sub(b'0')?;
+    let d1 = b[19].checked_sub(b'0')?;
+    if d0 > 9 || d1 > 9 {
+        return None;
+    }
+    let n = d0 as u16 * 10 + d1 as u16;
+    if n == 0 || n > MAX_WORLD_SLOTS as u16 {
+        None
+    } else {
+        Some((n - 1) as u8)
+    }
+}
+
+pub fn default_world_name(slot: u8) -> [u8; NAME_BYTES] {
+    let n = slot as usize + 1;
+    [
+        b'W',
+        b'O',
+        b'R',
+        b'L',
+        b'D',
+        b' ',
+        b'0' + (n / 10) as u8,
+        b'0' + (n % 10) as u8,
+    ]
+}
+
+pub fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
+    for b in &mut name {
+        if !(0x20..=0x7E).contains(b) {
+            *b = b' ';
+        }
+    }
+    name
+}
+
+pub fn clean_name_str(name: &[u8; NAME_BYTES]) -> String {
+    let n = clean_name(*name);
+    String::from_utf8_lossy(&n).trim_end().to_string()
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct Wolf {
+    pub dim: u8,
+    pub hp: i16,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+pub const NO_WOLF: Wolf = Wolf {
+    dim: 0,
+    hp: 1,
+    x: 0,
+    y: 0,
+    z: 0,
+};
+
+#[derive(Copy, Clone)]
+pub struct Chest {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub dim: u8,
+    pub inv: [u16; BLOCK_KINDS],
+}
+impl Chest {
+    pub fn blank() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            z: 0,
+            dim: 0,
+            inv: [0; BLOCK_KINDS],
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+pub struct Furnace {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub dim: u8,
+    pub input: u8,
+    pub output: u8,
+    pub input_n: u16,
+    pub fuel: u16,
+    pub output_n: u16,
+    pub progress: u16,
+}
+impl Furnace {
+    pub fn blank() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            z: 0,
+            dim: 0,
+            input: AIR,
+            output: AIR,
+            input_n: 0,
+            fuel: 0,
+            output_n: 0,
+            progress: 0,
+        }
+    }
+}
+
+/// Player state saved on the card, plus the runtime fields the PC game uses.
+#[derive(Clone)]
+pub struct Player {
+    // --- saved ---
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub yaw: u16,
+    pub pick: u8,
+    pub selected: u8,
+    pub health: i32,
+    pub food: i32,
+    pub efficiency: u8,
+    pub xp: i32,
+    pub axe: u8,
+    pub shovel: u8,
+    pub sword: u8,
+    pub hotbar_sel: usize,
+    pub hotbar: [u8; HOTBAR_VIS],
+    pub inv: [u16; BLOCK_KINDS],
+    pub sharpness: u8,
+    pub protection: u8,
+    pub food_items: i32,
+    pub saturation: i32,
+    pub exhaustion: i32,
+    pub tool_dur: [u16; 4],
+    pub armor_dur: [u16; 4],
+    pub item_dur: [u16; 3],
+    pub worn: [u8; 4],
+    pub offhand: u8,
+    pub weapon: u8,
+    pub spare: [u16; ARMOR_KINDS as usize],
+    // --- runtime (not saved, or saved elsewhere) ---
+    pub pitch: i16,
+    pub vy: i32,
+    pub on_ground: bool,
+    pub fly: bool,
+    pub fall_peak: i32,
+    pub sneaking: bool,
+    pub sprinting: bool,
+    pub saturation_default: bool,
+}
+
+impl Player {
+    pub fn new_at(x: i32, y: i32, z: i32) -> Self {
+        Self {
+            x,
+            y,
+            z,
+            yaw: 0,
+            pick: 0,
+            selected: AIR,
+            health: crate::MAX_HEALTH,
+            food: crate::MAX_FOOD,
+            efficiency: 0,
+            xp: 0,
+            axe: 0,
+            shovel: 0,
+            sword: 0,
+            hotbar_sel: 0,
+            hotbar: [AIR; HOTBAR_VIS],
+            inv: [0; BLOCK_KINDS],
+            sharpness: 0,
+            protection: 0,
+            food_items: 0,
+            saturation: 500,
+            exhaustion: 0,
+            tool_dur: [0; 4],
+            armor_dur: [0; 4],
+            item_dur: [0; 3],
+            worn: [AIR; 4],
+            offhand: AIR,
+            weapon: TOOL_NONE,
+            spare: [0; ARMOR_KINDS as usize],
+            pitch: 0,
+            vy: 0,
+            on_ground: true,
+            fly: false,
+            fall_peak: y,
+            sneaking: false,
+            sprinting: false,
+            saturation_default: true,
+        }
+    }
+    /// PS1 reset_game_state starter kit.
+    pub fn give_starter_kit(&mut self) {
+        self.inv[DIRT_NUM as usize] = 16;
+        self.inv[SEEDS_NUM as usize] = 6;
+        self.inv[BOW_NUM as usize] = 1;
+        self.inv[ARROW_NUM as usize] = 8;
+        self.inv[BUCKET_NUM as usize] = 1;
+        self.hotbar = [AIR; HOTBAR_VIS];
+        self.hotbar_sel = 0;
+        for item in [DIRT_NUM, SEEDS_NUM, BOW_NUM, ARROW_NUM, BUCKET_NUM] {
+            self.hotbar_add(item);
+        }
+        self.selected = self.hotbar[0];
+    }
+    pub fn hotbar_add(&mut self, item: u8) {
+        if item == AIR {
+            return;
+        }
+        if self.hotbar.iter().any(|&s| s == item) {
+            return;
+        }
+        if let Some(slot) = self.hotbar.iter_mut().find(|s| **s == AIR) {
+            *slot = item;
+        }
+    }
+    pub fn hotbar_sync(&mut self) {
+        if !mode::creative() {
+            for s in &mut self.hotbar {
+                if *s != AIR && self.inv[*s as usize] == 0 {
+                    *s = AIR;
+                }
+            }
+        }
+        self.selected = self.hotbar.get(self.hotbar_sel).copied().unwrap_or(AIR);
+    }
+    pub fn inv_give(&mut self, item: u8, n: u16) {
+        if item == AIR || n == 0 {
+            return;
+        }
+        // Normalise stateful cell ids (>= 128) to the base item kind and
+        // reject anything outside the inventory table.
+        let item = crate::kind_of(item);
+        if item == AIR || item as usize >= crate::BLOCK_KINDS {
+            return;
+        }
+        if self.inv[item as usize] == 0 {
+            self.hotbar_add(item);
+        }
+        self.inv[item as usize] = self.inv[item as usize].saturating_add(n);
+    }
+    pub fn inv_take(&mut self, item: u8) -> bool {
+        if mode::creative() {
+            return true;
+        }
+        if self.inv[item as usize] > 0 {
+            self.inv[item as usize] -= 1;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn full_durability(&mut self) {
+        let tiers = [self.pick, self.axe, self.shovel, self.sword];
+        for k in 0..4 {
+            self.tool_dur[k] = TOOL_DUR[(tiers[k] as usize).min(4)];
+        }
+        for k in 0..4 {
+            self.armor_dur[k] = match crate::armor_piece(self.worn[k]) {
+                Some((t, _)) => ARMOR_DUR[t][k],
+                None => 0,
+            };
+        }
+        self.item_dur = [0; 3];
+    }
+}
+
+const DIRT_NUM: u8 = 2;
+const SEEDS_NUM: u8 = 27;
+const BOW_NUM: u8 = 30;
+const ARROW_NUM: u8 = 31;
+const BUCKET_NUM: u8 = 34;
+
+/// Everything in one memory-card world file.
+pub struct WorldSave {
+    pub player: Player,
+    pub dim: u8,
+    pub dragon_slain: bool,
+    pub seed: i32,
+    pub respawn_bx: i32,
+    pub respawn_bz: i32,
+    pub day: u32,
+    pub wolves: [Wolf; TAMED_CAP],
+    pub n_wolves: usize,
+    pub weather_flags: u8,
+    pub rain_t: u32,
+    pub thunder_t: u32,
+    pub clear_t: u32,
+    pub save_seq: u32,
+    pub regions: u8,
+    pub region: u8,
+    pub table: [u8; 6],
+    pub name: [u8; NAME_BYTES],
+    pub flags: u8,
+    pub chests: Vec<Chest>,
+    pub furnaces: Vec<Furnace>,
+    pub edits: Edits,
+    pub signs: Signs,
+}
+
+impl WorldSave {
+    pub fn new(player: Player, seed: i32, respawn_bx: i32, respawn_bz: i32) -> Self {
+        Self {
+            player,
+            dim: 0,
+            dragon_slain: false,
+            seed,
+            respawn_bx,
+            respawn_bz,
+            day: 0,
+            wolves: [NO_WOLF; TAMED_CAP],
+            n_wolves: 0,
+            weather_flags: 0,
+            rain_t: 0,
+            thunder_t: 0,
+            clear_t: 0,
+            save_seq: 0,
+            regions: 0,
+            region: 0,
+            table: [0; 6],
+            name: *b"WORLD   ",
+            flags: 0,
+            chests: Vec::new(),
+            furnaces: Vec::new(),
+            edits: Edits::new(),
+            signs: Signs::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout constants (kept identical to game/src/save.rs)
+// ---------------------------------------------------------------------------
+const OFF_HOTBAR_SEL: usize = 41;
+const OFF_HOTBAR: usize = 42;
+const OFF_INV: usize = 52;
+const OFF_EXTRA: usize = OFF_INV + BLOCK_KINDS * 2; // 308
+const OFF_WORLD: usize = OFF_EXTRA + 40; // 348
+const OFF_WOLVES: usize = OFF_WORLD + 20; // 368
+const WOLF_REC: usize = 16;
+const WORLD_BYTES: usize = 20 + TAMED_CAP * WOLF_REC; // 84
+const OFF_WEATHER: usize = OFF_WORLD + WORLD_BYTES; // 432
+const WEATHER_BYTES: usize = 20;
+const OFF_EQUIP: usize = OFF_WEATHER + WEATHER_BYTES; // 452
+const EQUIP_BYTES: usize = 24;
+const OFF_REGION: usize = OFF_EQUIP + EQUIP_BYTES; // 476
+const REGION_BYTES: usize = 8;
+const OFF_NAME: usize = OFF_REGION + REGION_BYTES; // 484
+const OFF_FLAGS: usize = OFF_NAME + NAME_BYTES; // 492
+const CHEST_BITS: usize = BLOCK_KINDS / 8;
+const FILES: usize = 6;
+const REGIONS_MAX: usize = 4;
+const FLAT_MAX_EDITS: usize = 1024;
+const EDIT_STRIDE: usize = 8;
+const V1_EDIT_COUNT: usize = 28 + BLOCK_KINDS;
+const V1_PROGRESS: usize = 30 + BLOCK_KINDS;
+const V1_HDR: usize = V1_PROGRESS + 9;
+const MAX_PAYLOAD: usize = 32768;
+
+#[derive(Copy, Clone)]
+struct Layout {
+    extras: bool,
+    dim: bool,
+    flags: bool,
+    counts: usize,
+    hdr: usize,
+    pos: usize,
+    half_fuel: bool,
+    hunger: bool,
+    durability: bool,
+    world: bool,
+    weather: bool,
+    equip: bool,
+    grouped: bool,
+    packed: bool,
+    signs: bool,
+}
+
+const fn layout(version: u16) -> Layout {
+    let extras = version >= 3;
+    let hunger = version >= 8;
+    let durability = version >= 9;
+    let world = version >= 10;
+    let weather = version >= 11;
+    let equip = version >= 12;
+    let grouped = version >= 13;
+    let counts = OFF_EXTRA
+        + if extras { 8 } else { 0 }
+        + if hunger { 8 } else { 0 }
+        + if durability { 24 } else { 0 }
+        + if world { WORLD_BYTES } else { 0 }
+        + if weather { WEATHER_BYTES } else { 0 }
+        + if equip { EQUIP_BYTES } else { 0 }
+        + if version >= 15 { REGION_BYTES } else { 0 }
+        + if version >= 17 { NAME_BYTES } else { 0 }
+        + if version >= 18 { 1 } else { 0 };
+    Layout {
+        extras,
+        dim: version >= 5,
+        flags: version >= 6,
+        counts,
+        hdr: counts + 4,
+        pos: if version >= 4 { 8 } else { 6 },
+        half_fuel: version >= 7,
+        hunger,
+        durability,
+        world,
+        weather,
+        equip,
+        grouped,
+        packed: version >= 15,
+        signs: version >= 19,
+    }
+}
+
+const CUR: Layout = layout(VERSION);
+
+fn get_u16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+fn get_i16(b: &[u8], o: usize) -> i16 {
+    i16::from_le_bytes([b[o], b[o + 1]])
+}
+fn get_i32(b: &[u8], o: usize) -> i32 {
+    i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+fn put_u16(b: &mut [u8], o: usize, v: u16) {
+    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn put_i16(b: &mut [u8], o: usize, v: i16) {
+    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn put_i32(b: &mut [u8], o: usize, v: i32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn kind(b: u8) -> u8 {
+    if (b as usize) < BLOCK_KINDS {
+        b
+    } else {
+        AIR
+    }
+}
+
+const fn furn_rec(l: Layout) -> usize {
+    l.pos + 10
+}
+const fn chest_len_packed(pos: usize, bits: &[u8], held: usize) -> usize {
+    pos + bits.len() + held * 2
+}
+
+fn check_signs(src: &[u8]) -> Option<usize> {
+    Signs::validate(src)
+}
+
+fn check_contents(buf: &[u8], l: Layout) -> bool {
+    if buf.len() < l.hdr {
+        return false;
+    }
+    let chests = buf[l.counts] as usize;
+    let furnaces = buf[l.counts + 1] as usize;
+    let edits = get_u16(buf, l.counts + 2) as usize;
+    if chests > MAX_CHESTS || furnaces > MAX_FURNACES {
+        return false;
+    }
+    let mut at = l.hdr;
+    for _ in 0..chests {
+        if l.packed {
+            if at + l.pos + CHEST_BITS > buf.len() {
+                return false;
+            }
+            let held: usize = buf[at + l.pos..at + l.pos + CHEST_BITS]
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            let len = l.pos + CHEST_BITS + held * 2;
+            if at + len > buf.len() {
+                return false;
+            }
+            at += len;
+        } else {
+            let len = l.pos + BLOCK_KINDS * 2;
+            if at + len > buf.len() {
+                return false;
+            }
+            at += len;
+        }
+    }
+    let flen = furn_rec(l);
+    if at + furnaces * flen > buf.len() {
+        return false;
+    }
+    at += furnaces * flen;
+    let edit_len = if l.packed {
+        match Edits::validate_packed(buf.get(at..).unwrap_or(&[])) {
+            Some(n) => n,
+            None => return false,
+        }
+    } else if l.grouped {
+        match Edits::validate_card(buf.get(at..).unwrap_or(&[])) {
+            Some(n) => n,
+            None => return false,
+        }
+    } else {
+        if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
+            return false;
+        }
+        edits * EDIT_STRIDE
+    };
+    if l.signs {
+        if check_signs(buf.get(at + edit_len..).unwrap_or(&[])).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Encode a save payload in the current format (version 19), max capacity 32 KiB.
+pub fn serialize(ws: &WorldSave) -> Vec<u8> {
+    let p = &ws.player;
+    let mut buf = vec![0u8; MAX_PAYLOAD];
+    buf[..4].copy_from_slice(&MAGIC);
+    put_u16(&mut buf, 4, VERSION);
+    buf[6] = ws.dim;
+    buf[7] = ws.dragon_slain as u8;
+    put_i32(&mut buf, 8, p.x);
+    put_i32(&mut buf, 12, p.y);
+    put_i32(&mut buf, 16, p.z);
+    put_u16(&mut buf, 20, p.yaw);
+    buf[22] = p.pick;
+    buf[23] = p.selected;
+    put_i32(&mut buf, 24, p.health);
+    put_i32(&mut buf, 28, p.food);
+    buf[32] = 0;
+    buf[33] = p.efficiency;
+    put_i32(&mut buf, 34, p.xp);
+    buf[38] = p.axe;
+    buf[39] = p.shovel;
+    buf[40] = p.sword;
+    buf[OFF_HOTBAR_SEL] = p.hotbar_sel as u8;
+    for h in 0..HOTBAR_VIS {
+        buf[OFF_HOTBAR + h] = p.hotbar[h];
+    }
+    for b in &mut buf[OFF_HOTBAR + HOTBAR_VIS..OFF_INV] {
+        *b = 0;
+    }
+    for k in 0..BLOCK_KINDS {
+        put_u16(&mut buf, OFF_INV + k * 2, p.inv[k]);
+    }
+    buf[OFF_EXTRA] = p.sharpness;
+    buf[OFF_EXTRA + 1] = p.protection;
+    put_u16(&mut buf, OFF_EXTRA + 2, 0);
+    put_i32(&mut buf, OFF_EXTRA + 4, p.food_items);
+    put_i32(&mut buf, OFF_EXTRA + 8, p.saturation);
+    put_i32(&mut buf, OFF_EXTRA + 12, p.exhaustion);
+    for k in 0..4 {
+        put_u16(&mut buf, OFF_EXTRA + 16 + k * 2, p.tool_dur[k]);
+        put_u16(&mut buf, OFF_EXTRA + 24 + k * 2, p.armor_dur[k]);
+    }
+    for k in 0..3 {
+        put_u16(&mut buf, OFF_EXTRA + 32 + k * 2, p.item_dur[k]);
+    }
+    put_u16(&mut buf, OFF_EXTRA + 38, 0);
+    put_i32(&mut buf, OFF_WORLD, ws.seed);
+    put_i32(&mut buf, OFF_WORLD + 4, ws.respawn_bx);
+    put_i32(&mut buf, OFF_WORLD + 8, ws.respawn_bz);
+    put_i32(&mut buf, OFF_WORLD + 12, ws.day as i32);
+    buf[OFF_WORLD + 16] = ws.n_wolves as u8;
+    buf[OFF_WORLD + 17..OFF_WORLD + 20].fill(0);
+    for w in 0..TAMED_CAP {
+        let o = OFF_WOLVES + w * WOLF_REC;
+        let r = ws.wolves[w];
+        buf[o] = r.dim;
+        buf[o + 1] = 0;
+        put_i16(&mut buf, o + 2, r.hp);
+        put_i32(&mut buf, o + 4, r.x);
+        put_i32(&mut buf, o + 8, r.y);
+        put_i32(&mut buf, o + 12, r.z);
+    }
+    buf[OFF_WEATHER] = ws.weather_flags;
+    buf[OFF_WEATHER + 1..OFF_WEATHER + 4].fill(0);
+    put_i32(&mut buf, OFF_WEATHER + 4, ws.rain_t as i32);
+    put_i32(&mut buf, OFF_WEATHER + 8, ws.thunder_t as i32);
+    put_i32(&mut buf, OFF_WEATHER + 12, ws.clear_t as i32);
+    put_i32(&mut buf, OFF_WEATHER + 16, ws.save_seq.wrapping_add(1) as i32);
+    buf[OFF_EQUIP..OFF_EQUIP + 4].copy_from_slice(&p.worn);
+    buf[OFF_EQUIP + 4] = p.offhand;
+    buf[OFF_EQUIP + 5] = p.weapon;
+    put_u16(&mut buf, OFF_EQUIP + 6, 0);
+    for k in 0..p.spare.len() {
+        put_u16(&mut buf, OFF_EQUIP + 8 + k * 2, p.spare[k]);
+    }
+    buf[OFF_REGION] = ws.regions;
+    buf[OFF_REGION + 1] = ws.region;
+    buf[OFF_REGION + 2..OFF_REGION + 2 + FILES].copy_from_slice(&ws.table);
+    buf[OFF_NAME..OFF_NAME + NAME_BYTES].copy_from_slice(&clean_name(ws.name));
+    buf[OFF_FLAGS] = ws.flags;
+    let mut off = CUR.hdr;
+    let chests = ws.chests.len().min(MAX_CHESTS);
+    let furnaces = ws.furnaces.len().min(MAX_FURNACES);
+    for i in 0..chests {
+        let c = &ws.chests[i];
+        put_i16(&mut buf, off, c.x as i16);
+        put_i16(&mut buf, off + 2, c.y as i16);
+        put_i16(&mut buf, off + 4, c.z as i16);
+        buf[off + 6] = c.dim;
+        buf[off + 7] = 0;
+        let bits = off + CUR.pos;
+        buf[bits..bits + CHEST_BITS].fill(0);
+        let mut held = bits + CHEST_BITS;
+        for k in 0..BLOCK_KINDS {
+            if c.inv[k] != 0 {
+                buf[bits + k / 8] |= 1 << (k % 8);
+                put_u16(&mut buf, held, c.inv[k]);
+                held += 2;
+            }
+        }
+        off = held;
+    }
+    for i in 0..furnaces {
+        let f = &ws.furnaces[i];
+        put_i16(&mut buf, off, f.x as i16);
+        put_i16(&mut buf, off + 2, f.y as i16);
+        put_i16(&mut buf, off + 4, f.z as i16);
+        buf[off + 6] = f.dim;
+        buf[off + 7] = 0;
+        let o = off + CUR.pos;
+        buf[o] = f.input;
+        buf[o + 1] = f.output;
+        put_u16(&mut buf, o + 2, f.input_n);
+        put_u16(&mut buf, o + 4, f.fuel);
+        put_u16(&mut buf, o + 6, f.output_n);
+        put_u16(&mut buf, o + 8, f.progress);
+        off += furn_rec(CUR);
+    }
+    buf[CUR.counts] = chests as u8;
+    buf[CUR.counts + 1] = furnaces as u8;
+    put_u16(&mut buf, CUR.counts + 2, ws.edits.len() as u16);
+    if ws.regions < 2 {
+        off += ws.edits.write_packed(&mut buf[off..]);
+    } else {
+        put_u16(&mut buf, off, 0);
+        off += 2;
+    }
+    off += ws.signs.encode(&mut buf[off..]);
+    buf.truncate(off);
+    buf
+}
+
+pub fn readable_seq(buf: &[u8]) -> Option<u32> {
+    let len = buf.len();
+    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
+        return Some(0);
+    }
+    if len < 6 || buf[..4] != MAGIC {
+        return None;
+    }
+    let ver = get_u16(buf, 4);
+    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+        return None;
+    }
+    let l = layout(ver);
+    if len < l.hdr {
+        return None;
+    }
+    Some(if l.weather {
+        get_i32(buf, OFF_WEATHER + 16) as u32
+    } else {
+        0
+    })
+}
+
+/// Decode a VOXS/MCPX payload into a WorldSave.
+pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
+    let seq = readable_seq(buf)?;
+    if buf[..4] == MAGIC_V1 {
+        return deserialize_v1(buf);
+    }
+    let ver = get_u16(buf, 4);
+    let l = layout(ver);
+    if !check_contents(buf, l) {
+        return None;
+    }
+    let mut p = Player::new_at(0, 0, 0);
+    p.x = get_i32(buf, 8);
+    p.y = get_i32(buf, 12);
+    p.z = get_i32(buf, 16);
+    p.yaw = get_u16(buf, 20) & 0x0FFF;
+    p.pick = buf[22];
+    p.selected = kind(buf[23]);
+    p.health = get_i32(buf, 24).clamp(0, crate::MAX_HEALTH);
+    p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
+    let armor_tier = buf[32];
+    p.efficiency = buf[33];
+    p.xp = get_i32(buf, 34);
+    p.axe = buf[38];
+    p.shovel = buf[39];
+    p.sword = buf[40];
+    if l.extras {
+        p.sharpness = buf[OFF_EXTRA];
+        p.protection = buf[OFF_EXTRA + 1];
+        p.food_items = get_i32(buf, OFF_EXTRA + 4);
+    }
+    if l.hunger {
+        p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
+        p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
+    } else {
+        p.saturation = 500.min(p.food * 100);
+        p.exhaustion = 0;
+    }
+    if l.durability {
+        for k in 0..4 {
+            p.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
+            p.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
+        }
+        for k in 0..3 {
+            p.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
+        }
+    } else {
+        p.full_durability();
+    }
+    if l.equip {
+        for k in 0..4 {
+            let w = buf[OFF_EQUIP + k];
+            p.worn[k] = match crate::armor_piece(w) {
+                Some((_, slot)) if slot == k => w,
+                _ => AIR,
+            };
+            if p.worn[k] == AIR || p.armor_dur[k] == 0 {
+                p.worn[k] = AIR;
+                p.armor_dur[k] = 0;
+            }
+        }
+        p.offhand = kind(buf[OFF_EQUIP + 4]);
+        let w = buf[OFF_EQUIP + 5];
+        p.weapon = if crate::equip_weapon_valid(w) {
+            w
+        } else {
+            TOOL_NONE
+        };
+        for k in 0..p.spare.len() {
+            p.spare[k] = get_u16(buf, OFF_EQUIP + 8 + k * 2);
+        }
+    } else {
+        // Legacy whole-set armor tier (1 iron, 2 diamond); broken pieces (0 dur) go.
+        for k in 0..4 {
+            p.worn[k] = if armor_tier == 0 {
+                AIR
+            } else {
+                crate::armor_item((armor_tier.min(2) - 1) as usize, k)
+            };
+            if l.durability && p.armor_dur[k] == 0 {
+                p.worn[k] = AIR;
+            }
+        }
+        p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
+        p.offhand = AIR;
+        p.spare = [0; ARMOR_KINDS as usize];
+    }
+    p.hotbar_sel = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
+    for h in 0..HOTBAR_VIS {
+        p.hotbar[h] = kind(buf[OFF_HOTBAR + h]);
+    }
+    for k in 0..BLOCK_KINDS {
+        p.inv[k] = get_u16(buf, OFF_INV + k * 2);
+    }
+
+    let dim = if l.dim && buf[6] <= 2 { buf[6] } else { 0 };
+    let dragon_slain = l.flags && (buf[7] & 1 != 0);
+    let mut ws = WorldSave::new(p, 0, 0, 0);
+    ws.dim = dim;
+    ws.dragon_slain = dragon_slain;
+    ws.save_seq = seq;
+
+    if l.world {
+        ws.seed = get_i32(buf, OFF_WORLD);
+        ws.respawn_bx = get_i32(buf, OFF_WORLD + 4);
+        ws.respawn_bz = get_i32(buf, OFF_WORLD + 8);
+        ws.day = get_i32(buf, OFF_WORLD + 12) as u32;
+        ws.n_wolves = (buf[OFF_WORLD + 16] as usize).min(TAMED_CAP);
+        for w in 0..ws.n_wolves {
+            let o = OFF_WOLVES + w * WOLF_REC;
+            ws.wolves[w] = Wolf {
+                dim: buf[o].min(2),
+                hp: get_i16(buf, o + 2).max(1),
+                x: get_i32(buf, o + 4),
+                y: get_i32(buf, o + 8),
+                z: get_i32(buf, o + 12),
+            };
+        }
+    }
+    if l.weather {
+        ws.weather_flags = buf[OFF_WEATHER] & 3;
+        ws.rain_t = get_i32(buf, OFF_WEATHER + 4) as u32;
+        ws.thunder_t = get_i32(buf, OFF_WEATHER + 8) as u32;
+        ws.clear_t = get_i32(buf, OFF_WEATHER + 12) as u32;
+    }
+    if ver >= 16 && buf.len() >= OFF_REGION + REGION_BYTES {
+        ws.regions = buf[OFF_REGION];
+        ws.region = buf[OFF_REGION + 1];
+        ws.table.copy_from_slice(&buf[OFF_REGION + 2..OFF_REGION + 2 + FILES]);
+        if ws.regions as usize > REGIONS_MAX {
+            ws.regions = 0;
+            ws.region = 0;
+            ws.table = [0; FILES];
+        }
+    }
+    if ver >= 17 && buf.len() >= OFF_NAME + NAME_BYTES {
+        let mut n = [0u8; NAME_BYTES];
+        n.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+        ws.name = clean_name(n);
+    } else {
+        ws.name = default_world_name(0);
+    }
+    if ver >= 18 && buf.len() > OFF_FLAGS {
+        ws.flags = buf[OFF_FLAGS] & 7;
+    }
+
+    // Containers.
+    let mut off = l.hdr;
+    let chests = buf[l.counts] as usize;
+    for _ in 0..chests {
+        let mut c = Chest::blank();
+        c.x = get_i16(buf, off) as i32;
+        c.y = get_i16(buf, off + 2) as i32;
+        c.z = get_i16(buf, off + 4) as i32;
+        c.dim = if l.pos > 6 { buf[off + 6] } else { 0 };
+        let mut held = off + l.pos + CHEST_BITS;
+        for k in 0..BLOCK_KINDS {
+            c.inv[k] = if !l.packed {
+                get_u16(buf, off + l.pos + k * 2)
+            } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
+                let v = get_u16(buf, held);
+                held += 2;
+                v
+            } else {
+                0
+            };
+        }
+        off += if l.packed {
+            let held_n: usize = buf[off + l.pos..off + l.pos + CHEST_BITS]
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            chest_len_packed(l.pos, &buf[off + l.pos..off + l.pos + CHEST_BITS], held_n)
+        } else {
+            l.pos + BLOCK_KINDS * 2
+        };
+        ws.chests.push(c);
+    }
+    let furnaces = buf[l.counts + 1] as usize;
+    for _ in 0..furnaces {
+        let mut f = Furnace::blank();
+        f.x = get_i16(buf, off) as i32;
+        f.y = get_i16(buf, off + 2) as i32;
+        f.z = get_i16(buf, off + 4) as i32;
+        f.dim = if l.pos > 6 { buf[off + 6] } else { 0 };
+        let o = off + l.pos;
+        f.input = kind(buf[o]);
+        f.output = kind(buf[o + 1]);
+        f.input_n = get_u16(buf, o + 2);
+        f.fuel = get_u16(buf, o + 4);
+        if !l.half_fuel {
+            f.fuel = f.fuel.saturating_mul(2);
+        }
+        f.output_n = get_u16(buf, o + 6);
+        f.progress = get_u16(buf, o + 8);
+        off += furn_rec(l);
+        ws.furnaces.push(f);
+    }
+    let edit_total = get_u16(buf, l.counts + 2) as usize;
+    if l.grouped {
+        let src = &buf[off..];
+        let n = if l.packed {
+            ws.edits.read_packed(src, bstate::migrate)
+        } else {
+            ws.edits.read_card(src, bstate::migrate)
+        }
+        .unwrap_or(0);
+        if l.signs {
+            let mut s = Signs::new();
+            s.decode(&src[n..]);
+            ws.signs = s;
+        }
+    } else {
+        let n = edit_total.min(FLAT_MAX_EDITS).min((buf.len() - off) / EDIT_STRIDE);
+        for i in 0..n {
+            let o = off + i * EDIT_STRIDE;
+            ws.edits.record(
+                buf[o + 7].min(2),
+                get_i16(buf, o) as i32,
+                get_i16(buf, o + 2) as i32,
+                get_i16(buf, o + 4) as i32,
+                bstate::migrate(buf[o + 6]),
+            );
+        }
+    }
+    Some(ws)
+}
+
+fn deserialize_v1(buf: &[u8]) -> Option<WorldSave> {
+    if buf.len() < V1_HDR {
+        return None;
+    }
+    let mut p = Player::new_at(0, 0, 0);
+    p.x = get_i32(buf, 4);
+    p.y = get_i32(buf, 8);
+    p.z = get_i32(buf, 12);
+    p.yaw = get_u16(buf, 16);
+    p.pick = buf[18];
+    p.selected = kind(buf[19]);
+    p.health = get_i32(buf, 20);
+    p.food = get_i32(buf, 24);
+    for k in 0..BLOCK_KINDS {
+        p.inv[k] = buf[28 + k] as u16;
+    }
+    let tier = buf[V1_PROGRESS];
+    for k in 0..4 {
+        p.worn[k] = if tier == 0 {
+            AIR
+        } else {
+            crate::armor_item((tier.min(2) - 1) as usize, k)
+        };
+    }
+    p.efficiency = buf[V1_PROGRESS + 1];
+    p.xp = get_i32(buf, V1_PROGRESS + 2);
+    p.axe = buf[V1_PROGRESS + 6];
+    p.shovel = buf[V1_PROGRESS + 7];
+    p.sword = buf[V1_PROGRESS + 8];
+    p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
+    p.full_durability();
+    let mut ws = WorldSave::new(p, 0, 0, 0);
+    let n = (get_u16(buf, V1_EDIT_COUNT) as usize)
+        .min(FLAT_MAX_EDITS)
+        .min((buf.len() - V1_HDR) / EDIT_STRIDE);
+    for i in 0..n {
+        let o = V1_HDR + i * EDIT_STRIDE;
+        ws.edits.record(
+            buf[o + 7].min(2),
+            get_i16(buf, o) as i32,
+            get_i16(buf, o + 2) as i32,
+            get_i16(buf, o + 4) as i32,
+            bstate::migrate(buf[o + 6]),
+        );
+    }
+    ws.edits.for_each(|d, x, y, z, b| {
+        if b == crate::CHEST {
+            ws.chests.push(Chest {
+                x,
+                y,
+                z,
+                dim: d,
+                inv: [0; BLOCK_KINDS],
+            });
+        } else if b == crate::FURNACE {
+            ws.furnaces.push(Furnace {
+                x,
+                y,
+                z,
+                dim: d,
+                ..Furnace::blank()
+            });
+        }
+    });
+    ws.name = default_world_name(0);
+    let p = &mut ws.player;
+    p.hotbar = [AIR; HOTBAR_VIS];
+    p.hotbar_sel = 0;
+    if p.inv[p.selected as usize] > 0 {
+        p.hotbar_add(p.selected);
+    }
+    for item in crate::blocks::PLACEABLE {
+        if p.inv[item as usize] > 0 {
+            p.hotbar_add(item);
+        }
+    }
+    Some(ws)
+}
+
+// ---------------------------------------------------------------------------
+// Card-level operations (same file names and titles as the PS1 game)
+// ---------------------------------------------------------------------------
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Saved,
+    NeedFormat,
+    CardChanged,
+    NoCard,
+    Full,
+    Failed,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Save,
+    NoCard,
+    NoSave,
+}
+
+pub fn probe(card: &mut CardFile) -> Probe {
+    match card.is_formatted() {
+        Err(_) => return Probe::NoCard,
+        Ok(false) => return Probe::NoSave,
+        Ok(true) => {}
+    }
+    match card.list() {
+        Ok(list) => {
+            if list
+                .iter()
+                .any(|e| world_slot_of(e.name()).is_some())
+            {
+                Probe::Save
+            } else {
+                Probe::NoSave
+            }
+        }
+        Err(psx_mc::Error::NoCard) => Probe::NoCard,
+        Err(_) => Probe::NoSave,
+    }
+}
+
+#[derive(Clone)]
+pub struct WorldEntry {
+    pub slot: u8,
+    pub blocks: u8,
+    pub name: [u8; NAME_BYTES],
+    pub summary: Option<WorldSummary>,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct WorldSummary {
+    pub version: u16,
+    pub day: u32,
+    pub dim: u8,
+    pub health: i32,
+    pub edits: usize,
+}
+
+/// List saved worlds on the card (all valid VOXIDE slots).
+pub fn worlds(card: &mut CardFile) -> Vec<WorldEntry> {
+    let mut out = Vec::new();
+    let Ok(list) = card.list() else {
+        return out;
+    };
+    for e in list {
+        let Some(slot) = world_slot_of(e.name()) else {
+            continue;
+        };
+        if out.len() >= 15 {
+            break;
+        }
+        let mut name = default_world_name(slot);
+        let mut summary = None;
+        if let Ok(payload) = card.read(e.name()) {
+            if let Some(seq) = readable_seq(&payload) {
+                let _ = seq;
+                let ver = if payload.len() >= 6 && payload[..4] == MAGIC {
+                    get_u16(&payload, 4)
+                } else {
+                    1
+                };
+                if ver >= 17 && payload.len() >= OFF_NAME + NAME_BYTES {
+                    let mut n = [0u8; NAME_BYTES];
+                    n.copy_from_slice(&payload[OFF_NAME..OFF_NAME + NAME_BYTES]);
+                    name = clean_name(n);
+                }
+                if let Some(ws) = deserialize(&payload) {
+                    summary = Some(WorldSummary {
+                        version: ver,
+                        day: ws.day,
+                        dim: ws.dim,
+                        health: ws.player.health,
+                        edits: ws.edits.len(),
+                    });
+                }
+            }
+        }
+        out.push(WorldEntry {
+            slot,
+            blocks: e.blocks,
+            name,
+            summary,
+        });
+    }
+    out.sort_by_key(|e| e.slot);
+    out
+}
+
+/// Save a world, following the PS1 two-step blank-card confirmation:
+/// `format_ok` must be false on the first press (returns NeedFormat on a blank
+/// card and touches nothing), true on the confirmed second press.
+/// `slot` is 0..=98, or `None` to pick the first free slot.
+pub fn save_world(
+    card: &mut CardFile,
+    ws: &mut WorldSave,
+    slot: Option<u8>,
+    format_ok: bool,
+) -> Outcome {
+    let formatted = match card.is_formatted() {
+        Ok(f) => f,
+        Err(psx_mc::Error::NoCard) => return Outcome::NoCard,
+        Err(_) => return Outcome::Failed,
+    };
+    match (formatted, format_ok) {
+        (true, false) => {}
+        (false, false) => return Outcome::NeedFormat,
+        (false, true) => {
+            if card.format().is_err() {
+                return Outcome::Failed;
+            }
+        }
+        (true, true) => return Outcome::CardChanged,
+    }
+    let target = match slot {
+        Some(s) if s < MAX_WORLD_SLOTS as u8 => s,
+        _ => {
+            let existing: Vec<u8> = card
+                .list()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| world_slot_of(e.name()))
+                .collect();
+            match (0u8..MAX_WORLD_SLOTS as u8).find(|s| !existing.contains(s)) {
+                Some(s) => s,
+                None => return Outcome::Full,
+            }
+        }
+    };
+    let payload = serialize(ws);
+    let name_bytes = world_name(target);
+    let name = std::str::from_utf8(&name_bytes).unwrap();
+    match card.write(name, FILE_TITLE, &payload) {
+        Ok(()) => {
+            ws.save_seq = ws.save_seq.wrapping_add(1);
+            ws.regions = ws.regions.min(1);
+            ws.table = [0; FILES];
+            if let Err(e) = card.save() {
+                eprintln!("voxide-pc: could not write card image: {e}");
+                return Outcome::Failed;
+            }
+            Outcome::Saved
+        }
+        Err(psx_mc::Error::NoSpace) => Outcome::Full,
+        Err(_) => Outcome::Failed,
+    }
+}
+
+pub fn load_world(card: &mut CardFile, slot: u8) -> Result<WorldSave, &'static str> {
+    let name_bytes = world_name(slot);
+    let name = std::str::from_utf8(&name_bytes).unwrap();
+    match card.read(name) {
+        Ok(payload) => deserialize(&payload).ok_or("SAVE CANNOT BE READ"),
+        Err(psx_mc::Error::NotFound | psx_mc::Error::NotFormatted) => Err("NO SAVE ON THIS CARD"),
+        Err(_) => Err("SAVE CANNOT BE READ"),
+    }
+}
+
+/// Read a save directly from a raw payload file or a card image + slot.
+pub fn load_payload_file(path: &std::path::Path) -> Result<WorldSave, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() == psx_mc::CARD_SIZE {
+        let mut card = CardFile::open(path).map_err(|e| e.to_string())?;
+        let entries = worlds(&mut card);
+        let entry = entries.first().ok_or("no saved world on card")?;
+        load_world(&mut card, entry.slot).map_err(|s| s.to_string())
+    } else {
+        // Accept either a bare VOXS payload or a PMC1 container.
+        let payload = if bytes.len() >= 16 && &bytes[..4] == b"PMC1" {
+            if bytes.len() < 16 {
+                return Err("short PMC1 container".into());
+            }
+            let raw_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let stored_len =
+                u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+            if stored_len != raw_len || 16 + stored_len > bytes.len() {
+                return Err("unsupported or compressed container".into());
+            }
+            bytes[16..16 + stored_len].to_vec()
+        } else {
+            bytes
+        };
+        deserialize(&payload).ok_or_else(|| "not a readable VoXide save".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> WorldSave {
+        let mut p = Player::new_at(5 * 64 + 32, 40 * 64, 7 * 64 + 32);
+        p.yaw = 1234;
+        p.health = 17;
+        p.food = 15;
+        p.xp = 77;
+        p.pick = 2;
+        p.axe = 1;
+        p.shovel = 3;
+        p.sword = 4;
+        p.sharpness = 2;
+        p.protection = 1;
+        p.food_items = 3;
+        p.saturation = 430;
+        p.exhaustion = 12;
+        p.tool_dur = [120, 50, 200, 1500];
+        p.armor_dur = [160, 0, 220, 0];
+        p.item_dur = [10, 20, 30];
+        p.worn = [crate::armor_item(0, 0), AIR, crate::armor_item(1, 2), AIR];
+        p.offhand = crate::TORCH;
+        p.weapon = crate::TOOL_SWORD;
+        p.spare = [9, 8, 7, 6, 5, 4, 3, 2];
+        p.inv[crate::DIRT as usize] = 12;
+        p.inv[crate::STONE as usize] = 345;
+        p.hotbar[0] = crate::DIRT;
+        p.hotbar[3] = crate::TORCH;
+        p.hotbar_sel = 3;
+        p.selected = crate::TORCH;
+        p.full_durability();
+        p.tool_dur = [120, 50, 200, 1500];
+        let mut ws = WorldSave::new(p, -1234567, 11, -9);
+        ws.dim = 1;
+        ws.dragon_slain = true;
+        ws.day = 12_345;
+        ws.n_wolves = 2;
+        ws.wolves[0] = Wolf {
+            dim: 0,
+            hp: 17,
+            x: 640,
+            y: 2560,
+            z: 700,
+        };
+        ws.wolves[1] = Wolf {
+            dim: 2,
+            hp: 8,
+            x: -300,
+            y: 2048,
+            z: 900,
+        };
+        ws.weather_flags = 3;
+        ws.rain_t = 900;
+        ws.thunder_t = 120;
+        ws.clear_t = 55;
+        ws.save_seq = 41;
+        ws.name = *b"MYWORLD1";
+        ws.flags = 3;
+        let mut c = Chest::blank();
+        c.x = 13;
+        c.y = 44;
+        c.z = -7;
+        c.dim = 2;
+        c.inv[crate::DIRT as usize] = 7;
+        c.inv[crate::SIGN as usize] = 2;
+        ws.chests.push(c);
+        let mut f = Furnace::blank();
+        f.x = 1;
+        f.y = 33;
+        f.z = 2;
+        f.input = crate::IRON_ORE;
+        f.output = crate::IRON_INGOT;
+        f.input_n = 4;
+        f.fuel = 10;
+        f.output_n = 2;
+        f.progress = 42;
+        ws.furnaces.push(f);
+        ws.edits.record(0, 5, 40, 7, crate::STONE);
+        ws.edits.record(0, 5, 41, 7, crate::PLANK);
+        ws.edits.record(1, 1, 20, 1, crate::bstate::door(false, 2, true));
+        ws.edits.record(2, 13, 44, -7, crate::SIGN);
+        ws.signs.set(3, b"HELLO PC\nLINE TWO");
+        ws
+    }
+
+    #[test]
+    fn payload_exact_header_matches_ps_layout() {
+        let ws = sample();
+        let b = serialize(&ws);
+        assert_eq!(&b[..4], b"VOXS");
+        assert_eq!(get_u16(&b, 4), 19);
+        assert_eq!(b[6], 1);
+        assert_eq!(b[7], 1);
+        assert_eq!(get_i32(&b, 8), ws.player.x);
+        assert_eq!(b[OFF_HOTBAR_SEL], 3);
+        assert_eq!(b[OFF_HOTBAR], crate::DIRT);
+        assert_eq!(b[OFF_HOTBAR + 3], crate::TORCH);
+        assert_eq!(get_u16(&b, OFF_INV + crate::DIRT as usize * 2), 12);
+        assert_eq!(b[OFF_EXTRA], 2);
+        assert_eq!(b[OFF_EXTRA + 1], 1);
+        assert_eq!(get_i32(&b, OFF_WORLD), -1234567);
+        assert_eq!(get_i32(&b, OFF_WORLD + 4), 11);
+        assert_eq!(get_i32(&b, OFF_WORLD + 8), -9);
+        assert_eq!(get_i32(&b, OFF_WORLD + 12), 12_345);
+        assert_eq!(b[OFF_WORLD + 16], 2);
+        assert_eq!(get_i32(&b, OFF_WOLVES + 4), 640);
+        assert_eq!(b[OFF_WEATHER], 3);
+        assert_eq!(get_i32(&b, OFF_WEATHER + 16), 42);
+        assert_eq!(&b[OFF_EQUIP..OFF_EQUIP + 4], &ws.player.worn);
+        assert_eq!(b[OFF_EQUIP + 4], crate::TORCH);
+        assert_eq!(b[OFF_EQUIP + 5], crate::TOOL_SWORD);
+        assert_eq!(&b[OFF_NAME..OFF_NAME + 8], b"MYWORLD1");
+        assert_eq!(b[OFF_FLAGS], 3);
+        assert_eq!(b[CUR.counts], 1);
+        assert_eq!(b[CUR.counts + 1], 1);
+        assert_eq!(get_u16(&b, CUR.counts + 2), 4);
+        assert_eq!(CUR.counts, 493);
+        assert_eq!(CUR.hdr, 497);
+    }
+
+    #[test]
+    fn roundtrip_all_sections() {
+        let ws = sample();
+        let b = serialize(&ws);
+        let mut d = deserialize(&b).expect("decode");
+        assert_eq!(d.save_seq, 42);
+        assert_eq!(d.player.x, ws.player.x);
+        assert_eq!(d.player.inv[crate::DIRT as usize], 12);
+        assert_eq!(d.player.inv[crate::STONE as usize], 345);
+        assert_eq!(d.player.hotbar_sel, 3);
+        assert_eq!(d.player.selected, crate::TORCH);
+        assert_eq!(d.player.worn, ws.player.worn);
+        assert_eq!(d.player.offhand, crate::TORCH);
+        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
+        assert_eq!(d.player.spare, ws.player.spare);
+        assert_eq!(d.seed, -1234567);
+        assert_eq!(d.respawn_bx, 11);
+        assert_eq!(d.respawn_bz, -9);
+        assert_eq!(d.day, 12_345);
+        assert_eq!(d.dim, 1);
+        assert!(d.dragon_slain);
+        assert_eq!(d.n_wolves, 2);
+        assert_eq!(d.wolves[1].x, -300);
+        assert_eq!(d.weather_flags, 3);
+        assert_eq!(d.chests.len(), 1);
+        assert_eq!(d.chests[0].inv[crate::DIRT as usize], 7);
+        assert_eq!(d.chests[0].inv[crate::SIGN as usize], 2);
+        assert_eq!(d.furnaces.len(), 1);
+        assert_eq!(d.furnaces[0].input, crate::IRON_ORE);
+        assert_eq!(d.furnaces[0].output, crate::IRON_INGOT);
+        assert_eq!(d.furnaces[0].input_n, 4);
+        assert_eq!(d.furnaces[0].fuel, 10);
+        assert_eq!(d.furnaces[0].output_n, 2);
+        assert_eq!(d.furnaces[0].progress, 42);
+        assert_eq!(d.edits.len(), 4);
+        assert_eq!(d.edits.get(0, 5, 40, 7), Some(crate::STONE));
+        assert_eq!(
+            d.edits.get(1, 1, 20, 1),
+            Some(crate::bstate::door(false, 2, true))
+        );
+        assert_eq!(d.signs.get(3), Some(&b"HELLO PC\nLINE TWO"[..]));
+        assert_eq!(d.name, *b"MYWORLD1");
+        assert_eq!(d.flags, 3);
+        // The decoded session remembers the payload's sequence number; the
+        // next save writes seq+1, so rewind it to compare the same payload.
+        d.save_seq = 41;
+        assert_eq!(serialize(&d), b);
+    }
+
+    #[test]
+    fn card_file_roundtrip_keeps_filesystem_valid() {
+        let dir = std::env::temp_dir().join(format!("voxide-pc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("card.mcd");
+        let mut card = CardFile::open(&path).unwrap();
+        let mut ws = sample();
+        assert_eq!(save_world(&mut card, &mut ws, None, false), Outcome::NeedFormat);
+        assert!(!path.exists());
+        let ws = sample();
+        let mut ws2 = sample();
+        ws2.name = *b"PCWORLD ";
+        assert_eq!(save_world(&mut card, &mut ws2, None, true), Outcome::Saved);
+        assert!(path.exists());
+        assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, psx_mc::CARD_SIZE);
+        card.validate().unwrap();
+        let entries = worlds(&mut card);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].slot, 0);
+        assert_eq!(clean_name_str(&entries[0].name), "PCWORLD");
+        let loaded = load_world(&mut card, 0).unwrap();
+        assert_eq!(loaded.player.x, ws.player.x);
+        assert_eq!(loaded.edits.len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn reads_a_version_2_flat_edit_save() {
+        let mut b = vec![0u8; 320];
+        b[..4].copy_from_slice(b"VOXS");
+        put_u16(&mut b, 4, 2);
+        put_i32(&mut b, 8, 64);
+        put_i32(&mut b, 12, 128);
+        put_i32(&mut b, 16, 192);
+        put_u16(&mut b, 20, 512);
+        b[22] = 1;
+        b[23] = 3;
+        put_i32(&mut b, 24, 20);
+        put_i32(&mut b, 28, 18);
+        b[32] = 1; // iron armour tier
+        put_i32(&mut b, 34, 5);
+        b[38] = 1;
+        b[39] = 1;
+        b[40] = 1;
+        b[OFF_HOTBAR_SEL] = 2;
+        b[OFF_HOTBAR] = 3;
+        put_u16(&mut b, OFF_INV + 3 * 2, 42);
+        let l2 = layout(2);
+        b[l2.counts] = 0;
+        b[l2.counts + 1] = 0;
+        put_u16(&mut b, l2.counts + 2, 1);
+        let o = l2.hdr;
+        put_i16(&mut b, o, 10);
+        put_i16(&mut b, o + 2, 20);
+        put_i16(&mut b, o + 4, 30);
+        b[o + 6] = crate::STONE;
+        b[o + 7] = 0;
+        let d = deserialize(&b).expect("v2 save decodes");
+        assert_eq!(d.player.x, 64);
+        assert_eq!(d.player.yaw, 512);
+        assert_eq!(d.player.health, 20);
+        assert_eq!(d.player.food, 18);
+        assert_eq!(d.player.inv[3], 42);
+        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
+        assert_eq!(d.player.worn[0], crate::armor_item(0, 0));
+        assert_eq!(d.player.worn[3], crate::armor_item(0, 3));
+        assert_eq!(d.edits.len(), 1);
+        assert_eq!(d.edits.get(0, 10, 20, 30), Some(crate::STONE));
+        assert_eq!(d.dim, 0);
+        assert_eq!(d.seed, 0);
+        assert_eq!(d.name, default_world_name(0));
+    }
+
+    #[test]
+    fn rejects_truncated_and_corrupt_payloads() {
+        let ws = sample();
+        let b = serialize(&ws);
+        assert!(deserialize(&b[..10]).is_none());
+        let mut bad = b.clone();
+        bad[..4].copy_from_slice(b"XXXX");
+        assert!(deserialize(&bad).is_none());
+        let mut bad = b.clone();
+        put_u16(&mut bad, 4, 15);
+        assert!(deserialize(&bad).is_none());
+        // Chest count says more records than exist.
+        let mut bad = b.clone();
+        bad[CUR.counts] = 99;
+        assert!(deserialize(&bad).is_none());
+    }
+
+}

@@ -1,0 +1,561 @@
+//! Block/item metadata and rules shared with the PS1 game (names, drops,
+//! hardness, tool classes, textures from game/src/tex.rs).
+
+use crate::tex;
+use crate::{
+    kind_of, AIR, BED, BOW, BRICK, BUCKET, CACTUS, CHEST, CLAY, COAL_ORE, COBBLE, COOKED_MEAT,
+    CRAFT_TABLE, DIAMOND_ORE, DIRT, DOOR_C, ENCHANT, FENCE, FIRE, FLINT_STEEL, FLOWER_R, FLOWER_Y,
+    FURNACE, GLASS, GOLD_ORE, GRASS, GUNPOWDER, IRON_INGOT, IRON_ORE, JUKEBOX, LADDER, LAVA, LEAVES,
+    LEVER, LUMISTONE, OBSIDIAN, PISTON, PISTON_HEAD, PLANK, RAW_MEAT, RSTORCH, SAND, SAPLING, SIGN,
+    SLAB, SNOW, STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, STONE, STRING, TALL_GRASS, TNT, TORCH,
+    VOID_STONE, WATER, WHEAT, WHEAT_RIPE, WIRE, WOOD, WOOL, ARMOR0,
+};
+
+/// Blocks the hotbar lets you place (same order as game/src/main.rs).
+pub const PLACEABLE: [u8; 52] = [
+    GRASS,
+    DIRT,
+    STONE,
+    COBBLE,
+    SLAB,
+    STAIRS_N,
+    BRICK,
+    OBSIDIAN,
+    crate::CINDERSTONE,
+    crate::SINK_SAND,
+    crate::LUMISTONE,
+    crate::VOID_STONE,
+    WOOD,
+    PLANK,
+    FENCE,
+    LEAVES,
+    SAND,
+    SNOW,
+    GLASS,
+    WOOL,
+    FLINT_STEEL,
+    crate::VOID_EYE,
+    crate::BOTTLE,
+    crate::POTION_SPEED,
+    crate::POTION_STRENGTH,
+    crate::POTION_REGEN,
+    crate::POTION_FIRE,
+    LADDER,
+    DOOR_C,
+    CRAFT_TABLE,
+    CHEST,
+    FURNACE,
+    JUKEBOX,
+    SIGN,
+    ENCHANT,
+    BED,
+    WIRE,
+    TORCH,
+    RSTORCH,
+    LEVER,
+    PISTON,
+    TNT,
+    CACTUS,
+    crate::SEEDS,
+    SAPLING,
+    crate::WHEAT_ITEM,
+    crate::BONEMEAL,
+    BOW,
+    crate::FISHING_ROD,
+    BUCKET,
+    crate::WATER_BUCKET,
+    crate::LAVA_BUCKET,
+];
+
+const TAB_MATERIALS: [u8; 18] = [
+    COAL_ORE, IRON_ORE, IRON_INGOT, GOLD_ORE, DIAMOND_ORE, crate::STICK, STRING, crate::BONE,
+    GUNPOWDER, crate::ARROW, CLAY, crate::SUGAR_CANE, crate::EMBER_CAP, crate::EMBER_ROD,
+    crate::MAGMA_PASTE, crate::WAILER_TEAR, crate::VOID_PEARL, crate::POTION_AWKWARD,
+];
+
+pub fn is_material(item: u8) -> bool {
+    TAB_MATERIALS.contains(&item)
+}
+
+pub fn in_placeable(item: u8) -> bool {
+    PLACEABLE.contains(&item)
+}
+
+pub fn holdable(item: u8) -> bool {
+    in_placeable(item) || is_material(item) || crate::armor_piece(item).is_some()
+}
+
+pub fn replaceable(b: u8) -> bool {
+    b == AIR || crate::is_water(b) || crate::is_lava(b) || b == TALL_GRASS
+}
+
+pub fn block_name(block: u8) -> &'static str {
+    const ARMOR_NAMES: [&str; 8] = [
+        "HELMET",
+        "CHESTPLATE",
+        "LEGGINGS",
+        "BOOTS",
+        "DIA HELMET",
+        "DIA CHEST",
+        "DIA LEGS",
+        "DIA BOOTS",
+    ];
+    match kind_of(block) {
+        GRASS => "GRASS",
+        DIRT => "DIRT",
+        STONE => "STONE",
+        WOOD => "WOOD",
+        LEAVES => "LEAVES",
+        SAND => "SAND",
+        WATER | crate::WATER_F1..=crate::WATER_F7 => "WATER",
+        SLAB => "SLAB",
+        FIRE => "FIRE",
+        OBSIDIAN => "OBSIDIAN",
+        crate::CINDERSTONE => "CINDER",
+        crate::SINK_SAND => "SINKSAND",
+        LUMISTONE => "LUMISTN",
+        crate::PORTAL => "PORTAL",
+        FLINT_STEEL => "FLINT",
+        crate::EMBER_CAP => "EMBERCAP",
+        crate::BOTTLE => "BOTTLE",
+        crate::POTION_AWKWARD => "AWKWARD",
+        crate::POTION_SPEED => "SPEED",
+        crate::POTION_STRENGTH => "STRENGTH",
+        crate::POTION_REGEN => "REGEN",
+        crate::POTION_FIRE => "FIRERES",
+        VOID_STONE => "VOIDROCK",
+        crate::VOID_PORTAL => "VOIDPORT",
+        crate::VOID_EYE => "EYE",
+        STRING => "STRING",
+        crate::SUGAR_CANE => "CANE",
+        crate::VOID_PEARL => "PEARL",
+        crate::EMBER_ROD => "EMBERROD",
+        crate::WAILER_TEAR => "TEAR",
+        crate::MAGMA_PASTE => "MAGMA",
+        STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => "STAIRS",
+        FENCE => "FENCE",
+        COAL_ORE => "COAL",
+        IRON_ORE => "IRON",
+        GOLD_ORE => "GOLD",
+        DIAMOND_ORE => "DIAMOND",
+        LAVA | crate::LAVA_F1..=crate::LAVA_F3 => "LAVA",
+        SNOW => "SNOW",
+        GLASS => "GLASS",
+        CHEST => "CHEST",
+        JUKEBOX => "JUKEBOX",
+        SIGN => "SIGN",
+        CRAFT_TABLE => "CRAFT TABLE",
+        FURNACE => "FURNACE",
+        BED => "BED",
+        WIRE => "WIRE",
+        TORCH => "TORCH",
+        PISTON | PISTON_HEAD => "PISTON",
+        TNT => "TNT",
+        WHEAT | WHEAT_RIPE | crate::WHEAT_ITEM => "WHEAT",
+        crate::SEEDS => "SEEDS",
+        crate::BREAD => "BREAD",
+        BOW => "BOW",
+        crate::ARROW => "ARROW",
+        WOOL => "WOOL",
+        LADDER => "LADDER",
+        BUCKET => "BUCKET",
+        crate::WATER_BUCKET => "WATERBKT",
+        crate::LAVA_BUCKET => "LAVABKT",
+        crate::BONE => "BONE",
+        crate::BONEMEAL => "BONEMEAL",
+        crate::FISHING_ROD => "ROD",
+        COBBLE => "COBBLE",
+        ENCHANT => "ENCHANT",
+        IRON_INGOT => "INGOT",
+        PLANK => "PLANK",
+        crate::STICK => "STICK",
+        SAPLING => "SAPLING",
+        RAW_MEAT => "RAW MEAT",
+        COOKED_MEAT => "STEAK",
+        GUNPOWDER => "POWDER",
+        DOOR_C => "DOOR",
+        RSTORCH => "RSTORCH",
+        LEVER => "LEVER",
+        CACTUS => "CACTUS",
+        CLAY => "CLAY",
+        BRICK => "BRICK",
+        FLOWER_R | FLOWER_Y => "FLOWER",
+        TALL_GRASS => "TALLGRASS",
+        94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
+        _ => "BLOCK",
+    }
+}
+
+pub fn drop_of(block: u8) -> u8 {
+    match kind_of(block) {
+        GRASS => DIRT,
+        STONE => COBBLE,
+        STAIRS_E | STAIRS_S | STAIRS_W => STAIRS_N,
+        TALL_GRASS => crate::SEEDS,
+        PISTON_HEAD | LEAVES | WATER | crate::WATER_F1..=crate::WATER_F7 | LAVA
+        | crate::LAVA_F1..=crate::LAVA_F3 | FIRE | FLOWER_R | FLOWER_Y => AIR,
+        SIGN => SIGN,
+        // Stateful blocks (doors, beds, wall torches, levers, ...) are stored
+        // as ids >= 128; their dropped item is the base kind, not the cell id.
+        _ => kind_of(block),
+    }
+}
+
+pub fn block_hardness100(block: u8) -> i32 {
+    match kind_of(block) {
+        WIRE | TORCH | RSTORCH | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
+        | TALL_GRASS | FIRE | crate::SUGAR_CANE | TNT | crate::EMBER_CAP => 0,
+        LEAVES | SNOW | BED => 20,
+        GLASS | LUMISTONE => 30,
+        LADDER | CACTUS | crate::CINDERSTONE => 40,
+        LEVER => 50,
+        DIRT | SAND | crate::SINK_SAND => 50,
+        GRASS | CLAY => 60,
+        WOOL => 80,
+        STONE | PISTON | PISTON_HEAD => 150,
+        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
+        SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200,
+        CHEST | CRAFT_TABLE => 250,
+        COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
+        FURNACE => 350,
+        ENCHANT => 500,
+        OBSIDIAN => 5000,
+        _ => -1,
+    }
+}
+
+pub const TOOL_SPEED: [i32; 5] = [1, 2, 4, 6, 8];
+
+pub fn tool_for(block: u8) -> u8 {
+    use crate::*;
+    match kind_of(block) {
+        STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
+        | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | crate::CINDERSTONE | VOID_STONE | COAL_ORE
+        | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
+        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => {
+            TOOL_AXE
+        }
+        GRASS | DIRT | SAND | crate::SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
+        _ => TOOL_NONE,
+    }
+}
+
+pub fn tool_tier(p: &crate::save::Player, class: u8) -> u8 {
+    match class {
+        crate::TOOL_PICK => p.pick,
+        crate::TOOL_AXE => p.axe,
+        crate::TOOL_SHOVEL => p.shovel,
+        crate::TOOL_SWORD => p.sword,
+        _ => 0,
+    }
+}
+
+pub fn mine_min_tier(block: u8) -> u8 {
+    match kind_of(block) {
+        STONE | COBBLE | PISTON | PISTON_HEAD | FURNACE | COAL_ORE | ENCHANT => 1,
+        IRON_ORE => 2,
+        GOLD_ORE | DIAMOND_ORE => 3,
+        OBSIDIAN => 4,
+        _ => 0,
+    }
+}
+
+pub fn can_harvest(p: &crate::save::Player, block: u8) -> bool {
+    use crate::*;
+    match kind_of(block) {
+        STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
+        | ENCHANT | crate::CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
+        | OBSIDIAN => p.pick >= mine_min_tier(block).max(1),
+        SNOW => p.shovel >= 1,
+        _ => true,
+    }
+}
+
+/// Sim ticks to break a block (0 = instant). Same formula as the PS1 game.
+pub fn break_ticks(
+    p: &crate::save::Player,
+    block: u8,
+    wet_head: bool,
+    grounded: bool,
+) -> u32 {
+    let h100 = block_hardness100(block);
+    if h100 == 0 {
+        return 0;
+    }
+    if crate::mode::creative() {
+        return 0;
+    }
+    let tier = tool_tier(p, tool_for(block)).min(4) as usize;
+    let mut speed = TOOL_SPEED[tier];
+    if tier > 0 && p.efficiency > 0 {
+        let e = p.efficiency as i32;
+        speed += e * e + 1;
+    }
+    let f = if can_harvest(p, block) { 30 } else { 100 };
+    let mut game = (h100 * f + speed * 100 - 1) / (speed * 100);
+    if wet_head {
+        game *= 5;
+    }
+    if !grounded {
+        game *= 5;
+    }
+    if game <= 1 {
+        0
+    } else {
+        crate::units::java_ticks(game) as u32
+    }
+}
+
+pub fn stairs_for_yaw(yaw: u16) -> u8 {
+    let q = (((yaw as i32 & 0x0FFF) + 512) >> 10) & 3;
+    match q {
+        0 => STAIRS_N,
+        1 => STAIRS_E,
+        2 => STAIRS_S,
+        _ => STAIRS_W,
+    }
+}
+
+/// Atlas tile for a block face, direction order +X -X +Y -Y +Z -Z.
+pub fn face_tile(block: u8, dir: usize) -> u8 {
+    use crate::*;
+    if bstate::is_sign(block) {
+        return tex::T_SIGN;
+    }
+    match kind_of(block) {
+        GRASS => match dir {
+            2 => tex::T_GRASS_TOP,
+            3 => tex::T_DIRT,
+            _ => tex::T_GRASS_SIDE,
+        },
+        DIRT => tex::T_DIRT,
+        STONE => tex::T_STONE,
+        WOOD => match dir {
+            2 | 3 => tex::T_WOOD_TOP,
+            _ => tex::T_WOOD_SIDE,
+        },
+        LEAVES => tex::T_LEAVES,
+        SAPLING => tex::T_LEAVES,
+        DOOR_C => match dir {
+            2 | 3 => tex::T_DOOR,
+            _ => tex::T_DOOR,
+        },
+        CACTUS => tex::T_CACTUS,
+        CLAY => tex::T_CLAY,
+        BRICK => tex::T_BRICK,
+        SAND => tex::T_SAND,
+        WATER | WATER_F1..=WATER_F7 => tex::T_WATER,
+        SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => tex::T_COBBLE,
+        FLINT_STEEL => tex::T_FIRE,
+        EMBER_CAP => tex::T_CROP_RIPE,
+        VOID_STONE => tex::T_VOID_STONE,
+        VOID_EYE | VOID_PEARL => tex::T_PORTAL,
+        STRING => tex::T_WOOL,
+        EMBER_ROD => tex::T_FACE_EMBER,
+        WAILER_TEAR => tex::T_FACE_WAILER,
+        MAGMA_PASTE => tex::T_LAVA,
+        SUGAR_CANE => tex::T_CROP_YOUNG,
+        BOTTLE => tex::T_SNOW_TOP,
+        POTION_AWKWARD | POTION_SPEED | POTION_STRENGTH | POTION_REGEN | POTION_FIRE => {
+            tex::T_PORTAL
+        }
+        FENCE => tex::T_WOOD_SIDE,
+        COAL_ORE => tex::T_COAL,
+        IRON_ORE => tex::T_IRON,
+        GOLD_ORE => tex::T_GOLD,
+        DIAMOND_ORE => tex::T_DIAMOND,
+        LAVA | LAVA_F1..=LAVA_F3 => tex::T_LAVA,
+        FIRE => tex::T_FIRE,
+        OBSIDIAN => tex::T_OBSIDIAN,
+        CINDERSTONE => tex::T_CINDERSTONE,
+        SINK_SAND => tex::T_SINK_SAND,
+        LUMISTONE => tex::T_LUMISTONE,
+        SNOW => match dir {
+            2 => tex::T_SNOW_TOP,
+            3 => tex::T_DIRT,
+            _ => tex::T_SNOW_SIDE,
+        },
+        GLASS => tex::T_SNOW_TOP,
+        CHEST => match dir {
+            2 | 3 => tex::T_WOOD_TOP,
+            _ => tex::T_CHEST,
+        },
+        CRAFT_TABLE => match dir {
+            2 | 3 => tex::T_CRAFT_TOP,
+            _ => tex::T_CRAFT_SIDE,
+        },
+        FURNACE => tex::T_STONE,
+        JUKEBOX => match dir {
+            2 | 3 => tex::T_PLANK,
+            _ => tex::T_JUKEBOX,
+        },
+        BED => match dir {
+            2 => tex::T_BED_FOOT,
+            3 => tex::T_PLANK,
+            _ => tex::T_BED_SIDE,
+        },
+        WIRE => tex::T_COAL,
+        TORCH | RSTORCH => tex::T_TORCH,
+        LEVER => tex::T_COBBLE,
+        PISTON => tex::T_WOOD_TOP,
+        TNT => tex::T_TNT,
+        WHEAT => tex::T_LEAVES,
+        WHEAT_RIPE => tex::T_WHEAT_RIPE,
+        SEEDS => tex::T_GRASS_TOP,
+        WHEAT_ITEM => tex::T_WHEAT_RIPE,
+        BONEMEAL => tex::T_WOOL,
+        FISHING_ROD => tex::T_WOOD_SIDE,
+        BOW => tex::T_WOOD_SIDE,
+        BUCKET => tex::T_IRON,
+        WATER_BUCKET => tex::T_WATER,
+        LAVA_BUCKET => tex::T_LAVA,
+        PLANK => tex::T_PLANK,
+        WOOL => tex::T_WOOL,
+        LADDER => tex::T_LADDER,
+        COBBLE => tex::T_COBBLE,
+        ENCHANT => tex::T_DIAMOND,
+        FLOWER_R => tex::T_FLOWER_R,
+        FLOWER_Y => tex::T_FLOWER_Y,
+        TALL_GRASS => tex::T_TALLGRASS,
+        _ => tex::T_STONE,
+    }
+}
+
+pub fn armor_tile(slot: usize) -> u8 {
+    match slot {
+        0 => tex::T_I_HELMET,
+        1 => tex::T_I_ARMOR,
+        2 => tex::T_I_LEGGINGS,
+        _ => tex::T_I_BOOTS,
+    }
+}
+
+/// The item icon tile used by the inventory/hotbar (game/src/main.rs icon_tile).
+pub fn icon_tile(item: u8) -> u8 {
+    use crate::*;
+    match item {
+        COAL_ORE => tex::T_I_COAL,
+        IRON_INGOT => tex::T_I_INGOT,
+        crate::STICK => tex::T_I_STICK,
+        STRING => tex::T_I_STRING,
+        crate::BONE => tex::T_I_BONE,
+        GUNPOWDER => tex::T_I_POWDER,
+        crate::ARROW => tex::T_I_ARROW,
+        RAW_MEAT => tex::T_I_RAW_MEAT,
+        COOKED_MEAT => tex::T_I_STEAK,
+        crate::BREAD => tex::T_I_BREAD,
+        crate::SEEDS => tex::T_I_SEEDS,
+        BOW => tex::T_I_BOW,
+        BUCKET => tex::T_I_BUCKET,
+        crate::WATER_BUCKET => tex::T_I_WATER_BUCKET,
+        crate::LAVA_BUCKET => tex::T_I_LAVA_BUCKET,
+        TORCH => tex::T_I_TORCH,
+        RSTORCH => tex::T_I_RSTORCH,
+        LEVER => tex::T_I_LEVER,
+        FLINT_STEEL => tex::T_I_FLINT,
+        crate::BOTTLE => tex::T_I_BOTTLE,
+        crate::POTION_AWKWARD => tex::T_I_POT_AWKWARD,
+        crate::POTION_SPEED => tex::T_I_POT_SPEED,
+        crate::POTION_STRENGTH => tex::T_I_POT_STRENGTH,
+        crate::POTION_REGEN => tex::T_I_POT_REGEN,
+        crate::POTION_FIRE => tex::T_I_POT_FIRE,
+        crate::BONEMEAL => tex::T_I_BONEMEAL,
+        WIRE => tex::T_I_WIRE,
+        crate::SUGAR_CANE => tex::T_I_SUGAR_CANE,
+        crate::WHEAT_ITEM => tex::T_I_WHEAT,
+        crate::FISHING_ROD => tex::T_I_FISHING_ROD,
+        crate::EMBER_CAP => tex::T_I_EMBER_CAP,
+        crate::EMBER_ROD => tex::T_I_EMBER_ROD,
+        crate::WAILER_TEAR => tex::T_I_WAILER_TEAR,
+        crate::MAGMA_PASTE => tex::T_I_MAGMA_PASTE,
+        crate::VOID_PEARL => tex::T_I_VOID_PEARL,
+        crate::VOID_EYE => tex::T_I_VOID_EYE,
+        FURNACE => tex::T_I_FURNACE,
+        BED => tex::T_I_BED,
+        PISTON => tex::T_I_PISTON,
+        ENCHANT => tex::T_I_ENCHANT,
+        FENCE => tex::T_I_FENCE,
+        GLASS => tex::T_I_GLASS,
+        SLAB => tex::T_I_SLAB,
+        STAIRS_N => tex::T_I_STAIRS,
+        SAPLING => tex::T_SAPLING_CROSS,
+        _ => {
+            if let Some((t, slot)) = crate::armor_piece(item) {
+                let _ = t;
+                armor_tile(slot)
+            } else {
+                face_tile(item, 0)
+            }
+        }
+    }
+}
+
+pub fn armor_tint(tier: usize) -> (u8, u8, u8) {
+    if tier == 0 {
+        (146, 146, 152)
+    } else {
+        (90, 220, 220)
+    }
+}
+
+/// Face shade (0..128) from game/src/main.rs face_tint, before sky light.
+pub fn face_shade(dir: usize) -> u8 {
+    match dir {
+        2 => 128,
+        4 | 5 => 102,
+        0 | 1 => 77,
+        _ => 64,
+    }
+}
+
+pub fn is_cross_plant(b: u8) -> bool {
+    let k = kind_of(b);
+    matches!(
+        k,
+        WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y | TALL_GRASS | FIRE
+    ) || b == crate::PORTAL
+        || b == crate::VOID_PORTAL
+        || k == crate::EMBER_CAP
+        || k == crate::SUGAR_CANE
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use crate::{bstate, save::Player};
+
+    #[test]
+    fn every_door_cell_drops_the_door_item_not_an_ext_id() {
+        for facing in 0..4u8 {
+            for upper in [false, true] {
+                for open in [false, true] {
+                    let cell = bstate::door(upper, facing, open);
+                    let item = drop_of(cell);
+                    assert_eq!(item, DOOR_C, "cell {cell} -> item {item}");
+                    assert!(item < 128);
+                }
+            }
+        }
+        // Other stateful blocks too: bed, wall torch, lever, ladder, piston.
+        assert_eq!(drop_of(bstate::bed(true, 3)), BED);
+        assert_eq!(drop_of(bstate::make(TORCH, 4)), TORCH);
+        assert_eq!(drop_of(bstate::lever(3, true)), LEVER);
+        assert_eq!(drop_of(bstate::make(LADDER, 2)), LADDER);
+        assert_eq!(drop_of(bstate::piston(4, true)), PISTON);
+        assert_eq!(drop_of(bstate::piston_head(5)), AIR);
+    }
+
+    #[test]
+    fn picking_up_a_dropped_door_cell_never_panics_and_stores_the_door() {
+        let mut p = Player::new_at(0, 0, 0);
+        // Simulate the old bad path too: an ext cell handed straight to inv_give.
+        let bad_door = bstate::door(true, 3, true);
+        assert!(bad_door >= 128);
+        p.inv_give(bad_door, 1);
+        assert_eq!(p.inv[DOOR_C as usize], 1);
+        assert!(p.hotbar.contains(&DOOR_C));
+        // Invalid palette cells are rejected rather than indexing out of bounds.
+        p.inv_give(255, 1);
+        assert_eq!(p.inv[DOOR_C as usize], 1);
+    }
+}

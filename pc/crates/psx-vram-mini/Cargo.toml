@@ -1,0 +1,7 @@
+[package]
+name = "psx-vram"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal host-side PS1 VRAM handle types for the VoXide PC port (no hardware upload)."
+license = "GPL-2.0-or-later"
+publish = false
