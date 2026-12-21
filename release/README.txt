@@ -1,5 +1,5 @@
-VoXide (PSX)  -  v0.5.0
-=======================
+VoXide Deluxe (PSX)  -  v0.5.0
+===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
