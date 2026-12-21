@@ -4870,7 +4870,7 @@ fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas, pocket_done: &mut
 /// frame's UI display list, so it cannot use `mc_button`/`rect`. Same colours.
 // The yellow splash line -- in-house PS1 jokes where Mojang keeps theirs.
 // Cycles every ~10s so an idle menu shows a few.
-const SPLASHES: [&str; 13] = [
+const SPLASHES: [&str; 36] = [
     "NOW WITH 2MB OF RAM!",
     "ALSO TRY CELESTE!",
     "RUNS ON REAL HARDWARE!",
@@ -4884,6 +4884,29 @@ const SPLASHES: [&str; 13] = [
     "PRESS X TO CRAFT!",
     "NOT AN N64 GAME!",
     "LOADS IN ONE BAR!",
+    "MARIO WHO?",
+    "NO WEENIES ALLOWED!",
+    "A Z-BUFFER? WHAT'S THAT?",
+    "TOTALLY WONT EAT YOUR MEMORY CARD!",
+    "PROBABLY WORKS ON PS2!",
+    "PRO PLUS ULTRA MAX",
+    "WHAT'S THIS? A GAME FOR ANTS?",
+    "CLAUDE, PORT MINECRAFT TO THE\nPS1, MAKE NO MISTAKES",
+    "WORLD EDIT LIMIT- NEVERMIND.",
+    "PROBABLY PLAYABLE!",
+    "99% BUG!",
+    "TEMPORARY MODELS, THEY SAID...",
+    "FEATURING MEOWZIE FROM THE\nMEOWZIE'S ADVENTURE SERIES!",
+    "OUT OF MEMORY!",
+    "BANNED IN 6421 COUNTRIES!",
+    "OR IS IT?",
+    "THE CPU IS MELTING!",
+    "DOOR STUCK DOOOR STUCCKKKK!",
+    "DO NOT REDEEEMM!!!!",
+    "MEOW MA MEOW MEOW!",
+    "PS1 FOREVER!",
+    "LEGALLY DISTINCT!",
+    "HERE TO CONTACT YOU ABOUT YOUR\nCAR'S EXTENDED WARRANTY!",
 ];
 
 /// The splash, tilted and pulsing like the original, with each letter riding
@@ -4894,24 +4917,36 @@ const SPLASHES: [&str; 13] = [
 #[optimize(size)]
 fn draw_splash_now(font: &FontAtlas, t: u32) {
     let sp = SPLASHES[(t / 300) as usize % SPLASHES.len()];
-    let n = sp.len() as i16;
     let col = if (t / 10) % 2 == 0 {
         (0xFF, 0xFF, 0x40)
     } else {
         (0xD8, 0xD8, 0x20)
     };
-    let x0 = SCREEN_W as i16 - 14 - n * 8;
-    let y0 = 92i16;
-    let mut i = 0i16;
-    while i < n {
-        let ch = &sp[i as usize..i as usize + 1];
-        let x = x0 + i * 8;
-        let phase = (t.wrapping_mul(64).wrapping_add(i as u32 * 300) & 0x0FFF) as u16;
-        let wave = ((sincos::sin_q12(phase) * 3) >> 12) as i16;
-        let y = y0 - (i * 2) / 3 + wave;
-        text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
-        text_now(font, x, y, ch, col);
-        i += 1;
+    let bytes = sp.as_bytes();
+    let mut line_start = 0usize;
+    let mut y0 = if bytes.contains(&b'\n') { 82i16 } else { 92i16 };
+    while line_start <= bytes.len() {
+        let mut line_end = line_start;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            line_end += 1;
+        }
+        let n = (line_end - line_start) as i16;
+        let x0 = SCREEN_W as i16 - 14 - n * 8;
+        let mut i = 0i16;
+        let mut idx = line_start;
+        while idx < line_end {
+            let ch = &sp[idx..idx + 1];
+            let x = x0 + i * 8;
+            let phase = (t.wrapping_mul(64).wrapping_add(idx as u32 * 300) & 0x0FFF) as u16;
+            let wave = ((sincos::sin_q12(phase) * 3) >> 12) as i16;
+            let y = y0 - (i * 2) / 3 + wave;
+            text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
+            text_now(font, x, y, ch, col);
+            idx += 1;
+            i += 1;
+        }
+        line_start = line_end + 1;
+        y0 += 10;
     }
 }
 
