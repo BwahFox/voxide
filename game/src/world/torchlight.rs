@@ -304,6 +304,7 @@ fn column_open(wx: i32, wz: i32, y0: i32, last: &mut Resident) -> u32 {
 /// Work entry `i` out from the blocks, and mark the chunks it reaches into for a remesh when the
 /// light came out different (all but the one at `except`, which is being meshed and reads it next).
 /// Returns false when there is no torch to flood from any more: the entry is dropped.
+#[optimize(size)]
 pub fn reflow(i: usize, except: (i32, i32)) -> bool {
     #[cfg(feature = "torch-lab")]
     let probe = crate::torchlab::clock();

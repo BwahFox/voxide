@@ -58,11 +58,14 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   catalogue picks a full stack, and copies stacks into chests without emptying
   your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
 - **OPTIONS > GAMEPLAY > RESET CHUNK...** lists the loaded chunks in the 5x5
-  ring around you that hold edits, with their coordinates and edit counts.
-  Square marks or unmarks chunks (the footer shows `MARKED: n`), and Cross
-  confirms the marked set (or just the highlighted chunk if none are marked).
-  The chosen chunks' edits, chests and furnaces are cleared and the world
-  reloads once, keeping edits in every other chunk.
+  ring around you that hold edits or are protected, with their coordinates and
+  edit counts. Square marks or unmarks chunks (the footer shows `MARKED: n`),
+  and Cross confirms the marked set (or just the highlighted chunk if none are
+  marked). Triangle toggles the chunk's protection flag (`[P]`): protected
+  chunks are skipped when marking and resetting, so a valued build cannot be
+  erased by accident, and the flag is saved on the memory card until Triangle
+  clears it. The chosen chunks' edits, chests and furnaces are cleared and the
+  world reloads once, keeping edits in every other chunk.
 - When a chunk is generated again, any saved edit that matches the generated
   terrain is dropped automatically, so undoing a change back to the natural
   block does not leave an edit behind once the chunk reloads.

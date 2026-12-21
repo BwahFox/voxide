@@ -2,6 +2,7 @@
 //! rules: the game's own source files, compiled as they are against a few
 //! constants the real crate root defines.
 
+#![feature(optimize_attribute)]
 #![allow(dead_code)]
 
 pub const AIR: u8 = 0;

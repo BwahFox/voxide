@@ -1,6 +1,7 @@
 //! Stress a v13 virtual world card through the game. See world_capacity.md.
 //! Record offsets match game/src/save.rs. The SDK follows the active directory
 //! chain, so a deleted save still present in unused sectors cannot pass.
+#![feature(optimize_attribute)]
 #[allow(dead_code)]
 #[path = "../../../game/src/edits.rs"]
 mod edits;
