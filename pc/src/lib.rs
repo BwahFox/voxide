@@ -35,6 +35,11 @@ pub mod musicdata {
     include!(concat!(env!("OUT_DIR"), "/musicdata.rs"));
 }
 
+/// Memory-card save icon built from the shared grass block side texture.
+pub mod card_icon {
+    include!(concat!(env!("OUT_DIR"), "/card_icon.rs"));
+}
+
 pub mod audio;
 pub mod blocks;
 pub mod card;

@@ -927,6 +927,14 @@ impl Game {
         );
         match res {
             Ok(()) => {
+                let icon = crate::card_icon::grass_block();
+                let mut c = self.card.card();
+                if crate::card_icon::patch_icon(&mut c, save::SETTINGS_FILE.as_bytes(), &icon)
+                    .is_err()
+                {
+                    self.settings_msg = "FAILED".into();
+                    return;
+                }
                 let _ = self.card.save();
                 self.settings_format_ok = false;
                 self.settings_msg = "SAVED".into();

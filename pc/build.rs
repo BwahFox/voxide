@@ -59,6 +59,7 @@ fn main() {
         "units.rs",
         "music_plan.rs",
         "musicdata.rs",
+        "card_icon.rs",
     ];
     for name in files {
         let src_path = game_src.join(name);

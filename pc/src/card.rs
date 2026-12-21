@@ -114,7 +114,9 @@ impl CardFile {
     }
 
     pub fn write(&mut self, name: &str, title: &str, data: &[u8]) -> Result<(), McError> {
-        self.card().write_in_place(name, title, data)?;
+        let icon = crate::card_icon::grass_block();
+        let mut c = self.card();
+        crate::card_icon::write_in_place_with_icon(&mut c, name, title, data, &icon)?;
         self.present = true;
         Ok(())
     }
