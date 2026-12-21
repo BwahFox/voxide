@@ -2405,7 +2405,7 @@ impl Game {
         fb.text_plain(40, 152, "LEFT/RIGHT: CHANGE   TYPE DIGITS FOR SEED", (0x3A, 0x3A, 0x3A), 1);
         fb.text_plain(40, 166, "ENTER: CREATE WORLD      ESC: BACK", (0x3A, 0x3A, 0x3A), 1);
         fb.text_plain(40, 182, "SEED 0 IS THE SAME WORLD AS THE PS1 DEFAULT", (0x50, 0x30, 0x30), 1);
-        fb.text_centered(212, "WORLD SAVES USE PS1 MEMORY-CARD FORMAT (VOXS v19)", (0xFF, 0xFF, 0xD0), 1);
+        fb.text_centered(212, "WORLD SAVES USE PS1 MEMORY-CARD FORMAT (VOXS v20)", (0xFF, 0xFF, 0xD0), 1);
     }
 
     fn draw_load_list(&mut self, fb: &mut Fb, cache: &TileCache) {
