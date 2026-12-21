@@ -1664,7 +1664,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
         }
         T_SINK_SAND => {
             // Two sunken hollows per tile, over a grainy base.
-            let (fx, fy) = (x % 8, y % 8);
+            let (fx, fy) = ((x % 8) as i32, (y % 8) as i32);
             let d = (fx - 4) * (fx - 4) + (fy - 4) * (fy - 4);
             if d <= 3 {
                 12
