@@ -3548,6 +3548,18 @@ pub fn digit_uv(d: u8) -> (u8, (u8, u8)) {
     (tile, (u + (k % 4) * 4, v + (k / 4) * 6))
 }
 
+/// The 16-colour RGB palette a tile uses (for card icons and host tools).
+#[inline]
+pub fn tile_palette(tile: u8) -> [(u8, u8, u8); 16] {
+    palette_for(tile)
+}
+
+/// The 4-bit palette index of one texel of a tile.
+#[inline]
+pub fn tile_texel(tile: u8, x: usize, y: usize) -> u8 {
+    texel(tile, x, y) & 0x0F
+}
+
 /// Texel-space UV origin of a tile within the shared page (2D: row 0 or 1).
 #[inline]
 pub fn tile_uv(tile: u8) -> (u8, u8) {

@@ -25,8 +25,27 @@ pub enum CardSave {
     Failed,
 }
 
-/// Keep the rare confirmation path separate so both paths share the SDK's
-/// profile writer and card probe in the size-optimized guest.
+/// Write a profile file with the game's grass-block card icon.
+#[inline(never)]
+#[optimize(size)]
+fn write_profile<B: Block, const ACTIONS: usize, const SCORES: usize>(
+    card: &mut Card<B>,
+    name: &str,
+    title: &str,
+    profile: &Profile<ACTIONS, SCORES>,
+) -> Result<(), CardError> {
+    if !card.is_formatted().map_err(CardError::Card)? {
+        return Err(CardError::Card(psx_mc::Error::NotFormatted));
+    }
+    let mut bytes = [0u8; psx_settings::MAX_RECORD_LEN];
+    let len = profile.encode(&mut bytes).map_err(CardError::Codec)?;
+    let icon = crate::card_icon::grass_block();
+    card.write_with_icon(name, title, &bytes[..len], &icon)
+        .map_err(CardError::Card)
+}
+
+/// Keep the rare confirmation path separate so both paths share the profile
+/// writer and card probe in the size-optimized guest.
 #[inline(never)]
 fn save_confirmed<B: Block, const ACTIONS: usize, const SCORES: usize>(
     card: &mut Card<B>,
@@ -35,7 +54,7 @@ fn save_confirmed<B: Block, const ACTIONS: usize, const SCORES: usize>(
     profile: &Profile<ACTIONS, SCORES>,
 ) -> Result<(), CardError> {
     prepare_card(card, true).map_err(CardError::Card)?;
-    psx_settings::save(card, name, title, profile)
+    write_profile(card, name, title, profile)
 }
 
 /// Write the profile to the card. A blank card is refused and left alone
@@ -52,7 +71,7 @@ pub fn save_to_card<B: Block, const ACTIONS: usize, const SCORES: usize>(
     let result = if format_ok {
         save_confirmed(card, name, title, profile)
     } else {
-        psx_settings::save(card, name, title, profile)
+        write_profile(card, name, title, profile)
     };
     match result {
         Ok(()) => CardSave::Saved,
