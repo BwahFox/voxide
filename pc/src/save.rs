@@ -1402,6 +1402,35 @@ mod tests {
     }
 
     #[test]
+    fn a_world_growing_on_a_full_card_reports_full_and_keeps_old_save() {
+        let dir = std::env::temp_dir().join(format!("voxide-pc-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("card.mcd");
+        let mut card = CardFile::open(&path).unwrap();
+        let mut ws = sample();
+        assert_eq!(save_world(&mut card, &mut ws, Some(0), false), Outcome::NeedFormat);
+        assert_eq!(save_world(&mut card, &mut ws, Some(0), true), Outcome::Saved);
+        let filler = vec![0u8; 64];
+        for i in 0..(psx_mc::DATA_BLOCKS - 1) {
+            let name = format!("BESLES-00000FULL{i:02}");
+            card.write(&name, "Other game", &filler).unwrap();
+        }
+        for y in 30..46 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let b = if (x + y + z) & 1 == 0 { crate::STONE } else { crate::PLANK };
+                    let _ = ws.edits.record(0, x, y, z, b);
+                }
+            }
+        }
+        assert!(serialize(&ws).len() > 7_936);
+        assert_eq!(save_world(&mut card, &mut ws, Some(0), false), Outcome::Full);
+        assert_eq!(load_world(&mut card, 0).unwrap().edits.len(), 4);
+        card.validate().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn card_file_roundtrip_keeps_filesystem_valid() {
         let dir = std::env::temp_dir().join(format!("voxide-pc-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
