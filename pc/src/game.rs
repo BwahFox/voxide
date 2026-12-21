@@ -4081,6 +4081,24 @@ impl Game {
         let cw = font::text_width(&chunk_label, 1);
         fb.fill_rect(160 - cw / 2 - 3, hy - 22, cw + 6, 11, render::rgb(16, 16, 22));
         fb.text(160 - cw / 2, hy - 20, &chunk_label, (200, 220, 255), 1);
+        // Air bubbles while submerged.
+        if p.air < MAX_AIR {
+            let bubbles = ((p.air.max(0) * 10 / MAX_AIR).clamp(0, 10)) as i32;
+            let bx0 = (fb.w as i32 - 10 * 9) / 2;
+            for i in 0..bubbles {
+                fb.fill_rect(bx0 + i * 9, hy - 13, 7, 5, render::rgb(80, 150, 230));
+            }
+        }
+        // Void dragon boss bar.
+        if let Some((hp, max)) = crate::mob::dragon_status() {
+            let bw = 120i32;
+            let bx = (fb.w as i32 - bw) / 2;
+            let by = 20;
+            fb.fill_rect(bx, by, bw, 6, render::rgb(30, 10, 20));
+            let filled = (hp.max(0) as i32 * bw / max.max(1) as i32).clamp(0, bw);
+            fb.fill_rect(bx, by, filled, 6, render::rgb(190, 40, 150));
+            fb.text_centered(by + 9, "VOID DRAGON", (240, 200, 240), 1);
+        }
     }
 
     fn draw_inventory(&mut self, fb: &mut Fb, cache: &TileCache) {

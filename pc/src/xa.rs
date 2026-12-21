@@ -9,7 +9,6 @@ const SECTOR_ADPCM_BYTES: usize = 18 * 128;
 const GROUP_BYTES: usize = 128;
 const BLOCK_SAMPLES: usize = 28;
 const SUBMODE_AUDIO: u8 = 1 << 2;
-const CODING_STEREO: u8 = 1;
 const FILTERS: [(i32, i32); 4] = [(0, 0), (60, 0), (115, -52), (98, -55)];
 
 #[derive(Copy, Clone, Default)]

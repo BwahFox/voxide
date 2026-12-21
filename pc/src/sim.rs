@@ -7,10 +7,7 @@ use crate::shim;
 use crate::save::{Player, WorldSave};
 use crate::world::{self, World};
 use crate::terrain::CH;
-use crate::{
-    bstate, blocks, blast, flame, kind_of, mode, redstone, tnt, BLOCK,
-};
-use psx_math::int32::isqrt_u32;
+use crate::{blocks, blast, flame, kind_of, redstone, tnt, BLOCK};
 use std::collections::VecDeque;
 
 #[derive(Copy, Clone)]
@@ -306,7 +303,9 @@ impl Sim {
                 self.weather.thunder_q = RAMP;
             }
         }
-        shim::set_raining(self.raining());
+        let raining = self.raining();
+        shim::set_raining(raining);
+        crate::mob::set_raining(raining);
     }
 
     /// One sim tick of weather + lightning. Returns player hazard damage.

@@ -873,23 +873,12 @@ pub fn render_entities(
 ) {
     let basis = cam.basis();
     let fl = sky_light(day);
-    let dim = world.dim;
 
     // Mobs.
     for i in 0..crate::mob::CAP {
         let m = crate::mob::get(i);
         if !m.alive {
             continue;
-        }
-        if mob_dim_guess(world, m.x, m.z) != dim {
-            // Shared mob pool is global; only draw mobs near the player's
-            // current dimension. Without a dimension in MobView, reject far
-            // coordinates as belonging to another dimension.
-            if (m.x as f32 / BLOCK as f32 - cam.x).abs() > 40.0
-                || (m.z as f32 / BLOCK as f32 - cam.z).abs() > 40.0
-            {
-                continue;
-            }
         }
         let (hw, h) = crate::mob::dims(m.kind);
         let hw = hw as f32 / BLOCK as f32;
@@ -1060,13 +1049,6 @@ fn mob_color(kind: u8) -> (u8, u8, u8) {
         mob::DRAGON => (36, 28, 48),
         _ => (44, 44, 50),
     }
-}
-
-// The shared MobView does not carry the dimension; the mob pool is cleared on
-// portal travel, so every alive mob belongs to the current dimension. This
-// helper exists only to keep the check above readable.
-fn mob_dim_guess(_world: &World, _x: i32, _z: i32) -> u8 {
-    0
 }
 
 pub fn collect_lights(world: &World, px: f32, _py: f32, pz: f32) -> Vec<(f32, f32, f32, u8)> {
