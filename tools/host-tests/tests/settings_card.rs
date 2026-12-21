@@ -1,5 +1,16 @@
+#![feature(optimize_attribute)]
+
 #[path = "../../../game/src/settings_menu.rs"]
 mod settings_menu;
+
+mod card_icon {
+    use psx_mc::{SaveIcon, FRAME_SIZE};
+
+    pub fn grass_block() -> SaveIcon {
+        SaveIcon::new([0; 16], [0; FRAME_SIZE])
+    }
+}
+
 
 use psx_mc::{Card, RamCard};
 use psx_pad::{ActionBinding, ActionMap};

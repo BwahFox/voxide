@@ -34,6 +34,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check PSoXide project inputs
+        if: github.repository == 'EBonura/voxide'
         uses: EBonura/PSoXide/.github/actions/verify@7dc119e60bd04670544daa43206feeafc04dc9bc
         with:
           mode: package
