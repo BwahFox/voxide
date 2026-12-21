@@ -338,6 +338,10 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**0.5.2**: PS1 free RAM raised from 10,856 B to 30,200 B by trimming the shared
+face arena and AO packet pool; gameplay limits, save format and behaviour are
+unchanged.
+
 **0.5.1**: chunk protection in `RESET CHUNK...` (`Triangle` toggles `[P]`),
 exact memory-card space preflight with `MEMORY CARD FULL` feedback, a
 `REINSERT GAME DISC` failsafe when soundtrack streaming fails, and a
