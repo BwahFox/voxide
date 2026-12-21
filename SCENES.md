@@ -38,7 +38,7 @@ live generated world with the gameplay renderer and PLAY GAME enters that same r
 |---|---|---|---|---|
 | 0 | 0 Program (boot scene: header 0x10 = 0) | `PSX.EXE`, the whole game | `t_addr` 0x80010000, `t_size` 790,528 (0xC1000), file 387 sectors with the header, entry PC `__core_boot` once linked with psoxide-core.ld (`_start` today), SP 0x801FDF00, name `VOXIDE` | 0xFFFF (none: Manny 11-23) |
 | 1 | 2 Data **(provisional kind)** | `WORLD.PAK`, member LBA 1024, 48 sectors, one chunk (id 3000, the SFX bank, 47 sectors) | LBA and sectors | n/a |
-| 2 | 2 Data **(provisional)** | `MUSIC1.XA`, LBA 1072, 12,392 sectors, four songs on channels 0-3 | LBA and sectors, so `find_song_files` could skip the PVD and root read if the core ever hands rows to a program (CORE-ABI has no call for that today) | n/a |
+| 2 | 2 Data **(provisional)** | `MUSIC1.XA`-`MUSIC3.XA`, four old songs and seven new ones on channels 0-3 | LBA and sectors, so `find_song_files` could skip the PVD and root read if the core ever hands rows to a program (CORE-ABI has no call for that today) | n/a |
 
 Row 2 is optional; without it the root lookup stays. On the demo disc VoXide would be one Program row in
 the host's table with its own `lba_offset`; it already chain-loads there through `disc_base` today.
@@ -47,7 +47,7 @@ the host's table with its own `lba_offset`; it already chain-loads there through
 
 The table moves to version 2 with two row kinds: IMAGE rows are load units (LBA and flags, sectors, load address, size, FNV, residency class BOOT_RESIDENT, RESIDENT_SET n or SWAP) and SCENE rows are entry points (scene id, image index, entry, name). Several scenes can share an image, several images can be in RAM at once, and switching to a scene whose image is loaded reads nothing. The byte layout is not fixed yet; the v1 rows above stay as the record of what was measured.
 
-In v2 terms the program is one base image, `PSX.EXE` (image 0, BOOT_RESIDENT) and one scene, 0 `VOXIDE`. Everything reachable in play (title, world generation, play, inventory and crafting, pause and options, save) is in image 0; the SFX bank is data loaded once at boot. No screen needs a scene switch. `WORLD.PAK` and `MUSIC1.XA` stay data the program reads itself (v1 rows 1 and 2).
+In v2 terms the program is one base image, `PSX.EXE` (image 0, BOOT_RESIDENT) and one scene, 0 `VOXIDE`. Everything reachable in play (title, world generation, play, inventory and crafting, pause and options, save) is in image 0; the SFX bank is data loaded once at boot. No screen needs a scene switch. `WORLD.PAK` and `MUSIC<n>.XA` stay data the program reads itself (v1 rows 1 and 2).
 
 ## Boot splash: via .boot, one per disc (built)
 

@@ -5062,8 +5062,8 @@ fn setting_adjust(row: usize, dir: i32) {
     use menu_tree::*;
     unsafe {
         match row {
-            S_MOVE_DEADZONE => SET_MOVE_DZ = (SET_MOVE_DZ + dir as i16 * 2).clamp(4, 40),
-            S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 40),
+            S_MOVE_DEADZONE => SET_MOVE_DZ = (SET_MOVE_DZ + dir as i16 * 2).clamp(4, 60),
+            S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 60),
             S_LOOK_SPEED => SET_LOOK_PCT = (SET_LOOK_PCT + dir * 20).clamp(60, 160),
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
@@ -5220,15 +5220,15 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
         title,
         (0x14, 0x14, 0x1A),
     );
-    let mut y = 28i16;
+    let mut y = 24i16;
     if page == 1 {
         for line in musicdata::CREDITS {
             text_now(font, 24, y, line, HEAD);
-            y += 11;
+            y += 10;
         }
-        y += 11;
+        y += 10;
         text_now(font, 24, y, "NOT AFFILIATED WITH MOJANG STUDIOS", BODY);
-        y += 11;
+        y += 10;
         text_now(font, 24, y, "BUILT WITH PSOXIDE", HEAD);
     } else {
         for (indent, text, style) in ASSETS {

@@ -12,6 +12,9 @@
 //!
 //! An edit is the cell's whole byte (bstate.rs), so a door's swing or a lever's
 //! switch is saved the same way a placed block is. Last write wins per position.
+//! A change that leaves the block as it was is not stored, and replaying a
+//! chunk drops any saved edit that already matches the freshly generated
+//! terrain, freeing its slot and its bytes on the card.
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
@@ -196,6 +199,82 @@ impl Edits {
             j += 1;
         }
         true
+    }
+
+    /// Drop an empty chunk header and rebuild the open-addressed index.
+    fn drop_chunk(&mut self, c: usize) {
+        let tail = self.nck - c - 1;
+        if tail > 0 {
+            self.cx.copy_within(c + 1..self.nck, c);
+            self.cz.copy_within(c + 1..self.nck, c);
+            self.dim.copy_within(c + 1..self.nck, c);
+            self.start.copy_within(c + 1..self.nck, c);
+            self.cnt.copy_within(c + 1..self.nck, c);
+        }
+        self.nck -= 1;
+        self.ck_hash = [0; CK_SLOTS];
+        let mut k = 0;
+        while k < self.nck {
+            let mut s = ck_slot(self.cx[k] as i32, self.cz[k] as i32, self.dim[k]);
+            while self.ck_hash[s] != 0 {
+                s = (s + 1) & (CK_SLOTS - 1);
+            }
+            self.ck_hash[s] = (k + 1) as u16;
+            k += 1;
+        }
+    }
+
+    /// Reconcile one chunk's saved edits with the freshly generated chunk:
+    /// `keep(cell, block)` returns false for an edit that already matches the
+    /// terrain. Drops those entries, their bytes on the card, and an emptied
+    /// chunk header; returns the number dropped.
+    pub fn sync_chunk<F: FnMut(u16, u8) -> bool>(
+        &mut self,
+        dim: u8,
+        cx: i32,
+        cz: i32,
+        mut keep: F,
+    ) -> usize {
+        let Some(ck) = self.find_chunk(cx, cz, dim) else {
+            return 0;
+        };
+        let start = self.start[ck] as usize;
+        let count = self.cnt[ck] as usize;
+        let mut kept = 0usize;
+        let mut i = 0usize;
+        while i < count {
+            let pos = start + i;
+            let cell = self.cell[pos];
+            let b = self.blk[pos];
+            if keep(cell, b) {
+                let dst = start + kept;
+                if dst != pos {
+                    self.cell[dst] = cell;
+                    self.blk[dst] = b;
+                }
+                kept += 1;
+            }
+            i += 1;
+        }
+        let removed = count - kept;
+        if removed > 0 {
+            let n = self.n;
+            if start + count < n {
+                self.cell.copy_within(start + count..n, start + kept);
+                self.blk.copy_within(start + count..n, start + kept);
+            }
+            self.cnt[ck] = kept as u16;
+            self.n = n - removed;
+            let mut j = ck + 1;
+            while j < self.nck {
+                self.start[j] -= removed as u16;
+                j += 1;
+            }
+            if kept == 0 {
+                self.drop_chunk(ck);
+            }
+        }
+        removed
     }
 
     /// Edits held in one chunk, for the reset-chunk confirmation.
@@ -792,5 +871,31 @@ mod tests {
         let mut back = Box::new(Edits::new());
         assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
         e.for_each(|d, x, y, z, blk| assert_eq!(back.get(d, x, y, z), Some(blk)));
+    }
+
+    #[test]
+    fn syncing_a_chunk_drops_base_matches_and_keeps_chunk_links() {
+        let mut e = Box::new(Edits::new());
+        e.record(0, 4, 10, 4, 3);
+        e.record(0, 5, 10, 4, 7);
+        e.record(0, 20, 10, 4, 6);
+        let idx: u16 = (10 << 8) | (4 << 4) | 4;
+        let dropped = e.sync_chunk(0, 0, 0, |cell, b| {
+            let base = if cell == idx { 3 } else { 2 };
+            b != base
+        });
+        assert_eq!(dropped, 1);
+        assert_eq!(e.get(0, 4, 10, 4), None);
+        assert_eq!(e.get(0, 5, 10, 4), Some(7));
+        assert_eq!(e.get(0, 20, 10, 4), Some(6));
+        // A whole redundant chunk loses its header and returns its room.
+        let dropped = e.sync_chunk(0, 1, 0, |_, _| false);
+        assert_eq!(dropped, 1);
+        assert_eq!(e.chunks(), 1);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e.get(0, 5, 10, 4), Some(7));
+        assert!(e.record(0, 1, 1, 1, 9));
+        assert_eq!(e.get(0, 1, 1, 1), Some(9));
+        assert_eq!(e.get(0, 5, 10, 4), Some(7));
     }
 }

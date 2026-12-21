@@ -2003,6 +2003,12 @@ fn replay_edits(s: usize, cx: i32, cz: i32) {
     let dim = unsafe { DIM };
     let (x0, z0) = (cx * CW, cz * CW);
     unsafe {
+        // Compare saved edits with the freshly generated chunk before applying
+        // them: drop any that already match the terrain, and remember the base
+        // block for the rest so editing it back can free the slot.
+        crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
+            crate::bstate::migrate(b) != rget(s, cell as usize)
+        });
         crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
             rset(s, lidx(lx, ly, lz), b);

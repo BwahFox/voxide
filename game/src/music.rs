@@ -17,7 +17,7 @@
 //! next piece at its own delay.
 
 use crate::music_plan as plan;
-use crate::musicdata::{FILES, TRACKS};
+use crate::musicdata::{FILES, SONG_NAMES, TRACKS};
 use psx_fx::rng::LcgRng;
 use psx_hw::cd::{MODE_CDDA, STAT_PLAYING};
 use psx_io::cd::xa::{DriveSpeed, Event, File, Player};
@@ -257,8 +257,6 @@ fn find_song_files() -> [Option<File>; FILES] {
 fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WORDS]) -> bool {
     reader.read_at(lba, sector)
 }
-
-const SONG_NAMES: [&str; FILES] = ["MUSIC1.XA"];
 
 /// The audio tracks on the inserted disc, if it is a music CD rather than the
 /// game disc. Used by the jukebox picker.
@@ -585,9 +583,10 @@ pub fn enter_title() {
     publish();
 }
 
-/// A world is loading: the menu song stops, and the first game song comes
-/// after Java's starting delay. The seed is the time since boot, which the
-/// player's own pace through the menus makes different every session.
+/// A world is loading: the menu song stops, and the first game song waits out
+/// the same 10 to 20 minute gap as the songs after it. The seed is the time
+/// since boot, which the player's own pace through the menus makes different
+/// every session.
 #[inline(never)]
 pub fn enter_world() {
     let now = interrupts::vblank_count();
@@ -601,7 +600,8 @@ pub fn enter_world() {
         x.player.stop();
     }
     x.rng = LcgRng::new(0x4D55_5349 ^ now.rotate_left(7));
-    wait(now, plan::START_DELAY * 3);
+    let d = game_delay(&mut x.rng);
+    wait(now, d);
     publish();
 }
 

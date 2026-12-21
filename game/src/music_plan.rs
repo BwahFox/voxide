@@ -8,11 +8,11 @@
 //! world, "a random general track" plays "10 to 20 minutes" after the last one
 //! finished. Music is not looped: a song plays through once and a delay follows (a
 //! song that is a loop has its repeats written into the file). Game music keeps playing while the game is
-//! paused. The wiki gives no tick values and no delay for the first track on
-//! joining a world; those come from the client's music manager (a 20 to 600
-//! tick menu range, a 12,000 to 24,000 tick game range, which is the wiki's 1
-//! to 30 seconds and 10 to 20 minutes, and a 100 tick starting delay), see
-//! AUDIT.md for which of these the wiki confirms.
+//! paused. The title screen's delay is the wiki's 20 to 600 game ticks (1 to
+//! 30 seconds); the game's 12,000 to 24,000 tick range (10 to 20 minutes) is
+//! the same span the wiki gives. The first piece after joining a world uses
+//! the same game delay as every later gap; the client's 100 tick starting delay
+//! is not used. See AUDIT.md for which of these the wiki confirms.
 
 use crate::musicdata::TRACKS;
 
@@ -21,10 +21,9 @@ pub type JavaRange = (u32, u32);
 
 /// "a random menu track starts playing after 1 to 30 seconds".
 pub const MENU_DELAY: JavaRange = (20, 600);
-/// "10 to 20 minutes" after the previous track finishes.
+/// "10 to 20 minutes" after the previous track finishes, and before the first
+/// piece after joining a world.
 pub const GAME_DELAY: JavaRange = (12_000, 24_000);
-/// The first game track after joining a world.
-pub const START_DELAY: u32 = 100;
 
 /// Sim ticks (vblanks) in a Java game tick.
 const VBLANKS_PER_JAVA_TICK: u32 = 3;

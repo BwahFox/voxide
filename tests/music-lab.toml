@@ -51,7 +51,7 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 16
 op = "lt"
-value = 4
+value = 11
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
@@ -124,7 +124,7 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 16
 op = "lt"
-value = 4
+value = 11
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
@@ -156,7 +156,7 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 16
 op = "lt"
-value = 4
+value = 11
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"

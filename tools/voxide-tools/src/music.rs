@@ -2,9 +2,9 @@
 //! `psx-audio-cook xa-encode` interleave them into `MUSIC<n>.XA` files and
 //! writes `game/src/musicdata.rs`.
 //!
-//! The pieces are rendered by `tools/loop-mixer` (a seeded sequence of loops
-//! with crossfades), so each is a finished stretch of music: the game plays one
-//! through and then waits, as Java does.
+//! The pieces are finished stretches of music (the Mulula pieces rendered by
+//! `tools/loop-mixer` from loops, the OpenGameArt tracks from finished tracks),
+//! so the game plays one through and then waits, as Java does.
 //!
 //! The manifest is blocks of `key = value` lines:
 //!
@@ -44,8 +44,8 @@ pub struct Manifest {
 
 /// Longest credit line the credits card fits.
 pub const CREDIT_COLUMNS: usize = 34;
-/// Credit lines the credits card has room for.
-pub const CREDIT_LINES: usize = 6;
+/// Music credit lines the credits card has room for.
+pub const CREDIT_LINES: usize = 16;
 
 /// Parse the manifest.
 pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
@@ -131,6 +131,11 @@ pub fn render_data(songs: &[Cooked], files: usize, credits: &[String]) -> String
     s.push_str("/// file and the length the scheduler plays it for.\n");
     s.push_str("pub struct Track {\n    #[allow(dead_code)] // the table\'s own documentation\n    pub name: &'static str,\n    pub file: u8,\n    pub channel: u8,\n    pub length_ms: u32,\n}\n\n");
     let _ = writeln!(s, "/// Song files on the disc.\npub const FILES: usize = {files};\n");
+    let _ = writeln!(s, "/// The song files on the disc, in file-number order.\npub const SONG_NAMES: [&str; FILES] = [");
+    for n in 1..=files {
+        let _ = writeln!(s, "    \"MUSIC{n}.XA\",");
+    }
+    s.push_str("];\n\n");
     let _ = writeln!(s, "pub const TRACKS: [Track; {}] = [", songs.len());
     for c in songs {
         let _ = writeln!(
@@ -254,6 +259,11 @@ file = b.wav
     fn manifest_refuses_what_the_card_cannot_show() {
         let long = MANIFEST.replace("CC BY 4.0", &"X".repeat(CREDIT_COLUMNS + 1));
         assert!(parse_manifest(&long).is_err());
+        let too_many = format!(
+            "[credits]\n{}[track]\nname = A\nfile = a.wav\n",
+            "line = X\n".repeat(CREDIT_LINES + 1)
+        );
+        assert!(parse_manifest(&too_many).is_err());
         assert!(parse_manifest("[track]\nname = A\nfile = a.wav").is_err()); // no credits
         assert!(parse_manifest("[credits]\nline = X\n[track]\nname = A").is_err()); // no file
         assert!(parse_manifest("[credits]\nline = X\n[track]\nbogus = 1").is_err());
@@ -273,6 +283,7 @@ file = b.wav
         ];
         let text = render_data(&cooked, 1, &["MUSIC: SOMEONE".to_string()]);
         assert!(text.contains("pub const FILES: usize = 1;"));
+        assert!(text.contains("pub const SONG_NAMES: [&str; FILES] = [\n    \"MUSIC1.XA\",\n];"));
         assert!(text.contains("Track { name: \"B\", file: 1, channel: 1, length_ms: 2000 },"));
         assert!(text.contains("pub const CREDITS: [&str; 1]"));
     }

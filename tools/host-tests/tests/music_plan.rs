@@ -30,7 +30,6 @@ fn game_delay_is_ten_to_twenty_minutes() {
         let d = delay_vblanks(GAME_DELAY, r);
         assert!((36_000..=72_000).contains(&d), "{d}");
     }
-    assert_eq!(START_DELAY * 3, 5 * SECOND);
 }
 
 #[test]
@@ -41,12 +40,14 @@ fn every_piece_can_be_picked_and_a_pick_stays_in_the_table() {
 }
 
 #[test]
-fn pieces_are_a_few_minutes_each_and_fit_the_interleave() {
+fn pieces_fit_the_interleave_and_their_lengths_are_playable() {
     for t in TRACKS.iter() {
         assert!(t.file >= 1 && t.file as usize <= FILES);
         assert!(t.channel < 4);
-        assert!((120_000..=200_000).contains(&t.length_ms), "{} {} ms", t.name, t.length_ms);
+        assert!((40_000..=300_000).contains(&t.length_ms), "{} {} ms", t.name, t.length_ms);
     }
+    assert_eq!(TRACKS.len(), 11);
+    assert_eq!(FILES, 3);
 }
 
 #[test]

@@ -191,6 +191,9 @@ Square marks or unmarks chunks (the footer shows `MARKED: n`), and Cross
 confirms the marked set (or just the highlighted chunk if none are marked).
 The chosen chunks' edits, chests and furnaces are cleared and the world reloads
 once, keeping edits in every other chunk. Circle goes back to the list or menu.
+When a chunk is generated again, any saved edit that matches the generated
+terrain is dropped automatically, so undoing a change back to the natural block
+does not leave an edit behind once the chunk reloads.
 
 ### Jukebox
 
@@ -241,15 +244,17 @@ bar.
 
 ## Credits
 
-The credited texture and sound assets are CC0 (public domain), the music is
-CC BY 4.0; game code is
-[GPL-2.0-or-later](LICENSE). `assets/pack/CREDITS.md` has
-the per-sound breakdown and the links; the short version:
+The credited texture and sound assets are CC0 (public domain); the music is
+seven CC0 OpenGameArt tracks plus four CC BY 4.0 Mulula VGM Loops pieces; game
+code is [GPL-2.0-or-later](LICENSE). `assets/pack/CREDITS.md` has the full
+breakdown and links; the short version:
 
 - **Music** is from Mulula VGM Loops, Simple Piano Music Vol 1 (Aranha, Melodia,
   Nulo, Pianeta, Side Label, Talher), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
-  <https://mululavgmloops.itch.io/>. The loops are arranged into four pieces
-  with crossfades and converted to XA-ADPCM; see "Music" below.
+  <https://mululavgmloops.itch.io/>, arranged into four pieces with crossfades,
+  plus seven CC0 OpenGameArt tracks by Brandon75689, Augmentality, Brandon
+  Morris, Écrivain, cynicmusic / The Cynic Project, and Tsorthan Grove; all are
+  converted to XA-ADPCM and credited on the credits card. See "Music" below.
 - **Block textures** are the "16x16 Block Texture Set" from OpenGameArt.
 - **Sound effects** come from [Kenney](https://kenney.nl) (Impact Sounds, RPG
   Audio, Interface Sounds) and from freesound.org, where the recordings are by
@@ -264,27 +269,32 @@ the sound bank is cooked to SPU-ADPCM by `tools/voxide-tools` (`convert-sfx`).
 
 ## Music
 
-The disc carries four pieces of two and a half to three minutes, streamed from
-the disc by the drive as XA-ADPCM (37.8 kHz stereo, about 29 MB). They follow
-Java: the title screen plays one a few seconds after it appears, the music stops
-when a world loads, the first piece comes five seconds after you join, then
-each piece is followed by 10 to 20 minutes of silence. The pause menu does not
-stop it. MUSIC VOLUME sits next to SFX VOLUME in MUSIC & SOUNDS and, like
-the other settings, reaches the memory card only with SAVE SETTINGS; at 0 nothing
-plays.
+The disc carries eleven pieces (about 25 minutes) streamed as XA-ADPCM (37.8
+kHz stereo, about 92 MB in three `MUSIC<n>.XA` files): four Mulula VGM Loops
+pieces and seven OpenGameArt tracks, some under two minutes and two under a
+minute played twice. They follow Java: the title screen plays one 1 to 30
+seconds after it appears, the music stops when a world loads, and in a world
+every piece is followed by 10 to 20 minutes of silence, the first one included.
+The pause menu does not stop it. MUSIC VOLUME sits next to SFX VOLUME in MUSIC
+& SOUNDS and, like the other settings, reaches the memory card only with SAVE
+SETTINGS; at 0 nothing plays.
 
-The pieces are made offline from six seamless loops by `tools/loop-mixer`: a
-seeded sequence of whole loops, each played one or two times, joined by 4 second
-equal-power crossfades, resampled to 37.8 kHz, turned down to -16 LUFS and
-dithered to 16 bits. The PS1
-drive decodes one XA stream at a time, so the overlap cannot happen at run
-time. `assets/music/tracks.txt` lists the pieces, the credits card lines and the
-exact `loop-mixer` command and seed; `make music MUSIC_SRC=<dir of pieces>
-PSX_AUDIO_COOK=<built psx-audio-cook>` cooks them into `assets/music/MUSIC1.XA`
-and `game/src/musicdata.rs`, which are committed (a fresh clone and CI build the disc
-from them, with no WAV). The loops themselves are not in the repo; `make music-check`
-with the same arguments cooks again and fails if a single committed byte changes.
-Swapping the music is a change to `tracks.txt`.
+The four Mulula pieces are made offline from six seamless loops by
+`tools/loop-mixer`: a seeded sequence of whole loops, each played one or two
+times, joined by 4 second equal-power crossfades, resampled to 37.8 kHz, turned
+down to -16 LUFS and dithered to 16 bits. The seven OpenGameArt pieces are
+finished tracks decoded with ffmpeg and levelled by `loop-mixer --tracks`;
+tracks shorter than a minute are repeated twice, and quiet tracks are turned up
+as well as loud ones down to -16 LUFS under a -1.7 dBTP true-peak limit. The
+PS1 drive decodes one XA stream at a time, so overlapping loops is done offline.
+`assets/music/tracks.txt` lists all the pieces, the credits card lines, the
+exact render commands, source hashes and licenses; `make music MUSIC_SRC=<dir
+of pieces> PSX_AUDIO_COOK=<built psx-audio-cook>` cooks them into
+`assets/music/MUSIC<n>.XA` and `game/src/musicdata.rs`, which are committed (a
+fresh clone and CI build the disc from them, with no WAV). The source masters
+are not in the repo; `make music-check` with the same arguments cooks again and
+fails if a single committed byte changes. Swapping the music is a change to
+`tracks.txt`.
 
 ## Provenance
 
