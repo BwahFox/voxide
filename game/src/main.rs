@@ -23,6 +23,7 @@ mod torchlab;
 mod blocks;
 mod bow;
 mod bstate;
+mod card_icon;
 mod cheat;
 mod controls;
 mod craft;

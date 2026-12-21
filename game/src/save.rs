@@ -1106,11 +1106,18 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if !exists && psx_mc::DATA_BLOCKS - used < need {
         return Err(McError::NoSpace);
     }
+    let icon = crate::card_icon::grass_block();
     if !part.is_empty() {
         let s = next[region] as usize - 1;
-        card.write_in_place(REGION_NAMES[region][s], FILE_TITLE, part)?;
+        crate::card_icon::write_in_place_with_icon(
+            card,
+            REGION_NAMES[region][s],
+            FILE_TITLE,
+            part,
+            &icon,
+        )?;
     }
-    card.write_in_place(target_name, FILE_TITLE, main)?;
+    crate::card_icon::write_in_place_with_icon(card, target_name, FILE_TITLE, main, &icon)?;
     unsafe { TARGET = target };
     Ok(())
 }
