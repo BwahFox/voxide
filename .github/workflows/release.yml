@@ -46,7 +46,7 @@ jobs:
           tag="v${version}"
           rm -rf dist-release && mkdir -p dist-release
           # PS1 package: clean build, no local system area or intro audio.
-          (cd release && zip -9 "../../dist-release/VoXide-${tag}-PS1.zip" voxide.bin voxide.cue README.txt)
+          (cd release && zip -9 "../dist-release/VoXide-${tag}-PS1.zip" voxide.bin voxide.cue README.txt)
           cp LICENSE "dist-release/PS1-LICENSE.txt"
           # PC package: native port + map editor.
           (cd pc/target/release && zip -9 "../../../dist-release/VoXide-${tag}-PC-linux-x86_64.zip" voxide-pc voxide-map-editor)
