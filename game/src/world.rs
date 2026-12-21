@@ -3080,10 +3080,13 @@ fn water_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
             // Java: a lava SOURCE becomes obsidian, flowing lava becomes cobble.
             let made = if nb == LAVA { OBSIDIAN } else { COBBLE };
             fluid_put(t, nx, y, nz, made);
-        } else if fluid_replaceable(nb) || water_level(nb) > next {
-            // `water_level` returns MAX+1 for non-water, so the second test only
-            // fires for a weaker flow we are now feeding better.
-            fluid_put(t, nx, y, nz, water_of_level(next));
+        } else {
+            let nl = water_level(nb);
+            if fluid_replaceable(nb) || (nl <= WATER_MAX_RUN && nl > next) {
+                // Only air/plants or a weaker water flow can be fed; never a
+                // solid block (water_level returns MAX+1 for those).
+                fluid_put(t, nx, y, nz, water_of_level(next));
+            }
         }
         k += 1;
     }
@@ -3123,8 +3126,11 @@ fn lava_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
         let nb = get(nx, y, nz);
         if is_water(nb) {
             fluid_put(t, nx, y, nz, COBBLE);
-        } else if fluid_replaceable(nb) || lava_level(nb) > next {
-            fluid_put(t, nx, y, nz, lava_of_level(next));
+        } else {
+            let nl = lava_level(nb);
+            if fluid_replaceable(nb) || (nl <= LAVA_MAX_RUN && nl > next) {
+                fluid_put(t, nx, y, nz, lava_of_level(next));
+            }
         }
         k += 1;
     }

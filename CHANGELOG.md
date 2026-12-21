@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Flowing water and lava no longer overwrite solid blocks sideways; they only spread into air/plants or replace a weaker flow of the same fluid. Water/lava contact reactions still make stone, cobble and obsidian.
 - Saved edits that match the seeded terrain again are dropped when their chunk is generated, freeing edit slots and shrinking the save. A placed/removed block that returns a cell to its original terrain no longer keeps a redundant edit after the chunk reloads.
 - Music now has eleven pieces: the four Mulula VGM Loops pieces are joined by seven CC0 OpenGameArt tracks (Cave Theme, Lost in the meadows, Bleeding Out, From Here to Where?, Crystal Cave, Dreams of a Silver Tower and Mysterious Ambience). Crystal Cave and Mysterious Ambience are both under a minute and play twice. The credits card now lists every track and artist alongside the Mulula credit.
 - The first piece in a world now waits the same 10 to 20 minutes as the gap between pieces, instead of starting five seconds after joining. The title screen still plays after 1 to 30 seconds.
