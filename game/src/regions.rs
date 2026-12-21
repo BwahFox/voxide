@@ -38,9 +38,6 @@ const WRONG_CARD: [&str; 3] = [
     "world. Please insert the card it was",
     "saved on and try again.",
 ];
-const WRITING: &str = "Writing to the Memory Card in Slot 1.";
-const LOADING: &str = "Loading from the Memory Card in Slot 1.";
-
 static mut NOTICE: [&str; 3] = [""; 3];
 static mut NOTICE_LEFT: u32 = 0;
 /// The last refused edit was past the region's edge, not a full store.
@@ -190,10 +187,7 @@ pub fn step(
     }
 }
 
-fn screen_frame(fb: &mut screen::Screen, font: &FontAtlas, what: &str, done: usize) {
-    // The loading screen repaints only its block and lower text after two
-    // frames; these messages change above that, so ask for every pixel.
-    loading::set_kind(loading::Kind::Load);
+fn screen_frame(fb: &mut screen::Screen, font: &FontAtlas, done: usize) {
     loading::draw(
         font,
         unsafe { &BLOCK_TEX },
@@ -202,19 +196,16 @@ fn screen_frame(fb: &mut screen::Screen, font: &FontAtlas, what: &str, done: usi
         world::load_stage(),
         interrupts::vblank_count(),
     );
-    for (i, line) in [what, "Do NOT remove the memory card!"].iter().enumerate() {
-        let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
-        crate::text_now(font, x, 24 + i as i16 * 12, line, (0xFF, 0xFF, 0xFF));
-    }
     draw_brightness_now();
     gpu::draw_sync();
     fb.swap();
 }
 
-/// Run the card job just begun to its end behind the message.
+/// Run the card job just begun to its end behind the save screen.
 fn write_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> save::Outcome {
+    loading::set_kind(loading::Kind::Save);
     loop {
-        screen_frame(fb, font, WRITING, save::progress() as usize);
+        screen_frame(fb, font, save::progress() as usize);
         if let Some(o) = save::pump() {
             return o;
         }
@@ -250,7 +241,8 @@ fn cross(
         notice(why(&kept));
         return;
     }
-    screen_frame(fb, font, LOADING, 0);
+    loading::set_kind(loading::Kind::Load);
+    screen_frame(fb, font, 0);
     if !save::load_edits(world::DIM_OVERWORLD, to) {
         notice(UNREADABLE);
         return;
@@ -336,7 +328,8 @@ pub fn leave_for(
             return false;
         }
     }
-    screen_frame(fb, font, LOADING, 0);
+    loading::set_kind(loading::Kind::Load);
+    screen_frame(fb, font, 0);
     if !save::load_edits(to, save::region()) {
         notice(UNREADABLE);
         return false;

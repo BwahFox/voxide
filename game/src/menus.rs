@@ -265,7 +265,7 @@ pub fn input(
         Kind::SaveWorld => {
             if let Some((player, day)) = world {
                 save::begin(player, *day);
-                unsafe { OPT_MSG = "SAVING - DO NOT REMOVE THE CARD" };
+                unsafe { OPT_MSG = "" };
             }
             Out::None
         }
@@ -276,7 +276,7 @@ pub fn input(
                 save::begin(player, *day);
                 unsafe {
                     QUIT_PENDING = true;
-                    OPT_MSG = "SAVING - DO NOT REMOVE THE CARD";
+                    OPT_MSG = "";
                 }
             }
             Out::None

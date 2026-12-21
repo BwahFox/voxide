@@ -3362,6 +3362,15 @@ fn main() {
             let mut rstick = state.sticks.right_centered();
             if save::busy() {
                 save_step(&mut pad, previous);
+                if menus::quit_ready() {
+                    break;
+                }
+                if save::busy() {
+                    present_saving(&mut fb, &font);
+                    previous = pad;
+                    frame = frame.wrapping_add(1);
+                    continue;
+                }
             }
             let go = menu == 0 && pad.pressed_since(previous, button::SELECT);
             regions::step(&mut player, go, day, &mut fb, &font);
@@ -4518,6 +4527,7 @@ fn reset_session() {
     equip::reset();
     grid::reset();
     menus::reset_session();
+    unsafe { SAVING_SCREEN = false };
     // The screens re-initialise themselves when opened; run those so nothing
     // is carried over in them either (the carried stack, the crafting output).
     inv::inventory_open_grid();
@@ -5465,6 +5475,34 @@ fn present_loading(fb: &mut screen::Screen, font: &FontAtlas, done: usize, total
     }
 }
 
+/// Whether the memory-card save screen owns the display for the current save.
+static mut SAVING_SCREEN: bool = false;
+
+/// One frame of a world save in progress: the loading screen's dirt backdrop
+/// and turning grass block, with the memory-card warning box and save progress.
+/// Immediate-mode, like `present_loading`, so it takes the display over from
+/// the pause menu until `save::pump` reports the outcome.
+#[optimize(size)]
+#[inline(never)]
+fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
+    if !unsafe { SAVING_SCREEN } {
+        settle_gpu();
+        loading::set_kind(loading::Kind::Save);
+        unsafe { SAVING_SCREEN = true };
+    }
+    loading::draw(
+        font,
+        unsafe { &BLOCK_TEX },
+        save::progress() as usize,
+        256,
+        world::load_stage(),
+        interrupts::vblank_count(),
+    );
+    draw_brightness_now();
+    gpu::draw_sync();
+    fb.swap();
+}
+
 /// Draw the front-end mark from flat pixel runs instead of textured quads.
 ///
 /// A scaled 8x8 atlas glyph is one large PS1 polygon. On silicon-accurate
@@ -5822,6 +5860,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
     *pad = menu_tree::during_save(previous);
     if let Some(o) = save::pump() {
         unsafe {
+            SAVING_SCREEN = false;
             OPT_MSG = match &o {
                 save::Outcome::Saved => "SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
@@ -13074,19 +13113,6 @@ static mut OPT_MSG: &str = "";
 #[optimize(size)] // menus pause the sim: its bytes are worth more than its cycles
 fn draw_options(font: &FontAtlas) {
     menus::draw(&controls::Listed, font);
-    if save::busy() {
-        // The save runs a card frame per game frame: show it moving.
-        rect(60, 182, 200, 4, 40, 40, 40);
-        rect(
-            60,
-            182,
-            (200 * save::progress() / 256) as i16,
-            4,
-            0x70,
-            0xE0,
-            0x70,
-        );
-    }
 }
 
 /// Rain streaks: short vertical lines at fixed columns, animated downward.
