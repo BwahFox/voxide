@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.5.0
+VoXide Deluxe (PSX)  -  v0.5.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,18 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.5.0:
+New in v0.5.1:
+- RESET CHUNK... can protect chunks with Triangle (`[P]`); protected chunks
+  are skipped when marking or resetting, and saves now use format v20.
+- Saves check the exact free memory-card space first: a full card leaves the
+  old save intact and SAVE SETTINGS reports MEMORY CARD FULL.
+- A failed or stalled soundtrack stream shows REINSERT GAME DISC in the HUD,
+  title and jukebox and retries until the game disc is back.
+- The jukebox lists the soundtrack only when the game disc is inserted, shows
+  only audio-CD tracks for an audio CD, and shows INSERT DISC for an empty tray.
+- Fixed GitHub release packaging so the downloads publish.
+
+Includes the v0.5.0 additions:
 - Eleven-piece soundtrack: the four Mulula VGM Loops pieces plus seven CC0
   OpenGameArt tracks (Crystal Cave and Mysterious Ambience play twice).
   The title screen starts music immediately; in a world every piece waits the
