@@ -4886,25 +4886,29 @@ const SPLASHES: [&str; 13] = [
     "LOADS IN ONE BAR!",
 ];
 
-/// The splash, tilted and pulsing like the original. The font cannot rotate,
-/// so the line climbs a pixel every couple of characters -- a stair that
-/// reads as the classic slant at 320x240 -- and pulses between two yellows.
+/// The splash, tilted and pulsing like the original, with each letter riding
+/// a travelling sine wave (the Sonic 3D Blast level-select bounce). The font
+/// cannot rotate, so the line still climbs a stair that reads as the slant at
+/// 320x240, and the tint pulses between two yellows.
+#[inline(never)]
+#[optimize(size)]
 fn draw_splash_now(font: &FontAtlas, t: u32) {
     let sp = SPLASHES[(t / 300) as usize % SPLASHES.len()];
     let n = sp.len() as i16;
-    let bob = ((t / 20) % 2) as i16;
     let col = if (t / 10) % 2 == 0 {
         (0xFF, 0xFF, 0x40)
     } else {
         (0xD8, 0xD8, 0x20)
     };
     let x0 = SCREEN_W as i16 - 14 - n * 8;
-    let y0 = 92 + bob;
+    let y0 = 92i16;
     let mut i = 0i16;
     while i < n {
         let ch = &sp[i as usize..i as usize + 1];
         let x = x0 + i * 8;
-        let y = y0 - (i * 2) / 3;
+        let phase = (t.wrapping_mul(64).wrapping_add(i as u32 * 300) & 0x0FFF) as u16;
+        let wave = ((sincos::sin_q12(phase) * 3) >> 12) as i16;
+        let y = y0 - (i * 2) / 3 + wave;
         text_now(font, x + 1, y + 1, ch, (0x30, 0x30, 0x08));
         text_now(font, x, y, ch, col);
         i += 1;
