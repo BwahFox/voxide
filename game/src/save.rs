@@ -818,8 +818,8 @@ fn serialize(p: &Player, day: u32) -> usize {
 // card's directory a frame per game frame, then `plan` runs the format, write
 // and delete against the staged copy in RAM, then one planned frame goes to
 // the card per game frame, with the commit waits counted in vblanks (not
-// spun) between them. The menu keeps drawing, polling and animating its
-// progress bar throughout.
+// spun) between them. The memory-card saving screen (the loading cube and
+// warning box) draws and animates its progress bar throughout.
 
 /// A format leaves no old entries to delete. On an already formatted
 /// card the same allowance covers every old directory entry, even if

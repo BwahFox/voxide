@@ -1,5 +1,6 @@
 //! The loading screen: a darkened dirt backdrop, a slowly turning grass block,
-//! two status lines that name the work in progress, and a thin progress bar.
+//! two status lines that name the work in progress (or a white memory-card
+//! message box with the save/load warning), and a thin progress bar.
 //!
 //! Everything comes from VoXide's own block atlas (`tex.rs`), so no outside art
 //! is involved. It runs between world-generation steps with no ordering table
@@ -30,6 +31,8 @@ use crate::world::LoadStage;
 pub enum Kind {
     /// Boot and NEW WORLD: the ring is built from nothing.
     Generate,
+    /// A saved world is written to the memory card.
+    Save,
     /// A saved world is read back.
     Load,
     /// A portal into the Inferno.
@@ -101,12 +104,19 @@ const BLOCK_RECT: Dirty = Dirty {
     w: 96,
     h: 96,
 };
-/// The two text lines and the bar.
-const TEXT_RECT: Dirty = Dirty {
-    x: 48,
+/// The message area and the bar. Two 160-wide pieces keep the dirt quad's
+/// texture coordinates inside a byte and their corners on tile lines.
+const LOWER_LEFT: Dirty = Dirty {
+    x: 0,
     y: 128,
-    w: 224,
-    h: 48,
+    w: 160,
+    h: 64,
+};
+const LOWER_RIGHT: Dirty = Dirty {
+    x: 160,
+    y: 128,
+    w: 160,
+    h: 64,
 };
 
 /// Dirt over `r`: one textured quad whose texture window wraps the 16x16 tile,
@@ -164,7 +174,8 @@ fn draw_backdrop(bt: &BlockTex) {
         );
     } else {
         dirt(mat, &BLOCK_RECT);
-        dirt(mat, &TEXT_RECT);
+        dirt(mat, &LOWER_LEFT);
+        dirt(mat, &LOWER_RIGHT);
     }
 }
 
@@ -298,9 +309,38 @@ fn centred(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
     text_now(font, x, y, text, color);
 }
 
+/// Memory-card operations show a white message box with the Minecraft-style
+/// warning instead of the plain loading status. The header and warning each
+/// wrap to two lines so the box keeps margins on a 40-column screen.
+fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    match kind {
+        Kind::Save => Some((
+            "Saving world to",
+            "Memory Card Slot 1...",
+            "Do NOT turn off the system",
+            "or remove the Memory Card!",
+        )),
+        Kind::Load => Some((
+            "Loading world from",
+            "Memory Card Slot 1...",
+            "Do NOT turn off the system",
+            "or remove the Memory Card!",
+        )),
+        _ => None,
+    }
+}
+
+/// Text without the dark drop shadow, for the white message box.
+#[optimize(size)]
+fn centred_plain(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
+    let x = SCREEN_W / 2 - (font.text_width(text) / 2) as i16;
+    text_now(font, x, y, text, color);
+}
+
 fn title(kind: Kind) -> &'static str {
     match kind {
         Kind::Generate => "GENERATING WORLD",
+        Kind::Save => "SAVING WORLD",
         Kind::Load => "LOADING WORLD",
         Kind::Inferno => "ENTERING THE INFERNO",
         Kind::Void => "ENTERING THE VOID",
@@ -342,10 +382,21 @@ pub fn draw(
 
     let total = total.max(1);
     let done = done.min(total);
-    centred(font, 132, title(unsafe { KIND }), (0x80, 0x80, 0x80));
-    centred(font, 146, stage_line(stage), (0x5A, 0x5A, 0x5A));
+    let kind = unsafe { KIND };
+    let card = card_lines(kind);
+    if let Some((head1, head2, warn1, warn2)) = card {
+        rect_now(48, 130, 224, 44, 0xF8, 0xF8, 0xF8);
+        centred_plain(font, 133, head1, (0x18, 0x18, 0x20));
+        centred_plain(font, 143, head2, (0x18, 0x18, 0x20));
+        centred_plain(font, 153, warn1, (0x18, 0x18, 0x20));
+        centred_plain(font, 163, warn2, (0x18, 0x18, 0x20));
+    } else {
+        centred(font, 132, title(kind), (0x80, 0x80, 0x80));
+        centred(font, 146, stage_line(stage), (0x5A, 0x5A, 0x5A));
+    }
     let x = SCREEN_W / 2 - BAR_W / 2;
-    draw_bar(x, 164, (done * BAR_W as usize / total) as i16);
+    let bar_y = if card.is_some() { 182 } else { 164 };
+    draw_bar(x, bar_y, (done * BAR_W as usize / total) as i16);
     release_window();
 }
 
