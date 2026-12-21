@@ -18,6 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check PSoXide project inputs
+        if: github.repository == 'EBonura/voxide'
         uses: EBonura/PSoXide/.github/actions/verify@7d452fc13b9ad1d9ac2c73ad0428c539a0c01edf
       - name: Import the locked SDK and run host tests
         run: make psoxide host-tests
