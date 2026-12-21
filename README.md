@@ -338,6 +338,11 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**0.5.1**: chunk protection in `RESET CHUNK...` (`Triangle` toggles `[P]`),
+exact memory-card space preflight with `MEMORY CARD FULL` feedback, a
+`REINSERT GAME DISC` failsafe when soundtrack streaming fails, and a
+disc-aware jukebox; saves now use format v20 (older saves still load).
+
 **0.5.0**: eleven-piece soundtrack with seven CC0 OpenGameArt tracks and random
 title splashes with a travelling wave; title music starts immediately; the
 first world piece waits the standard 10–20 minutes; saved edits that match

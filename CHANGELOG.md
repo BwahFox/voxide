@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 | 2026-12-21
+
+- OPTIONS > GAMEPLAY > RESET CHUNK... can now protect loaded chunks: Triangle toggles `[P]` on a chunk, and protected chunks are skipped when marking or resetting. Save format is now v20; older saves load with nothing protected.
+- Saving preflights the exact extra memory-card blocks needed (including growth of an existing world save and its region parts) before staging any writes. A full card leaves the old save intact, and SAVE SETTINGS reports `MEMORY CARD FULL` instead of a generic failure.
+- If soundtrack XA streaming fails to start or the drive head stalls, the game shows `REINSERT GAME DISC` in the HUD, title screen and jukebox and retries; the prompt clears on a successful stream, stop, or title/world transition.
+- The jukebox picker checks the disc in the drive: the built-in soundtrack is listed only with the game disc inserted, only audio-CD tracks are shown for an audio CD, and an empty tray shows `INSERT DISC`.
+- The PC port reads and writes v20 saves, and a world save that would grow past a full card reports `Full` without touching the existing save.
+- Fixed GitHub release packaging so the PS1 and PC archives publish correctly.
+
 ## 0.5.0 | 2026-12-21
 
 - The title screen starts its music immediately instead of waiting 1 to 30 seconds.
