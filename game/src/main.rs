@@ -1341,7 +1341,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 896; // 1024 before signs needed the RAM; overflow draws flat
+const MAX_AO_QUADS: usize = 768; // 1024, then 896 for signs; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
