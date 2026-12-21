@@ -3,6 +3,23 @@
 Voxide Deluxe is a mod of VoXide by Bonnie Studios: a Minecraft-style survival
 sandbox for the PlayStation 1, written in Rust on top of the PSoXide SDK.
 
+## Goal
+
+Voxide Deluxe is a fork of VoXide focused on save-file longevity. The main
+constraint of Minecraft-style games on the PS1 is that there is not enough RAM
+to hold the whole world, so the best you can do is store the active chunks plus
+the edits on top of them.
+
+Voxide Deluxe aims to get the most out of the limited number of edits that fit
+in RAM and on the memory card. Most changes here are related to that goal, with
+the occasional new feature or two.
+
+4,096 edits might not sound like much, but with careful resource management it
+goes a long way. Remember to reset chunks once you are done with any builds in
+them.
+
+## Technical details
+
 The world is chunked and streamed. Chunks are 16x16x64 and recentre on the
 player as you walk, so it never runs out. Terrain comes from seeded fixed-point
 noise, which gives biomes, caves, ore banded by depth, lava pockets and a sea
