@@ -12,6 +12,13 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | --- | --- |
 | 0.4.1 (ac39270) | 166 KB |
 | Block states, shapes, redstone, bow, edit store | 37,800 B |
+| 0.5.1 | 10,856 B |
+| 0.5.1 + face/AO arena trim (2026-12-21) | 41,624 B |
+
+The 2026-12-21 trim keeps the same gameplay limits: `MAX_FACES` 3000 -> 2048 (still
+68% above the 1,219-face survey maximum), the shared face arena 1280 -> 1248 faces per
+pool slot (still fits a ring of survey-maximum chunks plus the streaming reserve), and
+`MAX_AO_QUADS` 896 -> 768 (faces past the budget draw flat, as before).
 
 The edit store is the biggest single item (51 KB for 4,096 edits, against 11 KB for the old log). The
 lab discs (block-lab and friends) overflow `.bss` with the profile-ordered layout and are built with

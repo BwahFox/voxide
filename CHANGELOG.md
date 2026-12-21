@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- PS1: trimmed the per-chunk face scratch ceiling (3000 -> 2048), the shared face arena (1280 -> 1248 faces per pool slot) and the AO packet pool (896 -> 768), raising free RAM in the shipping link from 10,856 B to 41,624 B without changing the gameplay limits; AO faces past the budget still draw flat.
+
 ## 0.5.1 | 2026-12-21
 
 - OPTIONS > GAMEPLAY > RESET CHUNK... can now protect loaded chunks: Triangle toggles `[P]` on a chunk, and protected chunks are skipped when marking or resetting. Save format is now v20; older saves load with nothing protected.

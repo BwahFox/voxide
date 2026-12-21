@@ -60,7 +60,7 @@ const CHUNK_VOL: usize = CWU * CWU * CHU; // 16384
 pub const GRID: i32 = 5; // 5x5 loaded ring (~80 blocks)
 const GRIDU: usize = 5;
 const NCHUNKS: usize = GRIDU * GRIDU; // 25  GRID fits RAM but boots slow -- needs a screen.
-const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
+const MAX_FACES: usize = 2048; // 68% over the 1,219-face survey max, plus sea-floor headroom
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
 // 14,337 bytes a chunk whatever it held.
@@ -207,13 +207,14 @@ const NO_SLOT: u16 = u16::MAX;
 /// ~20% full (48-chunk survey: mean 643 faces, p90 993, max 1219).
 ///
 /// ARENA_PER_SLOT is a budget, not a per-chunk cap: one chunk may still use up
-/// to MAX_FACES as long as the ring's total fits. At 1280 a ring where every
-/// chunk hit the survey maximum still fits. Past that, arena_alloc compacts and
-/// then truncates the mesh (the same failure the fixed slots have at MAX_FACES).
+/// to MAX_FACES as long as the ring's total fits. At 1248 a ring where every
+/// chunk hit the survey maximum (and the streaming reserve slot is live too)
+/// still fits. Past that, arena_alloc compacts and then truncates the mesh (the
+/// same failure the fixed slots have at MAX_FACES).
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
 } else {
-    1280
+    1248
 };
 const ARENA_FACES: usize = POOL * ARENA_PER_SLOT;
 static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];
