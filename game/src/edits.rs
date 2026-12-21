@@ -16,6 +16,10 @@
 //! chunk drops any saved edit that already matches the freshly generated
 //! terrain, freeing its slot and its bytes on the card.
 //!
+//! A chunk can also be marked protected: a safeguard for RESET CHUNK, so a
+//! valued build is not erased by accident. The flag is saved with the chunk
+//! and survives reloads; the reset screen can remove it.
+//!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
 /// Edits held at once.
@@ -28,6 +32,9 @@ const CK_SLOTS: usize = 2 * CHUNKS;
 /// The card record sizes: a chunk header, then a record per edit.
 pub const CHUNK_REC: usize = 7;
 pub const EDIT_REC: usize = 3;
+/// Top bit of a chunk's edit count: this chunk is protected from RESET CHUNK.
+/// The count itself never exceeds `CAP` (4,096), so the bit is free.
+const PROTECTED: u16 = 0x8000;
 
 pub struct Edits {
     // Edits grouped by chunk, in chunk-allocation order, each chunk sorted by
@@ -45,6 +52,8 @@ pub struct Edits {
     cz: [i16; CHUNKS],
     dim: [u8; CHUNKS],
     start: [u16; CHUNKS],
+    /// Edits in the chunk, with `PROTECTED` in the top bit when the chunk is
+    /// flagged so RESET CHUNK leaves it alone.
     cnt: [u16; CHUNKS],
     nck: usize,
     // Open-addressed index of chunks by position (value = index + 1, 0 empty).
@@ -130,11 +139,16 @@ impl Edits {
         Some(c)
     }
 
+    #[inline]
+    fn edits_in(&self, c: usize) -> usize {
+        (self.cnt[c] & !PROTECTED) as usize
+    }
+
     /// Find `cell` in chunk `ck`'s sorted run: its array position, or the
     /// position where a new edit belongs.
     fn find_cell(&self, ck: usize, cell: u16) -> (usize, bool) {
         let base = self.start[ck] as usize;
-        let (mut lo, mut hi) = (base, base + self.cnt[ck] as usize);
+        let (mut lo, mut hi) = (base, base + self.edits_in(ck));
         while lo < hi {
             let mid = (lo + hi) / 2;
             let v = self.cell[mid];
@@ -228,6 +242,8 @@ impl Edits {
     /// `keep(cell, block)` returns false for an edit that already matches the
     /// terrain. Drops those entries, their bytes on the card, and an emptied
     /// chunk header; returns the number dropped.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn sync_chunk<F: FnMut(u16, u8) -> bool>(
         &mut self,
         dim: u8,
@@ -239,7 +255,7 @@ impl Edits {
             return 0;
         };
         let start = self.start[ck] as usize;
-        let count = self.cnt[ck] as usize;
+        let count = self.edits_in(ck);
         let mut kept = 0usize;
         let mut i = 0usize;
         while i < count {
@@ -280,15 +296,40 @@ impl Edits {
     /// Edits held in one chunk, for the reset-chunk confirmation.
     pub fn count_chunk(&self, dim: u8, cx: i32, cz: i32) -> usize {
         self.find_chunk(cx, cz, dim)
-            .map_or(0, |c| self.cnt[c] as usize)
+            .map_or(0, |c| self.edits_in(c))
+    }
+
+    /// Is this chunk protected from RESET CHUNK?
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn is_protected(&self, dim: u8, cx: i32, cz: i32) -> bool {
+        self.find_chunk(cx, cz, dim)
+            .is_some_and(|c| self.cnt[c] & PROTECTED != 0)
+    }
+
+    /// Set or clear the protection flag on a chunk that is in the store.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn set_protected(&mut self, dim: u8, cx: i32, cz: i32, protect: bool) -> bool {
+        let Some(c) = self.find_chunk(cx, cz, dim) else {
+            return false;
+        };
+        if protect {
+            self.cnt[c] |= PROTECTED;
+        } else {
+            self.cnt[c] &= !PROTECTED;
+        }
+        true
     }
 
     /// Remove every edit in one chunk and return how many were freed.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn clear_chunk(&mut self, dim: u8, cx: i32, cz: i32) -> usize {
         let Some(c) = self.find_chunk(cx, cz, dim) else {
             return 0;
         };
-        let count = self.cnt[c] as usize;
+        let count = self.edits_in(c);
         if count == 0 {
             return 0;
         }
@@ -351,7 +392,7 @@ impl Edits {
             return;
         };
         let s = self.start[c] as usize;
-        let e = s + self.cnt[c] as usize;
+        let e = s + self.edits_in(c);
         let mut i = s;
         while i < e {
             let idx = self.cell[i] as usize;
@@ -369,7 +410,7 @@ impl Edits {
     ) {
         let mut c = 0;
         while c < self.nck {
-            let count = self.cnt[c] as usize;
+            let count = self.edits_in(c);
             f(
                 self.dim[c],
                 self.cx[c] as i32,
@@ -391,7 +432,7 @@ impl Edits {
         let mut c = 0;
         while c < self.nck {
             let s = self.start[c] as usize;
-            let e = s + self.cnt[c] as usize;
+            let e = s + self.edits_in(c);
             let mut i = s;
             while i < e {
                 let idx = self.cell[i] as i32;
@@ -429,10 +470,10 @@ impl Edits {
             out[at] = self.dim[c];
             put16(out, at + 1, self.cx[c] as u16);
             put16(out, at + 3, self.cz[c] as u16);
-            put16(out, at + 5, self.cnt[c]);
+            put16(out, at + 5, self.edits_in(c) as u16);
             at += CHUNK_REC;
             let s = self.start[c] as usize;
-            let e = s + self.cnt[c] as usize;
+            let e = s + self.edits_in(c);
             let mut i = s;
             while i < e {
                 put16(out, at, self.cell[i]);
@@ -531,11 +572,16 @@ impl Edits {
     /// one block joined (version 14). A record is a cell u16 and a block u8; a
     /// run sets the cell's top bit and adds the length less one. A run stands
     /// for two or more edits in 4 bytes, so this is never longer than
-    /// `write_card`, and it packs in place: `out` needs no scratch.
+    /// `write_card`, and it packs in place: `out` needs no scratch. From save
+    /// version 20 the chunk's record count carries the protected flag in its
+    /// top bit.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn write_packed(&self, out: &mut [u8]) -> usize {
         let end = self.write_card(out);
         let cell = |o: &[u8], at: usize| o[at] as u16 | (o[at + 1] as u16) << 8;
         let (mut src, mut dst) = (2, 2);
+        let mut c = 0usize;
         while src < end {
             let n = cell(out, src + 5) as usize;
             out.copy_within(src..src + 5, dst);
@@ -585,19 +631,28 @@ impl Edits {
                 records += 1;
                 i += len;
             }
+            if self.cnt[c] & PROTECTED != 0 {
+                records |= PROTECTED;
+            }
             out[count_at] = records as u8;
             out[count_at + 1] = (records >> 8) as u8;
             src += n * EDIT_REC;
+            c += 1;
         }
         dst
     }
 
-    /// Walk the bytes of `write_packed`, calling `f(dim, x, y, z, block)` for
-    /// each edit: their length, or None if they are short, out of range, hold
-    /// more than the store does, or `f` refuses one.
-    fn walk_packed<F: FnMut(u8, i32, i32, i32, u8) -> bool>(
+    /// Walk the bytes of `write_packed`, reading the edits into `edits` when
+    /// given: their length, or None if they are short, out of range, hold more
+    /// than the store does, or `edits` runs out of room. The protected flag
+    /// rides in the top bit of the chunk's record count (save version 20);
+    /// older files have that bit clear.
+    #[inline(never)]
+    #[optimize(size)]
+    fn walk_packed(
         src: &[u8],
-        mut f: F,
+        mut edits: Option<&mut Edits>,
+        fix: fn(u8) -> u8,
     ) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -612,10 +667,21 @@ impl Edits {
             let dim = *src.get(at)?;
             let cx = get16(at + 1)? as i16 as i32;
             let cz = get16(at + 3)? as i16 as i32;
-            let records = get16(at + 5)?;
+            let raw_records = get16(at + 5)?;
+            let records = raw_records & !PROTECTED;
+            let protected = raw_records & PROTECTED != 0;
             at += CHUNK_REC;
             if dim > 2 {
                 return None;
+            }
+            if protected {
+                if let Some(e) = edits.as_deref_mut() {
+                    let c = match e.find_chunk(cx, cz, dim) {
+                        Some(c) => c,
+                        None => e.add_chunk(cx, cz, dim)?,
+                    };
+                    e.cnt[c] |= PROTECTED;
+                }
             }
             let mut r = 0;
             while r < records {
@@ -632,11 +698,14 @@ impl Edits {
                 if first + len > 64 * 256 || total > CAP {
                     return None;
                 }
-                for idx in first..first + len {
-                    let x = cx * 16 + (idx & 15) as i32;
-                    let z = cz * 16 + ((idx >> 4) & 15) as i32;
-                    if !f(dim, x, (idx >> 8) as i32, z, b) {
-                        return None;
+                if let Some(e) = edits.as_deref_mut() {
+                    let b = fix(b);
+                    for idx in first..first + len {
+                        let x = cx * 16 + (idx & 15) as i32;
+                        let z = cz * 16 + ((idx >> 4) & 15) as i32;
+                        if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                            return None;
+                        }
                     }
                 }
                 r += 1;
@@ -647,13 +716,17 @@ impl Edits {
     }
 
     /// `validate_card` for the packed layout.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn validate_packed(src: &[u8]) -> Option<usize> {
-        Self::walk_packed(src, |_, _, _, _, _| true)
+        Self::walk_packed(src, None, |b| b)
     }
 
     /// `read_card` for the packed layout.
-    pub fn read_packed<F: Fn(u8) -> u8>(&mut self, src: &[u8], fix: F) -> Option<usize> {
-        Self::walk_packed(src, |d, x, y, z, b| self.record(d, x, y, z, fix(b)))
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn read_packed(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
+        Self::walk_packed(src, Some(self), fix)
     }
 }
 
@@ -871,6 +944,31 @@ mod tests {
         let mut back = Box::new(Edits::new());
         assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
         e.for_each(|d, x, y, z, blk| assert_eq!(back.get(d, x, y, z), Some(blk)));
+    }
+
+    #[test]
+    fn protected_chunks_round_trip() {
+        let mut e = Box::new(Edits::new());
+        e.record(0, 4, 10, 4, 3);
+        e.record(0, 5, 10, 5, 7);
+        e.record(0, 20, 10, 20, 6);
+        assert!(e.set_protected(0, 0, 0, true));
+        assert!(e.is_protected(0, 0, 0));
+        assert!(!e.is_protected(0, 1, 1));
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert!(back.is_protected(0, 0, 0));
+        assert!(!back.is_protected(0, 1, 1));
+        assert_eq!(back.get(0, 20, 10, 20), Some(6));
+        assert_eq!(back.clear_chunk(0, 1, 1), 1);
+        assert_eq!(back.chunks(), 1);
+        assert!(back.set_protected(0, 0, 0, false));
+        assert!(!back.is_protected(0, 0, 0));
+        assert!(back.record(0, 4, 10, 4, 9));
+        assert_eq!(back.get(0, 4, 10, 4), Some(9));
     }
 
     #[test]

@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 19;
+const VERSION: u16 = 20;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -136,6 +136,8 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // are sorted and run-joined (edits.rs, write_packed).
 // Version 19 appends the sign section after the edits: count u8, then each
 // used sign as slot u8, length u8 and that many ASCII bytes.
+// Version 20 stores each packed chunk's protected flag in the top bit of its
+// edit-record count (edits.rs); older saves have that bit clear.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -1668,6 +1670,8 @@ fn clear_containers() {
 }
 
 /// Apply the loaded edits to the world (raw sets + one remesh per chunk).
+#[inline(never)]
+#[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 pub fn apply_edits() {
     let dim = crate::world::dimension();
     unsafe {

@@ -6016,6 +6016,8 @@ fn reset_chunk_select(
         sfx::tick();
         music::tick();
         let pad = poll_pad().buttons;
+        let (sel_cx, sel_cz, _) = unsafe { *list.get_unchecked(sel) };
+        let sel_protected = unsafe { EDITS.is_protected(dim, sel_cx, sel_cz) };
         if confirm {
             if pad.pressed_since(prev, button::CIRCLE) {
                 confirm = false;
@@ -6035,11 +6037,19 @@ fn reset_chunk_select(
         } else if pad.pressed_since(prev, button::DOWN) {
             sel = (sel + 1) % n;
             sfx::blip();
+        } else if pad.pressed_since(prev, button::TRIANGLE) {
+            unsafe { EDITS.set_protected(dim, sel_cx, sel_cz, !sel_protected) };
+            mask &= !(1u32 << sel);
+            sfx::blip();
         } else if pad.pressed_since(prev, button::SQUARE) {
-            mask ^= 1u32 << sel;
+            if !sel_protected {
+                mask ^= 1u32 << sel;
+            }
             sfx::blip();
         } else if pad.pressed_since(prev, button::CROSS) {
-            confirm = true;
+            if !sel_protected {
+                confirm = true;
+            }
             sfx::blip();
         }
         prev = pad;
@@ -6121,11 +6131,14 @@ fn reset_chunk_select(
                     rect_now(24, y - 2, 272, 11, 0x40, 0x70, 0xE0);
                 }
                 let mut ln = 0usize;
-                if mask & (1u32 << idx) != 0 {
-                    push_bytes(&mut row_buf, &mut ln, b"[X] ");
+                let prefix: &[u8] = if unsafe { EDITS.is_protected(dim, cx, cz) } {
+                    b"[P] "
+                } else if mask & (1u32 << idx) != 0 {
+                    b"[X] "
                 } else {
-                    push_bytes(&mut row_buf, &mut ln, b"[ ] ");
-                }
+                    b"[ ] "
+                };
+                push_bytes(&mut row_buf, &mut ln, prefix);
                 push_bytes(&mut row_buf, &mut ln, b"CHUNK ");
                 push_i32(&mut row_buf, &mut ln, cx);
                 push_bytes(&mut row_buf, &mut ln, b",");
@@ -6161,7 +6174,7 @@ fn reset_chunk_select(
             } else if n > ROWS {
                 immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
             }
-            immediate_text(font, 204, "SQUARE: MARK  X: RESET  O: BACK", white);
+            immediate_text(font, 204, "SQUARE:MARK X:RESET TRI:PROTECT O:BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();
@@ -6222,16 +6235,18 @@ fn reset_chunks_now(
     while i < n {
         if mask & (1u32 << i) != 0 {
             let (cx, cz, _) = unsafe { *list.get_unchecked(i) };
-            unsafe {
-                EDITS.for_chunk(dim, cx, cz, |_, _, _, b| {
-                    if bstate::is_sign(b) {
-                        sign::free_slot(bstate::sign_slot(b));
-                    }
-                });
-            }
-            if unsafe { EDITS.clear_chunk(dim, cx, cz) } > 0 {
-                remove_chunk_containers(dim, cx, cz);
-                chunks += 1;
+            if !unsafe { EDITS.is_protected(dim, cx, cz) } {
+                unsafe {
+                    EDITS.for_chunk(dim, cx, cz, |_, _, _, b| {
+                        if bstate::is_sign(b) {
+                            sign::free_slot(bstate::sign_slot(b));
+                        }
+                    });
+                }
+                if unsafe { EDITS.clear_chunk(dim, cx, cz) } > 0 {
+                    remove_chunk_containers(dim, cx, cz);
+                    chunks += 1;
+                }
             }
         }
         i += 1;
