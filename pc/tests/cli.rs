@@ -145,3 +145,78 @@ fn wrong_sized_card_is_rejected_cleanly() {
     assert!(err.contains("must be exactly 131072 bytes"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn editor_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_voxide-map-editor")
+}
+
+fn run_bin(bin: &str, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(bin).args(args).output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn map_editor_paints_saves_and_loads_a_card_world() {
+    let dir = temp_dir("editor");
+    let card = dir.join("map.mcd");
+    let payload = dir.join("map.voxs");
+    let card_s = card.to_str().unwrap();
+    let payload_s = payload.to_str().unwrap();
+    let (ok, out, err) = run_bin(
+        editor_bin(),
+        &[
+            "--card",
+            card_s,
+            "--seed",
+            "0",
+            "--name",
+            "EDITOR",
+            "--paint",
+            "10,10,STONE",
+            "--paint",
+            "12,10,LUMISTONE",
+            "--save",
+            "--payload",
+            payload_s,
+        ],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("SAVED SLOT 01"), "{out}");
+    assert_eq!(std::fs::metadata(&card).unwrap().len() as usize, 131072);
+
+    let payload_bytes = std::fs::read(&payload).unwrap();
+    let mut cf = voxide_pc::card::CardFile::open(&card).unwrap();
+    cf.validate().unwrap();
+    let ws = voxide_pc::save::load_world(&mut cf, 0).unwrap();
+    assert_eq!(voxide_pc::save::clean_name_str(&ws.name), "EDITOR");
+    assert_eq!(ws.edits.len(), 2);
+    let mut pws = voxide_pc::save::load_payload_file(&payload).unwrap();
+    assert_eq!(pws.edits.len(), 2);
+    assert_eq!(pws.dragon_slain, false);
+    // The save is a normal VOXS v19 payload and loads back into the editor's
+    // card image under the expected PS1 filename.
+    let list = cf.list().unwrap();
+    assert!(list.iter().any(|e| e.name() == "BESLES-00000VOXIDE01"));
+    // Load it headlessly in the editor to exercise the load path too.
+    let shot = dir.join("loaded.ppm");
+    let (ok, out, err) = run_bin(
+        editor_bin(),
+        &[
+            "--card",
+            card_s,
+            "--load-slot",
+            "1",
+            "--shot",
+            shot.to_str().unwrap(),
+            "--frames",
+            "1",
+        ],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(shot.exists());
+    let _ = pws.dragon_slain;
+}

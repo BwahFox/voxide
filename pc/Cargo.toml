@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "voxide-pc"
 path = "src/main.rs"
 
+[[bin]]
+name = "voxide-map-editor"
+path = "src/bin/map_editor.rs"
+
 [dependencies]
 psx-math = { path = "../.psoxide/sdk/crates/psx-math" }
 psx-mc = { path = "../.psoxide/sdk/crates/psx-mc", default-features = false }

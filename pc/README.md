@@ -76,6 +76,45 @@ and hotbar, chests, furnaces, survival stats, day/night, the title/menu/load
 screens and settings profile. Mobs, full redstone/farming/fire/TNT simulation,
 music playback and the intro are not fully ported yet.
 
+## Map editor
+
+The crate also builds a native GUI map editor, `voxide-map-editor`, for making
+VoXide maps without playing:
+
+```bash
+make pc-map-editor
+pc/target/release/voxide-map-editor --card map.mcd --seed 0
+```
+
+The editor shows the world top-down using the game's block textures and edits
+the same VOXS v19 edit list as the game, so saved maps load directly on PS1 or
+PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
+seed + edits, exactly like a normal save.
+
+Editor controls:
+
+- Left click: apply the selected tool (drag to paint)
+- Right click: lower/erase the top block
+- Middle drag / `W A S D` / arrow keys: pan
+- Mouse wheel: zoom around the cursor
+- Sidebar: tools (`PAINT`, `RAISE`, `LOWER`, `REVERT`, `SPAWN`, `PICK`) and
+  block palette
+- `Ctrl+S` save world, `Ctrl+O` load a world from the card, `Ctrl+N` new world
+- `Esc` close overlay / quit
+
+Useful command-line options:
+
+```bash
+voxide-map-editor --card card.mcd --load-slot 1
+voxide-map-editor --card card.mcd --seed 42 --flat --name "MY MAP"
+voxide-map-editor --card card.mcd --seed 0 --paint 10,10,STONE --save
+voxide-map-editor --shot preview.ppm --seed 0 --frames 2
+```
+
+`--paint X,Z,BLOCK` applies a surface edit before opening (repeatable) and
+`--save` writes the card and exits, which makes scripted or batch map creation
+possible too.
+
 ## CLI
 
 ```

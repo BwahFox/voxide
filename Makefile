@@ -25,7 +25,7 @@ PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
 .PHONY: help psoxide build compile pack music music-check disc gate-disc gate-symbols install release run smoke profile \
-	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check pc pc-test pc-run
+	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check pc pc-test pc-run pc-map-editor
 
 help:
 	@echo "VoXide targets:"
@@ -36,6 +36,7 @@ help:
 	@echo "  make pc         - build the experimental native PC port -> pc/target/release/voxide-pc"
 	@echo "  make pc-test    - run the PC port unit + CLI tests"
 	@echo "  make pc-run     - build and launch the PC port"
+	@echo "  make pc-map-editor - build the PC GUI map editor -> pc/target/release/voxide-map-editor"
 	@echo "  make disc       - compile + pack dist/voxide.cue/.bin"
 	@echo "  make gate-disc  - compile + pack build/gate/voxide.cue/.bin and exact journey symbols"
 	@echo "  make install    - install into $(GAMES_DIR)"
@@ -334,6 +335,11 @@ pc-test: psoxide
 
 pc-run: pc
 	"$(PC_BIN)" $(if $(strip $(CARD)),--card "$(CARD)",)
+
+PC_EDITOR_BIN := $(PC_DIR)/target/release/voxide-map-editor
+pc-map-editor: psoxide
+	cd "$(PC_DIR)" && cargo build --release --bin voxide-map-editor
+	@echo "MAP EDITOR -> $(PC_EDITOR_BIN)"
 
 clean:
 	rm -rf "$(DIST)" "$(GAME)/target"

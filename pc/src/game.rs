@@ -275,7 +275,7 @@ impl Game {
                     }
                 }
                 Event::Text(c) => self.on_text(*c),
-                Event::MouseMove { dx, dy } => {
+                Event::MouseMove { dx, dy, .. } => {
                     if self.screen == Screen::World {
                         self.look_mouse(*dx, *dy);
                     }

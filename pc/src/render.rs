@@ -79,11 +79,16 @@ pub struct Fb {
 
 impl Fb {
     pub fn new() -> Self {
+        Self::new_sized(SCREEN_W, SCREEN_H)
+    }
+
+    /// Framebuffer of an arbitrary size (the map editor's 640x400 canvas).
+    pub fn new_sized(w: usize, h: usize) -> Self {
         Self {
-            w: SCREEN_W,
-            h: SCREEN_H,
-            px: vec![0xFF00_0000; SCREEN_W * SCREEN_H],
-            z: vec![0.0; SCREEN_W * SCREEN_H],
+            w,
+            h,
+            px: vec![0xFF00_0000; w * h],
+            z: vec![0.0; w * h],
         }
     }
 

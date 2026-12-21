@@ -170,7 +170,7 @@ pub enum Event {
     Quit,
     Key { sc: i32, down: bool, shift: bool, ctrl: bool },
     Text(char),
-    MouseMove { dx: i32, dy: i32 },
+    MouseMove { dx: i32, dy: i32, x: i32, y: i32 },
     MouseButton { button: u8, down: bool },
     Wheel { y: i32 },
 }
@@ -188,6 +188,18 @@ unsafe impl Send for Sdl {}
 
 impl Sdl {
     pub fn new(title: &str, w: usize, h: usize, headless: bool) -> Result<Self, String> {
+        Self::new_scaled(title, w, h, headless, 3)
+    }
+
+    /// Create a window showing the `w x h` framebuffer at `scale` times its
+    /// size (the game uses 3x, larger tools can use 2x).
+    pub fn new_scaled(
+        title: &str,
+        w: usize,
+        h: usize,
+        headless: bool,
+        scale: usize,
+    ) -> Result<Self, String> {
         unsafe {
             if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0 {
                 let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
@@ -197,7 +209,7 @@ impl Sdl {
                 }
             }
             let title_c = CString::new(title).unwrap();
-            let (ww, hh) = (w as c_int * 3, h as c_int * 3);
+            let (ww, hh) = (w as c_int * scale as c_int, h as c_int * scale as c_int);
             let window = SDL_CreateWindow(
                 title_c.as_ptr(),
                 -1,
@@ -306,9 +318,11 @@ impl Sdl {
                         }
                     }
                     SDL_MOUSEMOTION => {
+                        let x = i32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
+                        let y = i32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]);
                         let dx = i32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
                         let dy = i32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
-                        out.push(Event::MouseMove { dx, dy });
+                        out.push(Event::MouseMove { dx, dy, x, y });
                     }
                     SDL_MOUSEBUTTONDOWN | SDL_MOUSEBUTTONUP => {
                         let button = raw[16];
