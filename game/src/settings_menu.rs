@@ -22,6 +22,7 @@ pub enum CardSave {
     /// SETTINGS again, which is the player's answer to the prompt, formats it.
     BlankCard,
     CardChanged,
+    Full,
     Failed,
 }
 
@@ -77,6 +78,7 @@ pub fn save_to_card<B: Block, const ACTIONS: usize, const SCORES: usize>(
         Ok(()) => CardSave::Saved,
         Err(CardError::Card(psx_mc::Error::NotFormatted)) => CardSave::BlankCard,
         Err(CardError::Card(psx_mc::Error::Exists)) if format_ok => CardSave::CardChanged,
+        Err(CardError::Card(psx_mc::Error::NoSpace)) => CardSave::Full,
         Err(_) => CardSave::Failed,
     }
 }

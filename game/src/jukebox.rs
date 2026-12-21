@@ -109,7 +109,9 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
             }
             i += 1;
         }
-        if music::jukebox_playing().is_some() {
+        if music::disc_missing() {
+            music::draw_disc_notice(font, 188);
+        } else if music::jukebox_playing().is_some() {
             text_now(font, 20, 188, "NOW PLAYING", amber);
         } else if cd.is_none() {
             text_now(font, 20, 188, "AUDIO CD: INSERT DISC", grey);

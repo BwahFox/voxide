@@ -4826,6 +4826,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
+            music::draw_disc_notice(font, 200);
             draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
@@ -5065,6 +5066,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         OPT_MSG = match outcome {
             settings_menu::CardSave::BlankCard => "BLANK CARD: X AGAIN TO FORMAT",
             settings_menu::CardSave::CardChanged => CARD_CHANGED,
+            settings_menu::CardSave::Full => "MEMORY CARD FULL",
             _ => "",
         };
         SETTINGS_SAVE_STATUS = match outcome {
@@ -5074,6 +5076,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
             }
             settings_menu::CardSave::BlankCard => SETTINGS_BLANK_CARD,
             settings_menu::CardSave::CardChanged => "CANCELLED",
+            settings_menu::CardSave::Full => "FAILED",
             settings_menu::CardSave::Failed => "FAILED",
         };
     }
@@ -13301,6 +13304,7 @@ fn screen_tint(player: &Player) {
 fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     sleep_fade();
     regions::draw_notice(font);
+    music::draw_disc_notice(font, 40);
     if menu == 0 {
         // Vanilla drops the crosshair whenever a GUI is up; ours used to sit in
         // the middle of every menu.

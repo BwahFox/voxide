@@ -18,6 +18,7 @@
 
 use crate::music_plan as plan;
 use crate::musicdata::{FILES, SONG_NAMES, TRACKS};
+use psx_font::FontAtlas;
 use psx_fx::rng::LcgRng;
 use psx_hw::cd::{MODE_CDDA, STAT_PLAYING};
 use psx_io::cd::xa::{DriveSpeed, Event, File, Player};
@@ -94,6 +95,9 @@ struct Jukebox {
     cd_seen_playing: bool,
     cd_next_poll: u32,
     cd_step: u8,
+    // XA stall detection: the head stopped advancing (disc pulled/read fault).
+    last_elapsed: u32,
+    stall: u8,
 }
 
 struct Music {
@@ -118,6 +122,10 @@ struct Music {
     published: u32,
     plays: u32,
     failures: u32,
+    /// A soundtrack stream failed: ask for the game disc until it can play.
+    need_disc: bool,
+    last_elapsed: u32,
+    stall: u8,
     jb: Jukebox,
 }
 
@@ -139,6 +147,9 @@ static mut MUSIC: Music = Music {
     published: 0,
     plays: 0,
     failures: 0,
+    need_disc: false,
+    last_elapsed: 0,
+    stall: 0,
     jb: Jukebox {
         menu: false,
         active: false,
@@ -153,6 +164,8 @@ static mut MUSIC: Music = Music {
         cd_seen_playing: false,
         cd_next_poll: 0,
         cd_step: 0,
+        last_elapsed: 0,
+        stall: 0,
     },
 };
 const NO_TRACK: u8 = 255;
@@ -180,6 +193,24 @@ fn m() -> &'static mut Music {
     unsafe { &mut MUSIC }
 }
 
+/// True while a failed disc stream is waiting for the game disc to come back.
+#[inline]
+pub fn disc_missing() -> bool {
+    m().need_disc
+}
+
+/// Ask for the disc back when streaming failed (missing disc or read fault).
+#[inline(never)]
+#[optimize(size)]
+pub fn draw_disc_notice(font: &FontAtlas, y: i16) {
+    if !m().need_disc {
+        return;
+    }
+    let s = "REINSERT GAME DISC";
+    let x = (crate::SCREEN_W as i16 - s.len() as i16 * 8) / 2;
+    crate::text_now(font, x, y, s, (0xFF, 0xD0, 0x60));
+}
+
 /// The slider percent from the settings record. Safe before `init`.
 pub fn set_volume_pct(percent: i32) {
     let now = interrupts::vblank_count();
@@ -190,10 +221,13 @@ pub fn set_volume_pct(percent: i32) {
     if x.phase == Phase::Off {
         return;
     }
-    if x.volume == 0 && x.phase == Phase::Playing {
-        // Java stops a song the slider takes to zero, and the delay to the
-        // next one starts.
-        stop_song(now);
+    if x.volume == 0 {
+        x.need_disc = false;
+        if x.phase == Phase::Playing {
+            // Java stops a song the slider takes to zero, and the delay to the
+            // next one starts.
+            stop_song(now);
+        }
     }
     publish();
 }
@@ -316,10 +350,14 @@ fn start_manual_xa(x: &mut Music, now: u32, track: u8) -> bool {
     if ok {
         x.jb.xa_playing = true;
         x.jb.next_poll = now.wrapping_add(POLL_VBLANKS);
+        x.jb.last_elapsed = 0;
+        x.jb.stall = 0;
+        x.need_disc = false;
         x.plays += 1;
     } else {
         x.jb.xa_playing = false;
         x.failures += 1;
+        x.need_disc = true;
     }
     ok
 }
@@ -334,6 +372,7 @@ fn cd_pause_now() {
 #[inline(never)]
 #[optimize(size)]
 fn jb_begin_cd(x: &mut Music, now: u32, track: u8, last: u8) {
+    x.need_disc = false;
     x.jb.track = track;
     x.jb.cd_last = last;
     x.jb.cd_seen_playing = false;
@@ -356,6 +395,8 @@ fn jb_stop(x: &mut Music, now: u32, resume: bool) {
     x.jb.active = false;
     x.jb.xa_playing = false;
     x.jb.cd_phase = CD_IDLE;
+    x.jb.last_elapsed = 0;
+    x.jb.stall = 0;
     if resume && !x.jb.menu {
         resume_ambient(x, now);
     }
@@ -397,6 +438,7 @@ pub fn jukebox_menu_close() {
     let x = m();
     x.jb.menu = false;
     if !x.jb.active {
+        x.need_disc = false;
         resume_ambient(x, now);
     }
 }
@@ -447,6 +489,7 @@ pub fn jukebox_play(source: u8, track: u8, mode: u8) {
             jb_stop(x, now, true);
         }
     } else {
+        x.need_disc = false;
         x.jb.cd_phase = CD_WAIT_STOP;
         x.player.stop();
     }
@@ -458,6 +501,7 @@ pub fn jukebox_play(source: u8, track: u8, mode: u8) {
 pub fn jukebox_stop() {
     let now = interrupts::vblank_count();
     let x = m();
+    x.need_disc = false;
     if x.jb.active || x.jb.menu {
         jb_stop(x, now, true);
     }
@@ -477,6 +521,19 @@ fn jukebox_tick(x: &mut Music, now: u32) {
             let event = x.player.poll();
             let length = length_ms(x.jb.track);
             let elapsed = x.player.elapsed_millis();
+            if elapsed == x.jb.last_elapsed {
+                x.jb.stall = x.jb.stall.saturating_add(1);
+            } else {
+                x.jb.last_elapsed = elapsed;
+                x.jb.stall = 0;
+            }
+            if x.jb.stall >= 3 {
+                x.player.stop();
+                x.failures += 1;
+                x.need_disc = true;
+                jb_stop(x, now, false);
+                return;
+            }
             if event == Event::Finished || elapsed >= length {
                 if x.jb.mode == MODE_LOOP {
                     let t = x.jb.track;
@@ -570,6 +627,7 @@ fn jukebox_tick(x: &mut Music, now: u32) {
 pub fn enter_title() {
     let now = interrupts::vblank_count();
     let x = m();
+    x.need_disc = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -591,6 +649,7 @@ pub fn enter_title() {
 pub fn enter_world() {
     let now = interrupts::vblank_count();
     let x = m();
+    x.need_disc = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -614,6 +673,8 @@ fn wait(now: u32, vblanks: u32) {
 fn stop_song(now: u32) {
     let x = m();
     x.player.stop();
+    x.last_elapsed = 0;
+    x.stall = 0;
     let d = game_delay(&mut x.rng);
     wait(now, d);
 }
@@ -669,11 +730,15 @@ pub fn start(title: bool) {
             x.track = track as u8;
             x.started = now;
             x.next_poll = now.wrapping_add(POLL_VBLANKS);
+            x.last_elapsed = 0;
+            x.stall = 0;
+            x.need_disc = false;
             x.plays += 1;
         }
         false => {
             x.failures += 1;
             x.track = NO_TRACK;
+            x.need_disc = true;
             wait(now, RETRY_VBLANKS);
         }
     }
@@ -718,7 +783,21 @@ fn poll(now: u32) {
     let event = x.player.poll();
     let length = length_ms(x.track);
     let elapsed = x.player.elapsed_millis();
-    if event == Event::Finished || elapsed >= length {
+    if elapsed == x.last_elapsed {
+        x.stall = x.stall.saturating_add(1);
+    } else {
+        x.last_elapsed = elapsed;
+        x.stall = 0;
+    }
+    if x.stall >= 3 {
+        x.player.stop();
+        x.failures += 1;
+        x.need_disc = true;
+        x.track = NO_TRACK;
+        x.last_elapsed = 0;
+        x.stall = 0;
+        wait(now, RETRY_VBLANKS);
+    } else if event == Event::Finished || elapsed >= length {
         stop_song(now);
     } else {
         let step = if length - elapsed <= END_WINDOW_MS {
