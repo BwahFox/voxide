@@ -309,9 +309,9 @@ fn centred(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
     text_now(font, x, y, text, color);
 }
 
-/// Memory-card operations show a white message box with the Minecraft-style
-/// warning instead of the plain loading status. The header and warning each
-/// wrap to two lines so the box keeps margins on a 40-column screen.
+/// Memory-card operations show the Minecraft-style warning instead of the
+/// plain loading status. The header and warning each wrap to two lines so they
+/// fit a 40-column screen with margins.
 fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
     match kind {
         Kind::Save => Some((
@@ -328,13 +328,6 @@ fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &
         )),
         _ => None,
     }
-}
-
-/// Text without the dark drop shadow, for the white message box.
-#[optimize(size)]
-fn centred_plain(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
-    let x = SCREEN_W / 2 - (font.text_width(text) / 2) as i16;
-    text_now(font, x, y, text, color);
 }
 
 fn title(kind: Kind) -> &'static str {
@@ -385,11 +378,10 @@ pub fn draw(
     let kind = unsafe { KIND };
     let card = card_lines(kind);
     if let Some((head1, head2, warn1, warn2)) = card {
-        rect_now(48, 130, 224, 44, 0xF8, 0xF8, 0xF8);
-        centred_plain(font, 133, head1, (0x18, 0x18, 0x20));
-        centred_plain(font, 143, head2, (0x18, 0x18, 0x20));
-        centred_plain(font, 153, warn1, (0x18, 0x18, 0x20));
-        centred_plain(font, 163, warn2, (0x18, 0x18, 0x20));
+        centred(font, 133, head1, (0xF0, 0xF0, 0xF0));
+        centred(font, 143, head2, (0xF0, 0xF0, 0xF0));
+        centred(font, 153, warn1, (0xD0, 0xD0, 0xD0));
+        centred(font, 163, warn2, (0xD0, 0xD0, 0xD0));
     } else {
         centred(font, 132, title(kind), (0x80, 0x80, 0x80));
         centred(font, 146, stage_line(stage), (0x5A, 0x5A, 0x5A));
