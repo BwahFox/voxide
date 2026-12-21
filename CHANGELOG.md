@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- PS1: trimmed the per-chunk face scratch ceiling (3000 -> 2048), the shared face arena (1280 -> 1248 faces per pool slot) and the AO packet pool (896 -> 768), raising free RAM in the shipping link from 10,856 B to 41,624 B without changing the gameplay limits; AO faces past the budget still draw flat.
+- PS1: trimmed the shared face arena (1280 -> 1248 faces per pool slot) and the AO packet pool (896 -> 768), raising free RAM in the shipping link from 10,856 B to 30,200 B without changing the gameplay limits; AO faces past the budget still draw flat. `MAX_FACES` stays 3000 so per-chunk truncation cannot start closer to the camera than before.
 
 ## 0.5.1 | 2026-12-21
 

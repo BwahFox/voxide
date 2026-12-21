@@ -72,7 +72,7 @@ direction was dropped.
   survive saves through the version 19 sign section. Maximum message: 4 x 16
   ASCII characters. To keep the boot fit, `MAX_AO_QUADS` dropped from 1024 to
   896 (overflow faces draw flat); the 2026-12-21 RAM trim took it to 768, along
-  with `MAX_FACES` 3000 -> 2048 and `ARENA_PER_SLOT` 1280 -> 1248, freeing
-  41,624 B in the shipping map (was 10,856 B).
+  with `ARENA_PER_SLOT` 1280 -> 1248, freeing 30,200 B in the shipping map (was
+  10,856 B). `MAX_FACES` stays 3000 to keep the per-chunk sea-floor headroom.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
