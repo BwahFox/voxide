@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install PC port build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-mixer-dev
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-mixer-dev zip
 
       - name: Build PS1 disc
         env:
@@ -67,6 +67,10 @@ jobs:
             exit 1
           fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "VoXide Deluxe ${tag}" --generate-notes
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              gh release create "$tag" --title "VoXide Deluxe ${tag}" --generate-notes
+            else
+              gh release create "$tag" --target "$GITHUB_SHA" --title "VoXide Deluxe ${tag}" --generate-notes
+            fi
           fi
           gh release upload "$tag" dist-release/* --clobber
