@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 | 2026-12-21
 
 - Flowing water and lava no longer overwrite solid blocks sideways; they only spread into air/plants or replace a weaker flow of the same fluid. Water/lava contact reactions still make stone, cobble and obsidian.
 - Saved edits that match the seeded terrain again are dropped when their chunk is generated, freeing edit slots and shrinking the save. A placed/removed block that returns a cell to its original terrain no longer keeps a redundant edit after the chunk reloads.
