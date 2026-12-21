@@ -236,7 +236,9 @@ waits while the jukebox is active and resumes after it stops.
 The console has one disc drive: to play a real music CD, open the lid and swap
 the game disc for the CD when the picker says `AUDIO CD: INSERT DISC`; the game
 keeps running from RAM and swaps back the same way for the soundtrack or a
-restart. Audio CDs show numbered tracks, not song names.
+restart. Audio CDs show numbered tracks, not song names. The soundtrack list
+is hidden unless the game disc is in the drive (with an audio CD inserted only
+its tracks are listed, and with no disc the picker says `INSERT DISC`).
 
 ### Signs
 

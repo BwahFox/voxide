@@ -292,36 +292,57 @@ fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WO
     reader.read_at(lba, sector)
 }
 
-/// The audio tracks on the inserted disc, if it is a music CD rather than the
-/// game disc. Used by the jukebox picker.
+/// What is in the optical drive right now, as far as the jukebox cares.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum DiscState {
+    Missing,
+    /// The game data disc (one track): the built-in soundtrack can play.
+    Game,
+    /// An audio CD with tracks `first..=last`: only its tracks can play.
+    Audio(u8, u8),
+}
+
+/// Look at the drive for the jukebox picker: distinguish the game disc, an
+/// audio CD and an empty tray without touching a stream that is still
+/// stopping or playing.
 #[inline(never)]
 #[optimize(size)]
-pub fn audio_cd_tracks() -> Option<(u8, u8)> {
+pub fn disc_state() -> DiscState {
     let x = m();
     if (x.jb.active && x.jb.source == SRC_CD)
         || x.player.is_stopping()
         || x.player.is_playing()
     {
-        return if x.jb.cd_last > 1 && x.jb.cd_last >= x.jb.cd_first {
-            Some((x.jb.cd_first, x.jb.cd_last))
-        } else {
-            None
-        };
+        if x.jb.active && x.jb.source == SRC_CD {
+            return if x.jb.cd_last > 1 && x.jb.cd_last >= x.jb.cd_first {
+                DiscState::Audio(x.jb.cd_first, x.jb.cd_last)
+            } else {
+                DiscState::Missing
+            };
+        }
+        // A running/stopping XA stream is coming from the game disc.
+        return DiscState::Game;
     }
     let mut cd = unsafe { Cd::steal() };
-    let r = cd.try_command(0x13, &[], CD_SPINS)?;
+    let Some(r) = cd.try_command(0x13, &[], CD_SPINS) else {
+        return DiscState::Missing;
+    };
     let b = r.bytes();
     if b.len() < 3 {
-        return None;
+        return DiscState::Missing;
     }
     let first = bcd_to_bin(b[1]);
     let last = bcd_to_bin(b[2]);
-    if first == 0 || last < first || last <= 1 {
-        return None;
+    if first == 0 || last < first {
+        return DiscState::Missing;
     }
-    x.jb.cd_first = first;
-    x.jb.cd_last = last;
-    Some((first, last))
+    if last > 1 {
+        x.jb.cd_first = first;
+        x.jb.cd_last = last;
+        DiscState::Audio(first, last)
+    } else {
+        DiscState::Game
+    }
 }
 
 fn start_wait(x: &mut Music, now: u32, vblanks: u32) {

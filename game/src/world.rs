@@ -1977,6 +1977,7 @@ fn pack_blocks(s: usize, from: usize, count: usize) -> usize {
 /// internal and cannot be seen; rebuilding four complete neighbours merely to
 /// delete them doubled streaming demand. A later edit/LOD transition naturally
 /// refreshes those ranges.
+#[optimize(size)]
 fn publish_chunk(s: usize, cx: i32, cz: i32) {
     replay_edits(s, cx, cz);
     unsafe {
