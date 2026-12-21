@@ -345,9 +345,9 @@ pc-map-editor: psoxide
 clean:
 	rm -rf "$(DIST)" "$(GAME)/target"
 
-# Stage the itch.io payload. CI (deploy.yml) pushes release/ via butler
-# whenever it changes on main, versioned from the VERSION file.
+# Stage the release payload for the GitHub Release workflow, versioned from
+# the VERSION file.
 release: disc
 	@mkdir -p "$(ROOT)/release"
 	cp "$(DIST)/voxide.bin" "$(DIST)/voxide.cue" "$(ROOT)/release/"
-	@echo "RELEASE -> $(ROOT)/release (commit + push to deploy)"
+	@echo "RELEASE -> $(ROOT)/release (packaged by .github/workflows/release.yml)"
