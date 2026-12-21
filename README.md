@@ -1,7 +1,7 @@
 # Voxide Deluxe
 
-A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
-top of the PSoXide SDK.
+Voxide Deluxe is a mod of VoXide by Bonnie Studios: a Minecraft-style survival
+sandbox for the PlayStation 1, written in Rust on top of the PSoXide SDK.
 
 The world is chunked and streamed. Chunks are 16x16x64 and recentre on the
 player as you walk, so it never runs out. Terrain comes from seeded fixed-point
@@ -29,12 +29,12 @@ Detailed terrain draws 20 blocks ahead (the outermost ring as coarse two-block
 tops), projected on the GTE, using 2D greedy meshing over cached per-chunk face
 pools that only rebuild the planes an edit actually touches.
 
-The measured rate is **20fps** in the grassy, tree-and-flower terrain the game
-spawns you into. The same renderer holds a locked **30fps** in sparse terrain:
-the sandier spawn it used to ship measures exactly that on the same route. So
-roughly a third of the frame budget goes on trees and ground plants, and
-vegetation won that trade on purpose, because a green world looks like the game
-it is nodding to and a beige one does not.
+The measured rate is **30fps** in the grassy, tree-and-flower terrain the game
+spawns you into. The same renderer holds a locked **30fps** in sparse terrain
+too: the sandier spawn it used to ship measures exactly that on the same route.
+Trees and ground plants take a large share of the frame budget, but vegetation
+won that trade on purpose, because a green world looks like the game it is
+nodding to and a beige one does not.
 
 What limits draw distance is the cost of projecting faces, not memory. I tried
 imposters for the far ring and pulled them back out after measuring that they
@@ -72,8 +72,8 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 
 ## Build
 
-VoXide uses the PSoXide SDK as Cargo path dependencies. `make` imports the
-exact SDK, editor/engine and emulator-library revisions in
+VoXide Deluxe uses a modified PSoXide SDK fork as Cargo path dependencies.
+`make` imports the exact SDK, editor/engine and emulator-library revisions in
 `components.lock.json` into ignored `.psoxide/`; a sibling checkout is not
 required. The lock pins the Voxide PSoXide fork (`BwahFox/PSoXide`) at the
 December SDK revision plus the in-place memory-card write fix needed for
@@ -272,6 +272,8 @@ breakdown and links; the short version:
   the GPU, GTE, SPU, pad, memory-card and CD layers this game is built on. The
   Voxide fork (`BwahFox/PSoXide`) adds the in-place memory-card write path used
   for space-constrained saves.
+- **Original game**: [VoXide](https://github.com/EBonura/voxide) by Bonnie
+  Studios; Voxide Deluxe is a modified fork.
 
 Tiles the texture pack doesn't cover (the crafting table, chest, tool icons,
 crack overlays and mob faces) are drawn procedurally in `game/src/tex.rs`, and
