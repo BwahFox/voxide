@@ -15,7 +15,7 @@ const MODES: [&str; 3] = ["MODE: ONCE", "MODE: LOOP", "MODE: ALL"];
 pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
     settle_gpu();
     music::jukebox_menu_open();
-    let mut cd = music::audio_cd_tracks();
+    let mut disc = music::disc_state();
     let mut sel = 0usize;
     let mut prev = poll_pad().buttons;
     let mut frame = 0u32;
@@ -28,15 +28,22 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
         music::tick();
         frame = frame.wrapping_add(1);
         if frame == 1 || frame % 45 == 0 {
-            cd = music::audio_cd_tracks();
+            disc = music::disc_state();
         }
         let pad = poll_pad().buttons;
+        let (game_count, cd) = match disc {
+            music::DiscState::Game => (TRACKS.len(), None),
+            music::DiscState::Audio(first, last) => (0, Some((first, last))),
+            music::DiscState::Missing => (0, None),
+        };
         let cd_count = match cd {
             Some((first, last)) if last >= first => (last - first + 1) as usize,
             _ => 0,
         };
-        let total = TRACKS.len() + cd_count;
-        if sel >= total {
+        let total = game_count + cd_count;
+        if total == 0 {
+            sel = 0;
+        } else if sel >= total {
             sel = total - 1;
         }
         let up = nav_repeat(pad.is_held(button::UP), &mut ru);
@@ -53,18 +60,18 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
         } else if pad.pressed_since(prev, button::TRIANGLE) {
             music::jukebox_stop();
             sfx::blip();
-        } else if up {
+        } else if total > 0 && up {
             sel = if sel == 0 { total - 1 } else { sel - 1 };
             sfx::blip();
-        } else if down {
+        } else if total > 0 && down {
             sel = (sel + 1) % total;
             sfx::blip();
         } else if pad.pressed_since(prev, button::CROSS) {
             let mode = unsafe { MODE };
-            if sel < TRACKS.len() {
+            if sel < game_count {
                 music::jukebox_play(music::SRC_GAME, sel as u8, mode);
             } else if let Some((first, last)) = cd {
-                let track = first + (sel - TRACKS.len()) as u8;
+                let track = first + (sel - game_count) as u8;
                 if track <= last {
                     music::jukebox_play(music::SRC_CD, track, mode);
                 }
@@ -90,11 +97,11 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
             }
             let colour = if idx == sel { white } else { grey };
             let mut ln = 0usize;
-            if idx < TRACKS.len() {
+            if idx < game_count {
                 push_bytes(&mut buf, &mut ln, b"SOUNDTRACK  ");
                 push_bytes(&mut buf, &mut ln, TRACKS[idx].name.as_bytes());
             } else if let Some((first, _last)) = cd {
-                let track = first + (idx - TRACKS.len()) as u8;
+                let track = first + (idx - game_count) as u8;
                 push_bytes(&mut buf, &mut ln, b"AUDIO CD  TRACK ");
                 push_i32(&mut buf, &mut ln, track as i32);
             }
@@ -114,7 +121,12 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
         } else if music::jukebox_playing().is_some() {
             text_now(font, 20, 188, "NOW PLAYING", amber);
         } else if cd.is_none() {
-            text_now(font, 20, 188, "AUDIO CD: INSERT DISC", grey);
+            let msg = if matches!(disc, music::DiscState::Missing) {
+                "INSERT DISC"
+            } else {
+                "AUDIO CD: INSERT DISC"
+            };
+            text_now(font, 20, 188, msg, grey);
         }
         text_now(font, 4, 204, "X: PLAY  SQUARE: MODE  T: STOP  O: BACK", white);
         draw_brightness_now();
