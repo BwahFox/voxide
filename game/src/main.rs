@@ -4621,6 +4621,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
+    // The splash picks a new random line each cycle, seeded by this visit to
+    // the title so two sessions do not show the same order.
+    let splash_seed = interrupts::vblank_count();
     // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits.
     // Back from a save that would not read, the cursor waits on PLAY GAME.
     let mut sel = 0usize;
@@ -4823,7 +4826,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
-            draw_splash_now(font, t);
+            draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
         draw_brightness_now();
@@ -4915,8 +4918,13 @@ const SPLASHES: [&str; 36] = [
 /// 320x240, and the tint pulses between two yellows.
 #[inline(never)]
 #[optimize(size)]
-fn draw_splash_now(font: &FontAtlas, t: u32) {
-    let sp = SPLASHES[(t / 300) as usize % SPLASHES.len()];
+fn draw_splash_now(font: &FontAtlas, t: u32, seed: u32) {
+    let cycle = t / 300;
+    let mut h = seed.wrapping_add(cycle.wrapping_mul(0x9E37_79B1));
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    let sp = SPLASHES[(h as usize) % SPLASHES.len()];
     let col = if (t / 10) % 2 == 0 {
         (0xFF, 0xFF, 0x40)
     } else {
