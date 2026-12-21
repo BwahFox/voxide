@@ -194,7 +194,7 @@ the current directory to `assets/sfx`; run from the repo root or set
   to temporary WAVs on demand. PC has no audio-CD drive support.
 - `pc/src/sim.rs` — host world simulation: fluids, fire, redstone, crops/
   saplings, weather/lightning, particles, drops, blast application. It drives
-  the shared `mob`/`tnt`/`tnt` rules through the shim facade.
+  the shared `mob`/`tnt` rules through the shim facade.
 - `pc/src/tnt.rs`, `pc/src/weather.rs`, `pc/src/shim.rs` — primed TNT, host
   weather state, and the shared-module compatibility layer.
 - `pc/src/bin/map_editor.rs` — top-down GUI map editor.
