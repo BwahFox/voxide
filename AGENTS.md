@@ -6,8 +6,8 @@ changes, then read the document that owns the area you are changing.
 ## Start here
 
 - **What this is**: VoXide Deluxe, a Rust voxel survival sandbox for the
-  PlayStation 1 built on the PSoXide SDK, plus an experimental native PC port
-  with the same world generator and PS1 memory-card save format.
+  PlayStation 1 built on the PSoXide SDK, plus a native PC port with the same
+  world generator, gameplay rules and PS1 memory-card save format.
 - **`README.md`** — player-facing mechanics, controls, build instructions and
   release notes summary.
 - **`pc/README.md`** — PC port commands, features, save format, map editor and
@@ -78,9 +78,14 @@ changes, then read the document that owns the area you are changing.
 5. **Keep the PC port in sync.**
    - Shared source files (`bstate.rs`, `mode.rs`, `edits.rs`, `shape.rs`,
      `texdata.rs`, `tex.rs`, `units.rs`, `music_plan.rs`, `musicdata.rs`,
-     `card_icon.rs`) are copied into the PC build by `pc/build.rs`; edits to
-     them affect both builds. The build script strips MIPS `#[optimize]`, turns
-     inner doc comments into ordinary comments, and appends host texel helpers.
+     `card_icon.rs`) and the host-compatible gameplay rules (`blast.rs`,
+     `flame.rs`, `redstone.rs`, `mob.rs`, `sleep.rs`, `bow.rs`) are copied into
+     the PC build by `pc/build.rs`; edits to them affect both builds. The build
+     script strips MIPS `#[optimize]`, turns inner doc comments into ordinary
+     comments, and appends host texel helpers. Shared modules reach the live
+     world through `pc/src/shim.rs` (a single-threaded active-world facade plus
+     queued sounds/particles/explosions), so keep calls inside a shim context
+     and avoid holding direct `World`/`WorldSave` borrows across them.
    - If you change a shared module's API or a save field, rebuild and test both
      PS1 host tests and the PC crate.
    - PC port code may use `std`/`Vec`/`HashMap`, but preserve PS1 block/save
@@ -183,9 +188,21 @@ the current directory to `assets/sfx`; run from the repo root or set
   units (`BLOCK = 64`).
 - `pc/src/save.rs` — byte-compatible VOXS v20 reader/writer and card operations
   using the shared `psx-mc` / `psx-settings` crates.
-- `pc/src/audio.rs` — SFX through SDL2_mixer; music/audio-CD playback and other
-  remaining PS1-parity systems are tracked in `pc/README.md` / port work.
+- `pc/src/audio.rs` / `pc/src/sdl.rs` — SFX and streaming music through
+  SDL2_mixer. `pc/src/music.rs` schedules the shared soundtrack table and
+  jukebox; `pc/src/xa.rs` decodes the committed `assets/music/MUSIC<n>.XA` files
+  to temporary WAVs on demand. PC has no audio-CD drive support.
+- `pc/src/sim.rs` — host world simulation: fluids, fire, redstone, crops/
+  saplings, weather/lightning, particles, drops, blast application. It drives
+  the shared `mob`/`tnt`/`tnt` rules through the shim facade.
+- `pc/src/tnt.rs`, `pc/src/weather.rs`, `pc/src/shim.rs` — primed TNT, host
+  weather state, and the shared-module compatibility layer.
 - `pc/src/bin/map_editor.rs` — top-down GUI map editor.
+
+The PC port now covers the PS1 gameplay loop (mobs/combat/bows, drops/particles,
+fluids/fire/TNT/blasts, redstone/pistons, crops/trees/fishing, sleep, weather/
+lightning, dimensions/portals, enchant/potions, jukebox/soundtrack). The PS1
+system-area logo and licensed intro soundtrack are intentionally absent on PC.
 
 ### Shared simulation conventions
 
