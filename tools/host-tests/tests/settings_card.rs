@@ -32,6 +32,24 @@ fn replacement_image() -> Vec<u8> {
 }
 
 #[test]
+fn a_full_card_reports_full_without_touching_the_settings() {
+    let mut card = Card::new(RamCard::new());
+    card.format().unwrap();
+    card.write(FILE, TITLE, b"old settings").unwrap();
+    let payload = [0x5Au8; 100];
+    for i in 0..(psx_mc::DATA_BLOCKS - 1) {
+        let name = format!("BESLES-00000FULL{i:02}");
+        card.write(&name, "Other game", &payload).unwrap();
+    }
+    assert_eq!(card.free_blocks().unwrap(), 0);
+    let outcome = save_to_card(&mut card, FILE, TITLE, &profile(), false);
+    assert_eq!(outcome, CardSave::Full);
+    let mut bytes = [0u8; 32];
+    let len = card.read(FILE, &mut bytes).unwrap();
+    assert_eq!(&bytes[..len], b"old settings");
+}
+
+#[test]
 fn confirming_blank_settings_after_swapping_cards_preserves_every_byte() {
     let mut blank = Card::new(RamCard::new());
     assert_eq!(

@@ -1018,29 +1018,24 @@ pub fn pump() -> Option<Outcome> {
     }
 }
 
-fn listed_name(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, slot: u8) -> bool {
-    let name = world_name(slot);
-    let name = world_name_str(&name);
+fn listed_blocks(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, name: &str) -> usize {
     let mut i = 0;
     while i < n {
         if list[i].name() == name {
-            return true;
+            return list[i].blocks as usize;
         }
         i += 1;
     }
-    false
+    0
+}
+
+fn listed_name(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, slot: u8) -> bool {
+    let name = world_name(slot);
+    listed_blocks(list, n, world_name_str(&name)) != 0
 }
 
 fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: usize, s: usize) -> bool {
-    let name = REGION_NAMES[file][s];
-    let mut i = 0;
-    while i < n {
-        if list[i].name() == name {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    listed_blocks(list, n, REGION_NAMES[file][s]) != 0
 }
 
 /// Keep the previous save until the alternate copy is complete. The SDK
@@ -1102,10 +1097,15 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     };
     let target_name = world_name(target);
     let target_name = world_name_str(&target_name);
-    let exists = listed_name(&list, n, target);
     let blocks = |len: usize| (len + 256).div_ceil(8192);
-    let need = blocks(main.len()) + if part.is_empty() { 0 } else { blocks(part.len()) };
-    if !exists && psx_mc::DATA_BLOCKS - used < need {
+    // Check before staging anything: replacing a world reuses its old chain,
+    // so only the blocks beyond what each file already owns are new.
+    let mut need = blocks(main.len()).saturating_sub(listed_blocks(&list, n, target_name));
+    if !part.is_empty() {
+        let s = next[region] as usize - 1;
+        need += blocks(part.len()).saturating_sub(listed_blocks(&list, n, REGION_NAMES[region][s]));
+    }
+    if psx_mc::DATA_BLOCKS - used < need {
         return Err(McError::NoSpace);
     }
     let icon = crate::card_icon::grass_block();
