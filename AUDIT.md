@@ -302,7 +302,7 @@ Music is scheduled like Java's (`game/src/music_plan.rs`, `music.rs`). `W:` is
 
 | Item | Code | Java value | Source | Result |
 |---|---|---|---|---|
-| Title screen | one piece starts a random 20 to 600 game ticks (1 to 30 s) after the title appears, `MENU_DELAY` | "a random menu track starts playing after 1 to 30 seconds" | wiki | matches |
+| Title screen | one piece starts immediately when the title appears, `enter_title` | "a random menu track starts playing after 1 to 30 seconds" | wiki | deliberate deviation |
 | Joining a world | the menu piece stops when the world loads; `enter_world` | "Menu music stops playing" at the loading world screen | wiki | matches |
 | Gap between pieces | a random 12,000 to 24,000 game ticks (10 to 20 min) after a piece finishes, `GAME_DELAY` | "randomly plays 10 to 20 minutes" after the current track | wiki (minutes); the tick figures are the same span at 20 ticks a second | matches |
 | First piece in a world | 12,000 to 24,000 game ticks (10 to 20 min) after joining, the same `GAME_DELAY` as the gap between pieces | not on the wiki; the client's 100 tick starting delay is not used | deliberate deviation | changed |
@@ -322,7 +322,8 @@ Deviations, deliberate:
   tracks), not Java's fifty. With 10 to 20 minutes between them a session
   hears a piece or two an hour.
 - The first piece in a world uses `GAME_DELAY` like every later gap, not the
-  client's 100 game tick starting delay; the title screen keeps `MENU_DELAY`.
+  client's 100 game tick starting delay; the title screen starts its piece
+  immediately instead of waiting 1 to 30 seconds.
 - No Music Frequency option and no music toast (Java 25w20a and later).
 - The pieces are made offline from loops (`tools/loop-mixer`) because the PS1
   drive decodes one XA stream at a time, so two loops cannot overlap at run time.

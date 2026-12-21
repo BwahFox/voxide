@@ -5,10 +5,10 @@
 //! its head is.
 //!
 //! When a piece plays follows Java Edition (music_plan.rs, AUDIT.md): music is
-//! not looped, a random delay separates the pieces, the title screen has its
-//! own, the menu music stops when a world loads, and the pause menu does not
-//! stop it. The MUSIC slider is Java's: at 0 nothing plays and the delay runs
-//! on, and it is saved only by SAVE SETTINGS.
+//! not looped, a random delay separates the pieces, the title screen starts
+//! immediately, the menu music stops when a world loads, and the pause menu
+//! does not stop it. The MUSIC slider is Java's: at 0 nothing plays and the
+//! delay runs on, and it is saved only by SAVE SETTINGS.
 //!
 //! The drive cannot read data while a piece streams, so every disc read the
 //! game makes (the sound bank, the song files' directory entries) happens in
@@ -564,7 +564,8 @@ fn jukebox_tick(x: &mut Music, now: u32) {
     }
 }
 
-/// The title screen is up: the menu song comes after Java's 1 to 30 seconds.
+/// The title screen is up: the menu song starts immediately (the one screen
+/// that should not wait, unlike Java's 1 to 30 second menu delay).
 #[inline(never)]
 pub fn enter_title() {
     let now = interrupts::vblank_count();
@@ -578,8 +579,7 @@ pub fn enter_title() {
         x.player.stop();
     }
     x.rng = LcgRng::new(0x4D55_5349 ^ now);
-    let d = plan::delay_vblanks(plan::MENU_DELAY, x.rng.next_mixed());
-    wait(now, d);
+    wait(now, 0);
     publish();
 }
 

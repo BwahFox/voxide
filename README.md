@@ -272,8 +272,8 @@ the sound bank is cooked to SPU-ADPCM by `tools/voxide-tools` (`convert-sfx`).
 The disc carries eleven pieces (about 25 minutes) streamed as XA-ADPCM (37.8
 kHz stereo, about 92 MB in three `MUSIC<n>.XA` files): four Mulula VGM Loops
 pieces and seven OpenGameArt tracks, some under two minutes and two under a
-minute played twice. They follow Java: the title screen plays one 1 to 30
-seconds after it appears, the music stops when a world loads, and in a world
+minute played twice. They follow Java except on the title screen: the title
+starts a piece immediately, the music stops when a world loads, and in a world
 every piece is followed by 10 to 20 minutes of silence, the first one included.
 The pause menu does not stop it. MUSIC VOLUME sits next to SFX VOLUME in MUSIC
 & SOUNDS and, like the other settings, reaches the memory card only with SAVE

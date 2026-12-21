@@ -12,16 +12,6 @@ use musicdata::*;
 const SECOND: u32 = 60;
 
 #[test]
-fn menu_delay_is_one_to_thirty_seconds() {
-    let all: Vec<u32> = (0..2000).map(|r| delay_vblanks(MENU_DELAY, r)).collect();
-    assert_eq!(*all.iter().min().unwrap(), SECOND);
-    assert_eq!(*all.iter().max().unwrap(), 30 * SECOND);
-    // 20 and 600 game ticks, three vblanks each
-    assert_eq!(delay_vblanks(MENU_DELAY, 0), 20 * 3);
-    assert_eq!(delay_vblanks(MENU_DELAY, 580), 600 * 3);
-}
-
-#[test]
 fn game_delay_is_ten_to_twenty_minutes() {
     assert_eq!(delay_vblanks(GAME_DELAY, 0), 10 * 60 * SECOND);
     assert_eq!(delay_vblanks(GAME_DELAY, 12_000), 20 * 60 * SECOND);

@@ -306,7 +306,7 @@ wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "e
 timeout = 3000
 [[step]]
 wait = 60
-# The title's music rules again: waiting for the menu piece, the drive stopped, the delay a title's.
+# The title's music rules again: the title piece starts immediately, no delay.
 [[step]]
 checkpoint = "title-after-quit"
 golden = false
@@ -324,22 +324,12 @@ kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 12
 op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_MUSIC_STATE"
-offset = 36
-op = "zero"
+value = 2
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_MUSIC_STATE"
 offset = 48
-op = "between"
-value = 60
-value_hi = 1800
-[[step]]
-wait_until = { kind = "ram", sym = "VOXIDE_MUSIC_STATE", offset = 12, op = "eq", value = 2 }
-timeout = 3800
+op = "zero"
 [[step]]
 checkpoint = "title-piece-plays-again"
 golden = false
