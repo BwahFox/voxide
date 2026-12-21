@@ -3,6 +3,7 @@
 ## 0.5.0 | 2026-12-21
 
 - The title screen starts its music immediately instead of waiting 1 to 30 seconds.
+- Synced with upstream VoXide 0.4.5 (December PSoXide SDK and project checks).
 - The title-screen splash text now ripples letter by letter in a travelling wave, Sonic 3D Blast level-select style, and has 23 more splashes in random order (long ones wrap onto two lines).
 - Flowing water and lava no longer overwrite solid blocks sideways; they only spread into air/plants or replace a weaker flow of the same fluid. Water/lava contact reactions still make stone, cobble and obsidian.
 - Saved edits that match the seeded terrain again are dropped when their chunk is generated, freeing edit slots and shrinking the save. A placed/removed block that returns a cell to its original terrain no longer keeps a redundant edit after the chunk reloads.

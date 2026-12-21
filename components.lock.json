@@ -2,9 +2,9 @@
   "schema": 1,
   "components": {
     "sdk": {
-      "repository": "EBonura/PSoXide",
-      "revision": "270dabca7b91ca123a6f435ab8754e56ab3f4af2",
-      "guest_tree": "5e526e272f2b3b009e4533b2450795f3b085ea3743ad5d7b06a9c4cf2a6cab68",
+      "repository": "BwahFox/PSoXide",
+      "revision": "15fa85b5ef05ea6355d6c0136a0d4d438c651764",
+      "guest_tree": "17608e702970c122331e01e75cbcb57ee0f56f6c7380b1dc80e0ec574ff895eb",
       "paths": [
         "sdk",
         "crates",
