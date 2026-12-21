@@ -1,5 +1,12 @@
 #![allow(static_mut_refs)]
 
+// Shared PS1 modules import `psx_fx::rng::LcgRng`; alias this crate to provide
+// the tiny host copy defined in `rng.rs`.
+extern crate self as psx_fx;
+
+/// Minimal host PRNG matching `psx_fx::rng`.
+pub mod rng;
+
 /// Shared block-state palette from the PS1 tree.
 pub mod bstate {
     include!(concat!(env!("OUT_DIR"), "/bstate.rs"));
@@ -41,17 +48,43 @@ pub mod card_icon {
 }
 
 pub mod audio;
+pub mod blast {
+    include!(concat!(env!("OUT_DIR"), "/blast.rs"));
+}
 pub mod blocks;
+pub mod bow {
+    include!(concat!(env!("OUT_DIR"), "/bow.rs"));
+}
 pub mod card;
+pub mod flame {
+    include!(concat!(env!("OUT_DIR"), "/flame.rs"));
+}
 pub mod font;
 pub mod game;
+pub mod mob {
+    include!(concat!(env!("OUT_DIR"), "/mob.rs"));
+}
+pub mod music;
 pub mod recipes;
+pub mod redstone {
+    include!(concat!(env!("OUT_DIR"), "/redstone.rs"));
+}
 pub mod render;
 pub mod save;
+pub mod sim;
 pub mod sdl;
+pub mod shim;
 pub mod signs;
+pub mod sleep {
+    include!(concat!(env!("OUT_DIR"), "/sleep.rs"));
+}
 pub mod terrain;
+pub mod tnt;
+pub mod weather;
 pub mod world;
+pub mod xa;
+
+pub use shim::*;
 
 // ---------------------------------------------------------------------------
 // Block and item kinds, kept in lock-step with game/src/main.rs.
@@ -242,6 +275,22 @@ pub fn is_lava(b: u8) -> bool {
 }
 
 #[inline]
+pub fn lava_level(b: u8) -> u8 {
+    if b == LAVA {
+        0
+    } else if b >= LAVA_F1 && b <= LAVA_F3 {
+        b - LAVA_F1 + 1
+    } else {
+        LAVA_MAX_RUN + 1
+    }
+}
+
+#[inline]
+pub fn lava_of_level(level: u8) -> u8 {
+    LAVA_F1 + level - 1
+}
+
+#[inline]
 pub fn is_flowing_water(b: u8) -> bool {
     b >= WATER_F1 && b <= WATER_F7
 }
@@ -297,3 +346,9 @@ pub fn equip_weapon_valid(w: u8) -> bool {
 
 #[cfg(test)]
 pub static TEST_MODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+
+// ---- UI stubs used by shared PS1 modules (bow held model, etc.). The PC
+// renderer draws its own UI directly; these keep shared modules host-buildable.
+pub fn ui_quad_flat(_v: [(i16, i16); 4], _r: u8, _g: u8, _b: u8) {}
+pub fn ui_line_raw(_x0: i16, _y0: i16, _x1: i16, _y1: i16, _r: u8, _g: u8, _b: u8) {}

@@ -93,11 +93,23 @@ impl Audio {
     pub fn confirm(&self) -> usize {
         13
     }
+    pub fn music_play(&mut self, path: &str, volume_pct: i32, loops: bool) -> bool {
+        self.mixer.play_music_file(path, volume_pct, loops)
+    }
+    pub fn music_stop(&mut self) {
+        self.mixer.stop_music();
+    }
+    pub fn music_playing(&self) -> bool {
+        self.mixer.music_playing()
+    }
+    pub fn set_music_volume(&mut self, pct: i32) {
+        self.mixer.set_music_volume(pct);
+    }
 }
 
-fn find_assets() -> Option<PathBuf> {
+pub fn find_assets_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("VOXIDE_ASSETS") {
-        let d = PathBuf::from(p).join("sfx");
+        let d = PathBuf::from(p);
         if d.exists() {
             return Some(d);
         }
@@ -105,7 +117,7 @@ fn find_assets() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let mut cur: Option<&std::path::Path> = Some(cwd.as_path());
     while let Some(p) = cur {
-        for cand in [p.join("assets").join("sfx"), p.join("..").join("assets").join("sfx")] {
+        for cand in [p.join("assets"), p.join("..").join("assets")] {
             if cand.exists() {
                 return Some(cand);
             }
@@ -113,4 +125,13 @@ fn find_assets() -> Option<PathBuf> {
         cur = p.parent();
     }
     None
+}
+
+fn find_assets() -> Option<PathBuf> {
+    let d = find_assets_dir()?.join("sfx");
+    if d.exists() {
+        Some(d)
+    } else {
+        None
+    }
 }

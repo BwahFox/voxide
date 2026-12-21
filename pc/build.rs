@@ -60,6 +60,12 @@ fn main() {
         "music_plan.rs",
         "musicdata.rs",
         "card_icon.rs",
+        "blast.rs",
+        "flame.rs",
+        "redstone.rs",
+        "mob.rs",
+        "sleep.rs",
+        "bow.rs",
     ];
     for name in files {
         let src_path = game_src.join(name);

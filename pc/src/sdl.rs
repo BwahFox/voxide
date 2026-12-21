@@ -9,6 +9,7 @@ pub type SdlWindow = c_void;
 pub type SdlRenderer = c_void;
 pub type SdlTexture = c_void;
 pub type MixChunk = c_void;
+pub type MixMusic = c_void;
 
 #[repr(C)]
 pub struct Rect {
@@ -94,6 +95,12 @@ extern "C" {
     fn Mix_Volume(channel: c_int, volume: c_int) -> c_int;
     fn Mix_VolumeChunk(chunk: *mut MixChunk, volume: c_int) -> c_int;
     fn Mix_HaltChannel(channel: c_int) -> c_int;
+    fn Mix_LoadMUS(file: *const c_char) -> *mut MixMusic;
+    fn Mix_FreeMusic(music: *mut MixMusic);
+    fn Mix_PlayMusic(music: *mut MixMusic, loops: c_int) -> c_int;
+    fn Mix_HaltMusic() -> c_int;
+    fn Mix_VolumeMusic(volume: c_int) -> c_int;
+    fn Mix_PlayingMusic() -> c_int;
 }
 
 // SDL scancodes
@@ -386,6 +393,7 @@ pub struct Mixer {
     pub ok: bool,
     pub volume: i32,
     chunks: std::collections::HashMap<String, *mut MixChunk>,
+    music: *mut MixMusic,
 }
 
 impl Mixer {
@@ -394,7 +402,12 @@ impl Mixer {
             // AUDIO_S16SYS = 0x8010 on little-endian hosts.
             Mix_OpenAudio(44_100, 0x8010, 2, 1024) == 0
         };
-        Self { ok, volume: 100, chunks: std::collections::HashMap::new() }
+        Self {
+            ok,
+            volume: 100,
+            chunks: std::collections::HashMap::new(),
+            music: std::ptr::null_mut(),
+        }
     }
     pub fn set_volume(&mut self, pct: i32) {
         self.volume = pct.clamp(0, 100);
@@ -431,12 +444,59 @@ impl Mixer {
             unsafe { Mix_HaltChannel(-1) };
         }
     }
+
+    pub fn play_music_file(&mut self, path: &str, pct: i32, loops: bool) -> bool {
+        if !self.ok {
+            return false;
+        }
+        self.stop_music();
+        let Ok(c) = CString::new(path) else {
+            return false;
+        };
+        unsafe {
+            let m = Mix_LoadMUS(c.as_ptr());
+            if m.is_null() {
+                return false;
+            }
+            Mix_VolumeMusic(pct.clamp(0, 100) * 128 / 100);
+            let ok = Mix_PlayMusic(m, if loops { -1 } else { 0 }) == 0;
+            if ok {
+                self.music = m;
+            } else {
+                Mix_FreeMusic(m);
+            }
+            ok
+        }
+    }
+    pub fn stop_music(&mut self) {
+        if !self.music.is_null() {
+            unsafe {
+                Mix_HaltMusic();
+                Mix_FreeMusic(self.music);
+            }
+            self.music = std::ptr::null_mut();
+        }
+    }
+    pub fn set_music_volume(&mut self, pct: i32) {
+        if self.ok {
+            unsafe {
+                Mix_VolumeMusic(pct.clamp(0, 100) * 128 / 100);
+            }
+        }
+    }
+    pub fn music_playing(&self) -> bool {
+        self.ok && unsafe { Mix_PlayingMusic() != 0 }
+    }
 }
 
 impl Drop for Mixer {
     fn drop(&mut self) {
         if self.ok {
             unsafe {
+                if !self.music.is_null() {
+                    Mix_HaltMusic();
+                    Mix_FreeMusic(self.music);
+                }
                 for (_, chunk) in self.chunks.drain() {
                     Mix_FreeChunk(chunk);
                 }

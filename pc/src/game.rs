@@ -10,8 +10,8 @@ use crate::save::{
     self, Chest, Furnace, Outcome, Player, WorldEntry, WorldSave,
 };
 use crate::sdl::{Event, SC_0, SC_1, SC_9, SC_A, SC_BACKSPACE, SC_C, SC_D, SC_DOWN, SC_E,
-                 SC_ESCAPE, SC_F3, SC_LEFT, SC_Q, SC_RETURN, SC_RIGHT, SC_S, SC_SPACE, SC_TAB,
-                 SC_UP, SC_W};
+                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_Q, SC_RETURN, SC_RIGHT, SC_S,
+                 SC_SPACE, SC_TAB, SC_U, SC_UP, SC_V, SC_W};
 use crate::signs::Signs;
 use crate::world::World;
 use crate::{bstate, edits::Edits, kind_of, mode, sdl, tex, AIR, ARMOR_POINTS,
@@ -19,7 +19,28 @@ use crate::{bstate, edits::Edits, kind_of, mode, sdl, tex, AIR, ARMOR_POINTS,
             HOTBAR_VIS, MAX_FOOD, MAX_HEALTH, PLAYER_HALF_W, PLAYER_HEIGHT, SIGN, TOOL_DUR,
             TOOL_NONE, TOOL_PICK, TOOL_SWORD};
 use psx_pad::{button, ActionBinding, ActionMap};
+use psx_math::sincos::{cos_q12, sin_q12};
 use psx_settings::Profile;
+
+const MAX_AIR: i32 = crate::units::secs(15);
+const EXH_POINT: i32 = 64_000;
+const EXH_ATTACK: i32 = EXH_POINT / 10;
+const EXH_BREAK: i32 = EXH_POINT / 200;
+const EXH_REGEN: i32 = 6 * EXH_POINT;
+const EXH_DAMAGE: i32 = EXH_POINT / 10;
+const SPAWN_SATURATION: i32 = 500;
+const REGEN_PERIOD: i32 = crate::units::java_ticks(80);
+const REGEN_FAST: i32 = crate::units::java_ticks(10);
+const FIRE_DURATION: i32 = crate::units::secs(15);
+const FIRE_BLOCK_BURN: i32 = crate::units::java_ticks(160);
+const HAZARD_FAST_CD: i32 = crate::units::ms(500);
+const HAZARD_SLOW_CD: i32 = crate::units::secs(1);
+const PLAYER_HURT_CD: i32 = crate::units::java_ticks(10);
+const POTION_TIME: u16 = crate::units::secs(180) as u16;
+const POTION_REGEN_TIME: u16 = crate::units::secs(45) as u16;
+const REGEN_POTION_PERIOD: u16 = crate::units::java_ticks(50) as u16;
+const MAX_EFFICIENCY: u8 = 3;
+const ENCHANT_LEVELS: i32 = 3;
 
 const VOXIDE_ACTIONS: ActionMap<5> = ActionMap::new([
     ActionBinding::new(button::UP, 0),
@@ -43,6 +64,7 @@ pub enum Screen {
     Furnace(usize),
     Pause,
     SignEdit { slot: u8 },
+    Jukebox,
     Dead,
 }
 
@@ -147,6 +169,13 @@ pub struct Game {
     pub sign_col: usize,
     pub inv_at_bench_persist: bool,
     pub ui_scale_level: u8,
+    pub sim: crate::sim::Sim,
+    pub mouse_prev: [bool; 5],
+    pub bow_kick: i32,
+    pub fish_t: u16,
+    pub music: crate::music::Music,
+    pub music_clock: u64,
+    pub jb_sel: usize,
 }
 
 impl Game {
@@ -160,7 +189,10 @@ impl Game {
         {
             settings = loaded;
         }
-        let audio = crate::audio::Audio::new();
+        let mut audio = crate::audio::Audio::new();
+        let mut music = crate::music::Music::new();
+        music.set_volume(&mut audio, settings.music_volume as i32, 0);
+        music.enter_title(&mut audio, 0);
         let ui_scale_level = settings.game_bytes[0].min(3);
         let mut g = Self {
             card_path,
@@ -232,6 +264,13 @@ impl Game {
             sign_col: 0,
             inv_at_bench_persist: false,
             ui_scale_level,
+            sim: crate::sim::Sim::new(),
+            mouse_prev: [false; 5],
+            bow_kick: 0,
+            fish_t: 0,
+            music,
+            music_clock: 0,
+            jb_sel: 0,
         };
         g.audio.mixer.set_volume(g.settings.sfx_volume as i32);
         Ok(g)
@@ -284,10 +323,6 @@ impl Game {
                     if (*button as usize) < self.mouse.len() {
                         self.mouse[*button as usize] = *down;
                     }
-                    if *down && self.screen == Screen::World && *button == 3 {
-                        self.use_or_place();
-                        self.place_cool = 4;
-                    }
                 }
                 Event::Wheel { y } => {
                     if self.screen == Screen::World {
@@ -338,6 +373,7 @@ impl Game {
             Screen::Furnace(_) => self.key_furnace(sc),
             Screen::Pause => self.key_pause(sc),
             Screen::SignEdit { slot } => self.key_sign(sc, slot),
+            Screen::Jukebox => self.key_jukebox(sc),
             Screen::Dead => {
                 if sc == SC_RETURN || sc == SC_SPACE {
                     self.respawn();
@@ -528,6 +564,7 @@ impl Game {
                     if self.save_current(false) {
                         self.screen = Screen::Title;
                         self.menu_sel = 0;
+                        self.music.enter_title(&mut self.audio, self.music_clock);
                     }
                 }
                 _ => self.exit_to_desktop = true,
@@ -628,6 +665,31 @@ impl Game {
                         self.toast_t = 100;
                     }
                 }
+            }
+            SC_G => {
+                if self.equip_best_armor() {
+                    self.audio.play(self.audio.confirm());
+                    self.toast = "ARMOR EQUIPPED".into();
+                } else {
+                    self.audio.play(self.audio.click());
+                    self.toast = "NOTHING TO WEAR".into();
+                }
+                self.toast_t = 100;
+            }
+            SC_V => {
+                self.cycle_weapon();
+                self.audio.play(self.audio.click());
+            }
+            SC_H => {
+                self.swap_offhand();
+                self.audio.play(self.audio.click());
+            }
+            SC_U => {
+                if self.take_off_armor() {
+                    self.audio.play(self.audio.confirm());
+                    self.toast = "ARMOR REMOVED".into();
+                }
+                self.toast_t = 100;
             }
             _ => {}
         }
@@ -739,8 +801,18 @@ impl Game {
                 let sel = self.save.player.selected;
                 let f = &mut self.save.furnaces[idx];
                 if f.output_n > 0 && f.output != AIR {
-                    self.save.player.inv_give(f.output, f.output_n);
-                    self.toast = format!("TOOK {} {}", f.output_n, blocks::block_name(f.output));
+                    let out = f.output;
+                    let n = f.output_n;
+                    self.save.player.inv_give(out, n);
+                    let xp100 = match out {
+                        crate::IRON_INGOT => 70,
+                        crate::COOKED_MEAT => 35,
+                        crate::BRICK => 30,
+                        crate::GLASS | crate::STONE => 10,
+                        _ => 0,
+                    };
+                    self.save.player.xp += n as i32 * xp100 / 100;
+                    self.toast = format!("TOOK {} {}", n, blocks::block_name(out));
                     self.toast_t = 90;
                     f.output = AIR;
                     f.output_n = 0;
@@ -872,6 +944,11 @@ impl Game {
             2 => {
                 let v = self.settings.music_volume as i16 + dir as i16 * 5;
                 self.settings.music_volume = v.clamp(0, 100) as u8;
+                self.music.set_volume(
+                    &mut self.audio,
+                    self.settings.music_volume as i32,
+                    self.music_clock,
+                );
             }
             3 => {
                 let v = self.settings.sfx_volume as i16 + dir as i16 * 5;
@@ -1013,6 +1090,8 @@ impl Game {
         self.load_error = None;
         self.screen = Screen::World;
         self.reset_runtime_pos();
+        self.reset_world_systems(true);
+        self.music.enter_world(&mut self.audio, self.music_clock);
         self.toast = "NEW WORLD".into();
         self.toast_t = 120;
         self.audio.play(self.audio.confirm());
@@ -1057,6 +1136,32 @@ impl Game {
         self.save.dim = self.world.dim;
         self.save.seed = self.world.seed;
         self.save.flags = mode::flags();
+        self.save.day = self.save.day % DAY_LEN;
+        self.save.dragon_slain = crate::mob::dragon_slain();
+        let (wflags, r_t, t_t, c_t) = self.sim.weather_saved();
+        self.save.weather_flags = wflags;
+        self.save.rain_t = r_t;
+        self.save.thunder_t = t_t;
+        self.save.clear_t = c_t;
+        let mut parked = [crate::mob::NO_PARKED; crate::TAMED_CAP];
+        let n = {
+            let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+            crate::mob::tamed_list(&mut parked)
+        };
+        self.save.n_wolves = n.min(crate::TAMED_CAP);
+        for i in 0..crate::TAMED_CAP {
+            self.save.wolves[i] = if i < self.save.n_wolves {
+                save::Wolf {
+                    dim: parked[i].dim,
+                    hp: parked[i].hp,
+                    x: parked[i].x,
+                    y: parked[i].y,
+                    z: parked[i].z,
+                }
+            } else {
+                save::NO_WOLF
+            };
+        }
         self.save.player.fall_peak = self.save.player.y;
         self.save.player.hotbar_sync();
         let outcome = save::save_world(&mut self.card, &mut self.save, Some(target), confirm);
@@ -1112,6 +1217,8 @@ impl Game {
         self.screen = Screen::World;
         self.reset_runtime_pos();
         self.save.player.pitch = self.save.player.pitch.clamp(-1024, 1024);
+        self.reset_world_systems(false);
+        self.music.enter_world(&mut self.audio, self.music_clock);
         self.toast = "LOADED".into();
         self.toast_t = 120;
         self.audio.play(self.audio.confirm());
@@ -1240,6 +1347,17 @@ impl Game {
         if !mode::creative() && self.save.player.inv[sel as usize] > 0 {
             self.save.player.inv[sel as usize] -= 1;
             self.save.player.hotbar_sync();
+            let (fx, fy, fz) = self.camera_forward_q12();
+            let p = &self.save.player;
+            self.sim.spawn_drop(
+                p.x + fx / 2,
+                p.y + EYE_HEIGHT,
+                p.z + fz / 2,
+                sel,
+                1,
+                self.game_tick as u32,
+            );
+            let _ = (fy,);
             self.toast = format!("DROPPED {}", blocks::block_name(sel));
             self.toast_t = 70;
         }
@@ -1266,7 +1384,29 @@ impl Game {
         if self.hurt_flash > 0 {
             self.hurt_flash -= 1;
         }
-        if self.screen != Screen::World {
+        // Music runs on the sim clock and continues across menus/title.
+        self.music_clock = self
+            .music_clock
+            .wrapping_add(((dt.min(0.1) * 60.0).round() as u64).max(1));
+        let menu = !self.has_world
+            || matches!(
+                self.screen,
+                Screen::Title
+                    | Screen::LoadList { .. }
+                    | Screen::NewWorld
+                    | Screen::Settings { .. }
+                    | Screen::Controls
+                    | Screen::Credits
+            );
+        if self.music.pick_due(self.music_clock) {
+            self.music.start(&mut self.audio, self.music_clock, menu);
+        }
+        self.music.tick(&mut self.audio, self.music_clock);
+        if self.screen != Screen::World && self.screen != Screen::Jukebox {
+            self.accum = 0.0;
+            return;
+        }
+        if self.screen == Screen::Jukebox {
             self.accum = 0.0;
             return;
         }
@@ -1339,6 +1479,12 @@ impl Game {
             speed = 1.4;
         } else if sprint {
             speed = 6.0;
+        }
+        if crate::bow::drawing() {
+            speed *= 0.2;
+        }
+        if self.save.player.eff_speed > 0 {
+            speed *= 1.2;
         }
         let mut vx = (sy * fwd + cy * strafe) * speed;
         let mut vz = (cy * fwd - sy * strafe) * speed;
@@ -1458,6 +1604,85 @@ impl Game {
             )
             .unwrap_or(Pick::NONE);
 
+        // --- mob crosshair target / attack / bow ---
+        let p_yaw = self.save.player.yaw;
+        let p_pitch = self.save.player.pitch as u16;
+        let (syq, cyq) = (sin_q12(p_yaw), cos_q12(p_yaw));
+        let (spq, cpq) = (sin_q12(p_pitch), cos_q12(p_pitch));
+        let dxq = (syq * cpq) >> 12;
+        let dyq = spq;
+        let dzq = (cyq * cpq) >> 12;
+        let mob_target = crate::mob::ray_pick(
+            self.save.player.x,
+            self.save.player.y + EYE_HEIGHT,
+            self.save.player.z,
+            dxq,
+            dyq,
+            dzq,
+            (4.5 * BLOCK as f32) as i32,
+        );
+        let left_pressed = self.mouse[1] && !self.mouse_prev[1];
+        let right_pressed = self.mouse[3] && !self.mouse_prev[3];
+        let right_down = self.mouse[3];
+        self.save.player.attack_t = self.save.player.attack_t.saturating_add(1);
+        if self.bow_kick > 0 {
+            self.bow_kick -= 1;
+        }
+
+        let bow_sel = self.save.player.selected == crate::BOW;
+        if bow_sel || crate::bow::drawing() {
+            let arrows = self.save.player.inv[crate::ARROW as usize] > 0 || mode::creative();
+            let usable = arrows && !right_pressed && self.screen == Screen::World;
+            let _ = usable;
+            match crate::bow::update(bow_sel, arrows, right_pressed, right_down, 1) {
+                crate::bow::Event::Loose(power) => {
+                    if !mode::creative() {
+                        self.save.player.inv_take(crate::ARROW);
+                    }
+                    crate::mob::player_shoot(
+                        self.save.player.x,
+                        self.save.player.y + EYE_HEIGHT,
+                        self.save.player.z,
+                        dxq,
+                        dyq,
+                        dzq,
+                        power,
+                    );
+                    self.wear_item(crate::BOW);
+                    self.audio.play(25);
+                    self.bow_kick = 6;
+                    self.save.player.hotbar_sync();
+                }
+                _ => {}
+            }
+        }
+
+        if left_pressed {
+            if let Some(t) = mob_target {
+                let dmg = self.melee_damage();
+                let px = self.save.player.x;
+                let pz = self.save.player.z;
+                let hit = if dmg > 0 {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    crate::mob::strike(t, px, pz, dmg)
+                } else {
+                    false
+                };
+                self.save.player.attack_t = 0;
+                if hit {
+                    self.save.player.exhaustion += EXH_ATTACK;
+                    self.audio.play(9);
+                    let w = self.save.player.weapon;
+                    if w != TOOL_NONE {
+                        self.wear_tool(w, 1);
+                    } else if self.save.player.sword > 0 {
+                        self.wear_tool(TOOL_SWORD, 1);
+                    }
+                    self.save.player.hotbar_sync();
+                }
+            }
+        }
+
         // --- mining / using ---
         if self.mine_cool > 0 {
             self.mine_cool -= 1;
@@ -1465,60 +1690,49 @@ impl Game {
         if self.place_cool > 0 {
             self.place_cool -= 1;
         }
-        if self.mouse[1] && self.pick.hit && self.mine_cool == 0 {
+        if self.mouse[1] && mob_target.is_none() && self.pick.hit && self.mine_cool == 0 {
             self.tick_mining();
         } else {
             self.mine_progress = 0;
             self.mine_target = (i32::MIN, i32::MIN, i32::MIN);
         }
-        if self.mouse[3] && self.place_cool == 0 && self.screen == Screen::World {
+        if right_down && !bow_sel && !crate::bow::drawing() && self.place_cool == 0 && self.screen == Screen::World {
             self.use_or_place();
             self.place_cool = 4;
         }
 
-        // --- environment hazards ---
-        let feet_b = self.world.get(
-            p_dim,
-            crate::world_to_block_x(self.save.player.x),
-            crate::world_to_block_y(self.save.player.y + 8),
-            crate::world_to_block_z(self.save.player.z),
-        );
-        if !mode::creative() {
-            let mut dmg = 0;
-            if crate::is_lava(feet_b) {
-                dmg = 4;
-            } else if feet_b == crate::FIRE {
-                dmg = 1;
-            }
-            if dmg > 0 && self.game_tick % 30 == 0 {
-                self.hurt(dmg);
-            }
-            // Hunger/saturation regeneration.
-            if self.save.player.food >= 18
-                && self.save.player.health < MAX_HEALTH
-                && self.game_tick % 240 == 0
-            {
-                self.save.player.health += 1;
-                self.save.player.exhaustion += 6;
-            }
-            if self.save.player.exhaustion >= 4000 {
-                self.save.player.exhaustion -= 4000;
-                if self.save.player.saturation > 0 {
-                    self.save.player.saturation -= 100;
-                } else if self.save.player.food > 0 {
-                    self.save.player.food -= 1;
-                }
-            }
-            if self.save.player.food <= 0 && self.game_tick % 240 == 0 && self.save.player.health > 1 {
-                self.save.player.health -= 1;
-            }
-            if sprint && move_dist > 0.1 {
-                self.save.player.exhaustion += 1;
-            }
+        // --- world simulation: mobs, TNT/blasts, fire, fluids, redstone,
+        // weather, crops, drops ---
+        let day = self.save.day % DAY_LEN;
+        let (sim_dmg, travel) = self.sim.tick(&mut self.world, &mut self.save, day);
+        if sim_dmg > 0 {
+            self.hurt(sim_dmg);
         }
-        if self.save.player.health <= 0 {
+        if travel {
+            let target = {
+                let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                self.sim.portal_target(&self.save.player)
+            };
+            self.travel_to(target);
+        }
+        // Sleep state machine: fade, skip to morning, weather clears.
+        crate::sleep::tick(1);
+        if crate::sleep::take_skip() {
+            let d = self.save.day % DAY_LEN;
+            if d != 0 {
+                self.save.day += DAY_LEN - d;
+            }
+            if self.sim.raining() {
+                self.sim.sleep_clear();
+            }
+            self.toast = "SLEPT UNTIL MORNING".into();
+            self.toast_t = 100;
+        }
+        // Environmental survival (hunger, lava/fire/drowning/cactus, potions).
+        self.update_survival(sprint, move_dist);
+        if self.save.player.health <= 0 && self.screen != Screen::Dead {
             self.screen = Screen::Dead;
-            self.audio.play(9); // hurt
+            self.audio.play(9);
         }
 
         // --- furnace smelting ---
@@ -1531,6 +1745,22 @@ impl Game {
         {
             self.save.player.hotbar_sync();
         }
+        // Fishing line countdown.
+        if self.save.player.selected == crate::FISHING_ROD {
+            if self.fish_t > 0 {
+                self.fish_t -= 1;
+                if self.fish_t == 0 {
+                    self.save.player.food_items += 1;
+                    self.wear_item(crate::FISHING_ROD);
+                    self.save.player.hotbar_sync();
+                    self.audio.play(22);
+                }
+            }
+        } else {
+            self.fish_t = 0;
+        }
+        self.drain_sounds();
+        self.mouse_prev = self.mouse;
     }
 
     fn apply_vertical(&mut self) {
@@ -1598,12 +1828,12 @@ impl Game {
     }
 
     fn hurt(&mut self, dmg: i32) {
-        if dmg <= 0 || mode::creative() {
-            return;
+        let taken = take_hit_player(&mut self.save.player, dmg, false);
+        if taken > 0 {
+            self.hurt_flash = 12;
+            self.audio.play(9);
+            crate::sleep::cancel();
         }
-        self.save.player.health = (self.save.player.health - dmg).max(0);
-        self.hurt_flash = 12;
-        self.audio.play(9);
     }
 
     fn respawn(&mut self) {
@@ -1620,8 +1850,19 @@ impl Game {
         p.z = bz * BLOCK + 32;
         p.health = MAX_HEALTH;
         p.food = MAX_FOOD;
-        p.saturation = 500;
+        p.saturation = SPAWN_SATURATION;
         p.exhaustion = 0;
+        p.air = MAX_AIR;
+        p.burn = 0;
+        p.hurt_cd = 0;
+        p.hazard_t = 0;
+        p.last_hurt = 0;
+        p.eff_speed = 0;
+        p.eff_strength = 0;
+        p.eff_regen = 0;
+        p.eff_fire = 0;
+        crate::sleep::cancel();
+        crate::bow::reset();
         self.reset_runtime_pos();
         self.screen = Screen::World;
         self.toast = "RESPAWNED".into();
@@ -1700,8 +1941,11 @@ impl Game {
         if bstate::is_sign(old) && (!bstate::is_sign(b) || bstate::sign_slot(old) != bstate::sign_slot(b)) {
             self.save.signs.free_slot(bstate::sign_slot(old));
         }
-        if kind_of(b) == crate::TORCH {
-            // Torch placement is saved as an edit and reloaded into lighting.
+        self.sim.note_block(x, y, z, b);
+        self.sim.redstone.mark_dirty();
+        {
+            let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+            self.sim.wake_fluid(x, y, z);
         }
         ok
     }
@@ -1714,14 +1958,45 @@ impl Game {
         }
         let k = kind_of(b);
         let harvest = blocks::can_harvest(&self.save.player, b);
-        if harvest {
-            let drop = blocks::drop_of(b);
-            if k == crate::WHEAT_RIPE {
-                self.save.player.inv_give(crate::WHEAT_ITEM, 1);
-                self.save.player.inv_give(crate::SEEDS, 1);
-            } else if drop != AIR {
-                self.save.player.inv_give(drop, 1);
+        let seed = (x ^ y ^ z) as u32;
+        let mut drop = |item: u8, count: u16, salt: u32| {
+            if item != AIR && count > 0 {
+                self.sim.spawn_drop(
+                    x * BLOCK + BLOCK / 2,
+                    y * BLOCK + BLOCK / 4,
+                    z * BLOCK + BLOCK / 2,
+                    item,
+                    count,
+                    seed ^ salt,
+                );
             }
+        };
+        if harvest {
+            if k == crate::WHEAT_RIPE {
+                drop(crate::WHEAT_ITEM, 1, 1);
+                drop(crate::SEEDS, 1, 2);
+            } else if k == crate::WHEAT {
+                drop(crate::SEEDS, 1, 3);
+            } else if k == crate::LEAVES {
+                if seed % 20 == 0 {
+                    drop(crate::SAPLING, 1, 4);
+                }
+            } else if k == crate::TALL_GRASS {
+                if seed % 8 == 0 {
+                    drop(crate::SEEDS, 1, 5);
+                }
+            } else if k != crate::GLASS {
+                let item = blocks::drop_of(b);
+                drop(item, 1, 6);
+            }
+        }
+        if harvest && !mode::creative() {
+            let roll = self.game_tick.wrapping_mul(2_654_435_761) >> 16;
+            self.save.player.xp += match k {
+                crate::COAL_ORE => (roll % 3) as i32,
+                crate::DIAMOND_ORE => 3 + (roll % 5) as i32,
+                _ => 0,
+            };
         }
         // Paired half-blocks.
         if bstate::is_door(b) {
@@ -1729,6 +2004,7 @@ impl Game {
             if bstate::is_door(self.world.get(dim, x, other_y, z)) {
                 self.world.set(dim, x, other_y, z, AIR);
                 let _ = self.save.edits.record(dim, x, other_y, z, AIR);
+                self.sim.note_block(x, other_y, z, AIR);
             }
         } else if bstate::is_bed(b) {
             let f = bstate::bed_facing(b);
@@ -1741,6 +2017,7 @@ impl Game {
             if bstate::is_bed(self.world.get(dim, x + ox, y, z + oz)) {
                 self.world.set(dim, x + ox, y, z + oz, AIR);
                 let _ = self.save.edits.record(dim, x + ox, y, z + oz, AIR);
+                self.sim.note_block(x + ox, y, z + oz, AIR);
             }
         } else if k == CHEST {
             if let Some(i) = self
@@ -1749,11 +2026,10 @@ impl Game {
                 .iter()
                 .position(|c| c.x == x && c.y == y && c.z == z && c.dim == dim)
             {
-                // Drop chest contents into inventory before removing.
                 let inv = self.save.chests[i].inv;
                 for kk in 0..BLOCK_KINDS {
                     if inv[kk] > 0 {
-                        self.save.player.inv_give(kk as u8, inv[kk]);
+                        drop(kk as u8, inv[kk], 10 + kk as u32);
                     }
                 }
                 self.save.chests.remove(i);
@@ -1771,7 +2047,7 @@ impl Game {
                 ];
                 for (it, n) in inv {
                     if it != AIR && n > 0 {
-                        self.save.player.inv_give(it, n);
+                        drop(it, n, 20 + it as u32);
                     }
                 }
                 self.save.furnaces.remove(i);
@@ -1781,8 +2057,20 @@ impl Game {
         }
         self.world.set(dim, x, y, z, AIR);
         let _ = self.save.edits.record(dim, x, y, z, AIR);
-        // Tool wear.
+        self.sim.note_block(x, y, z, AIR);
+        self.sim.redstone.mark_dirty();
+        {
+            let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+            self.sim.wake_fluid(x + 1, y, z);
+            self.sim.wake_fluid(x - 1, y, z);
+            self.sim.wake_fluid(x, y + 1, z);
+            self.sim.wake_fluid(x, y - 1, z);
+            self.sim.wake_fluid(x, y, z + 1);
+            self.sim.wake_fluid(x, y, z - 1);
+        }
+        // Tool wear and exhaustion.
         if !mode::creative() {
+            self.save.player.exhaustion += EXH_BREAK;
             let class = blocks::tool_for(b);
             if class != TOOL_NONE {
                 let tier = blocks::tool_tier(&self.save.player, class);
@@ -1816,6 +2104,57 @@ impl Game {
     }
 
     fn use_or_place(&mut self) {
+        // Mob interaction/feeding takes priority over the block behind it.
+        let (dxq, dyq, dzq) = self.camera_forward_q12();
+        let mob_target = crate::mob::ray_pick(
+            self.save.player.x,
+            self.save.player.y + EYE_HEIGHT,
+            self.save.player.z,
+            dxq,
+            dyq,
+            dzq,
+            (4.5 * BLOCK as f32) as i32,
+        );
+        if self.mouse[3] && !self.mouse_prev[3] {
+            if let Some(t) = mob_target {
+                let item = self.save.player.selected;
+                let has_bone = self.save.player.inv[crate::BONE as usize] > 0;
+                let wheat = self.save.player.inv[crate::WHEAT_ITEM as usize];
+                match crate::mob::interact(t, has_bone, wheat) {
+                    crate::mob::Interact::Tamed => {
+                        self.save.player.inv_take(crate::BONE);
+                        self.save.player.hotbar_sync();
+                        self.toast = "TAMED".into();
+                        self.toast_t = 100;
+                        self.audio.play(self.audio.confirm());
+                        return;
+                    }
+                    crate::mob::Interact::Traded => {
+                        for _ in 0..8 {
+                            self.save.player.inv_take(crate::WHEAT_ITEM);
+                        }
+                        self.save.player.inv_give(crate::IRON_ORE, 1);
+                        self.save.player.hotbar_sync();
+                        self.toast = "TRADED".into();
+                        self.toast_t = 100;
+                        self.audio.play(self.audio.confirm());
+                        return;
+                    }
+                    crate::mob::Interact::None => {}
+                }
+                if item != AIR
+                    && (self.save.player.inv[item as usize] > 0 || mode::creative())
+                    && crate::mob::feed(t, item)
+                {
+                    if !mode::creative() {
+                        self.save.player.inv_take(item);
+                        self.save.player.hotbar_sync();
+                    }
+                    self.audio.play(23);
+                    return;
+                }
+            }
+        }
         if !self.pick.hit {
             return;
         }
@@ -1850,6 +2189,10 @@ impl Game {
                 let on = !bstate::lever_on(hit_b);
                 let nb = bstate::lever(bstate::mount_of(hit_b), on);
                 let _ = self.record_set(pick.bx, pick.by, pick.bz, nb);
+                {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    self.sim.lever_thrown(pick.bx, pick.by, pick.bz);
+                }
                 self.audio.play(12);
                 return;
             }
@@ -1874,17 +2217,67 @@ impl Game {
                 return;
             }
             crate::BED => {
-                self.save.respawn_bx = pick.bx;
-                self.save.respawn_bz = pick.bz;
-                self.toast = "RESPAWN POINT SET".into();
+                let (rx, rz) = {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    crate::sleep::respawn_beside(pick.bx, pick.by, pick.bz)
+                };
+                self.save.respawn_bx = rx;
+                self.save.respawn_bz = rz;
+                let frac = (self.save.day % DAY_LEN) as f32 / DAY_LEN as f32;
+                let thundering = self.sim.thundering();
+                let night = (frac > 0.52 && frac < 0.98) || thundering;
+                let monsters = if night {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    crate::sleep::monsters_near(pick.bx, pick.by, pick.bz)
+                } else {
+                    false
+                };
+                if !night {
+                    self.toast = "RESPAWN POINT SET".into();
+                } else if monsters {
+                    self.toast = "NOT NOW, MONSTERS NEARBY".into();
+                } else {
+                    crate::sleep::begin();
+                    self.toast = "RESPAWN POINT SET".into();
+                }
                 self.toast_t = 100;
                 self.audio.play(self.audio.confirm());
-                // Sleep through the night if it is nighttime.
-                let frac = (self.save.day % DAY_LEN) as f32 / DAY_LEN as f32;
-                if frac > 0.52 && frac < 0.98 {
-                    let target = DAY_LEN;
-                    self.save.day = (self.save.day + target - 1) / DAY_LEN * DAY_LEN;
-                    self.toast = "SLEPT UNTIL MORNING".into();
+                return;
+            }
+            crate::JUKEBOX => {
+                self.jb_sel = self
+                    .music
+                    .jukebox_playing()
+                    .map(|(_, t)| t as usize)
+                    .unwrap_or(0)
+                    .min(crate::musicdata::TRACKS.len().saturating_sub(1));
+                self.music.jukebox_menu_open(&mut self.audio);
+                self.screen = Screen::Jukebox;
+                self.audio.play(self.audio.click());
+                return;
+            }
+            crate::ENCHANT => {
+                let lvl = xp_level(self.save.player.xp);
+                let next = self.enchant_next();
+                if lvl >= ENCHANT_LEVELS && next != 0 {
+                    self.save.player.xp -= xp_total(lvl) - xp_total(lvl - ENCHANT_LEVELS);
+                    match next {
+                        1 => self.save.player.efficiency += 1,
+                        2 => self.save.player.sharpness += 1,
+                        _ => self.save.player.protection += 1,
+                    }
+                    crate::shim::spawn_particles(
+                        pick.bx * BLOCK + BLOCK / 2,
+                        pick.by * BLOCK + BLOCK,
+                        pick.bz * BLOCK + BLOCK / 2,
+                        (150, 110, 230),
+                        12,
+                        self.game_tick as u32,
+                        18,
+                    );
+                    self.audio.play(self.audio.confirm());
+                } else {
+                    self.audio.play(self.audio.click());
                 }
                 return;
             }
@@ -1915,6 +2308,26 @@ impl Game {
             let below = self.world.get(dim, px, py - 1, pz);
             if (below == crate::GRASS || below == crate::DIRT) && self.edit_ok(dim, px, py, pz) {
                 let _ = self.record_set(px, py, pz, crate::WHEAT);
+                {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    self.sim.plant_crop(px, py, pz);
+                }
+                if !mode::creative() {
+                    self.save.player.inv_take(item);
+                    self.save.player.hotbar_sync();
+                }
+                self.audio.play(self.audio.place_snd());
+            }
+            return;
+        }
+        if item == crate::SAPLING {
+            let below = self.world.get(dim, px, py - 1, pz);
+            if (below == crate::GRASS || below == crate::DIRT) && self.edit_ok(dim, px, py, pz) {
+                let _ = self.record_set(px, py, pz, crate::SAPLING);
+                {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    self.sim.plant_sapling(px, py, pz);
+                }
                 if !mode::creative() {
                     self.save.player.inv_take(item);
                     self.save.player.hotbar_sync();
@@ -1950,6 +2363,111 @@ impl Game {
                     self.save.player.inv_give(filled, 1);
                     self.save.player.hotbar_sync();
                 }
+                self.audio.play(self.audio.place_snd());
+            }
+            return;
+        }
+        if item == crate::FISHING_ROD {
+            if self.fish_t == 0 && self.looks_at_water() {
+                let r = (self.game_tick.wrapping_mul(2_654_435_761) >> 16) % 501;
+                self.fish_t = crate::units::java_ticks(100 + r as i32) as u16;
+                self.audio.play(22);
+            }
+            return;
+        }
+        if matches!(
+            item,
+            crate::POTION_AWKWARD
+                | crate::POTION_SPEED
+                | crate::POTION_STRENGTH
+                | crate::POTION_REGEN
+                | crate::POTION_FIRE
+        ) {
+            if self.save.player.inv[item as usize] > 0 {
+                if !mode::creative() {
+                    self.save.player.inv_take(item);
+                }
+                match item {
+                    crate::POTION_SPEED => self.save.player.eff_speed = POTION_TIME as i16,
+                    crate::POTION_STRENGTH => self.save.player.eff_strength = POTION_TIME as i16,
+                    crate::POTION_REGEN => self.save.player.eff_regen = POTION_REGEN_TIME as i16,
+                    crate::POTION_FIRE => self.save.player.eff_fire = POTION_TIME as i16,
+                    _ => {}
+                }
+                self.save.player.hotbar_sync();
+                self.audio.play(23);
+            }
+            return;
+        }
+        if matches!(item, crate::RAW_MEAT | crate::COOKED_MEAT | crate::BREAD) {
+            if self.save.player.food < MAX_FOOD && self.save.player.inv[item as usize] > 0 {
+                if !mode::creative() {
+                    self.save.player.inv_take(item);
+                }
+                match item {
+                    crate::COOKED_MEAT => eat_player(&mut self.save.player, 8, 1280),
+                    crate::BREAD => eat_player(&mut self.save.player, 5, 600),
+                    _ => eat_player(&mut self.save.player, 3, 180),
+                }
+                self.save.player.hotbar_sync();
+                self.audio.play(23);
+            }
+            return;
+        }
+        if item == crate::FLINT_STEEL {
+            let hit = self.world.get(dim, pick.bx, pick.by, pick.bz);
+            let mut did;
+            if hit == crate::TNT {
+                let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                did = crate::tnt::prime(pick.bx, pick.by, pick.bz, crate::tnt::FUSE_FULL);
+            } else {
+                did = self.light_portal_frame(pick.px, pick.py, pick.pz, crate::PORTAL);
+                if !did {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    did = self.sim.light_fire_at(pick.px, pick.py, pick.pz);
+                }
+            }
+            if did {
+                self.wear_item(crate::FLINT_STEEL);
+                self.save.player.hotbar_sync();
+                self.audio.play(self.audio.place_snd());
+            }
+            return;
+        }
+        if item == crate::BONEMEAL {
+            if self.world.get(dim, pick.bx, pick.by, pick.bz) == crate::WHEAT
+                && self.save.player.inv[crate::BONEMEAL as usize] > 0
+            {
+                let grew = {
+                    let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+                    self.sim.bone_meal(pick.bx, pick.by, pick.bz)
+                };
+                if grew {
+                    if !mode::creative() {
+                        self.save.player.inv_take(crate::BONEMEAL);
+                    }
+                    crate::shim::spawn_particles(
+                        pick.bx * BLOCK + BLOCK / 2,
+                        pick.by * BLOCK + BLOCK,
+                        pick.bz * BLOCK + BLOCK / 2,
+                        (220, 230, 180),
+                        8,
+                        self.game_tick as u32,
+                        16,
+                    );
+                    self.save.player.hotbar_sync();
+                    self.audio.play(self.audio.place_snd());
+                }
+            }
+            return;
+        }
+        if item == crate::VOID_EYE {
+            // Void portal frame lighting (matching the PS1 frame rule).
+            if self.light_portal_frame(pick.px, pick.py, pick.pz, crate::VOID_PORTAL)
+                && !mode::creative()
+            {
+                self.save.player.inv_take(crate::VOID_EYE);
+                self.save.player.hotbar_sync();
                 self.audio.play(self.audio.place_snd());
             }
             return;
@@ -2124,7 +2642,15 @@ impl Game {
                 let _ = self.record_set(px, py, pz, blocks::stairs_for_yaw(self.save.player.yaw));
             }
             crate::PISTON => {
-                let _ = self.record_set(px, py, pz, bstate::piston(2, false));
+                let sp = sin_q12((self.save.player.pitch as i32 & 0x0FFF) as u16);
+                let look = if sp > 2896 {
+                    2
+                } else if sp < -2896 {
+                    3
+                } else {
+                    [4u8, 0, 5, 1][facing as usize]
+                };
+                let _ = self.record_set(px, py, pz, bstate::piston(look ^ 1, false));
             }
             _ => {
                 if !self.record_set(px, py, pz, item) {
@@ -2230,6 +2756,780 @@ impl Game {
             }
         }
     }
+
+    fn reset_world_systems(&mut self, new_world: bool) {
+        crate::bow::reset();
+        crate::sleep::cancel();
+        crate::shim::clear_queues();
+        self.sim.reset();
+        let (px, pz) = (self.save.player.x, self.save.player.z);
+        let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+        crate::mob::reset_session();
+        crate::tnt::reset_session();
+        if new_world {
+            self.save.dragon_slain = false;
+            crate::mob::settle_dragon(false, px, pz);
+            crate::mob::populate(px, pz);
+        } else {
+            crate::mob::set_dragon_slain(self.save.dragon_slain);
+            let mut parked = [crate::mob::NO_PARKED; crate::TAMED_CAP];
+            let n = self.save.n_wolves.min(crate::TAMED_CAP);
+            for i in 0..n {
+                let w = self.save.wolves[i];
+                parked[i] = crate::mob::Parked {
+                    used: true,
+                    dim: w.dim,
+                    x: w.x,
+                    y: w.y,
+                    z: w.z,
+                    hp: w.hp,
+                };
+            }
+            crate::mob::set_tamed(&parked[..n]);
+            self.sim.weather_restore(
+                self.save.weather_flags,
+                self.save.rain_t,
+                self.save.thunder_t,
+                self.save.clear_t,
+            );
+            self.sim.regrow_from_edits(&self.save);
+            self.sim.note_load_edits(&self.save);
+            crate::mob::settle_dragon(self.world.dim == crate::world::DIM_VOID, px, pz);
+        }
+    }
+
+    fn drain_sounds(&mut self) {
+        for idx in crate::shim::take_sounds() {
+            self.audio.play(idx);
+        }
+    }
+
+    fn melee_damage(&self) -> i16 {
+        let p = &self.save.player;
+        let class = if p.weapon != TOOL_NONE {
+            p.weapon
+        } else if p.sword > 0 {
+            TOOL_SWORD
+        } else {
+            TOOL_NONE
+        };
+        let tier = match class {
+            crate::TOOL_SWORD => p.sword,
+            crate::TOOL_AXE => p.axe,
+            TOOL_PICK => p.pick,
+            crate::TOOL_SHOVEL => p.shovel,
+            _ => 0,
+        } as i32;
+        let base = match class {
+            crate::TOOL_SWORD => 4 + tier - 1,
+            crate::TOOL_AXE => 7 + tier - 1,
+            TOOL_PICK => 2 + tier - 1,
+            crate::TOOL_SHOVEL => 2 + tier - 1,
+            _ => 1,
+        };
+        let base = base.max(1) + if p.eff_strength > 0 { 3 } else { 0 };
+        let charge = ((2 * p.attack_t as i32 + 3) * 256 / 24).min(256);
+        let mut d100 = base * 100 * (5120 + 20480 * charge * charge / 65536) / 25600;
+        let falling = !p.on_ground && p.vy < 0 && !p.fly;
+        if falling && charge >= 230 {
+            d100 = d100 * 3 / 2 / 100 * 100;
+        }
+        if p.sharpness > 0 {
+            let sharp = 50 * p.sharpness as i32 + 50;
+            d100 += sharp * (51 + 205 * charge / 256) / 256;
+        }
+        ((d100 + 50) / 100).max(0) as i16
+    }
+
+    fn wear_item(&mut self, item: u8) {
+        if mode::creative() {
+            return;
+        }
+        for k in 0..3 {
+            let (it, max) = crate::ITEM_DUR[k];
+            if it == item {
+                let broke;
+                {
+                    let d = &mut self.save.player.item_dur[k];
+                    if *d == 0 || *d > max {
+                        *d = max;
+                    }
+                    *d = d.saturating_sub(1);
+                    broke = *d == 0;
+                    if broke {
+                        *d = max;
+                    }
+                }
+                if broke {
+                    self.save.player.inv_take(item);
+                    self.audio.play(7);
+                }
+                return;
+            }
+        }
+    }
+
+    fn wear_tool(&mut self, class: u8, uses: u16) {
+        if mode::creative() || class == TOOL_NONE {
+            return;
+        }
+        let tier = blocks::tool_tier(&self.save.player, class);
+        if tier == 0 {
+            return;
+        }
+        let slot = match class {
+            TOOL_PICK => 0,
+            crate::TOOL_AXE => 1,
+            crate::TOOL_SHOVEL => 2,
+            _ => 3,
+        };
+        let d = &mut self.save.player.tool_dur[slot];
+        if *d == 0 || *d > TOOL_DUR[tier as usize] {
+            *d = TOOL_DUR[tier as usize];
+        }
+        *d = d.saturating_sub(uses);
+        if *d == 0 {
+            match class {
+                TOOL_PICK => self.save.player.pick = 0,
+                crate::TOOL_AXE => self.save.player.axe = 0,
+                crate::TOOL_SHOVEL => self.save.player.shovel = 0,
+                _ => self.save.player.sword = 0,
+            }
+            self.toast = "TOOL BROKE".into();
+            self.toast_t = 100;
+            self.audio.play(7);
+        }
+    }
+
+    fn update_survival(&mut self, sprint: bool, move_dist: f32) {
+        if mode::creative() {
+            let p = &mut self.save.player;
+            p.health = MAX_HEALTH;
+            p.food = MAX_FOOD;
+            p.air = MAX_AIR;
+            p.burn = 0;
+            p.hurt_cd = 0;
+            p.hazard_t = 0;
+            p.exhaustion = 0;
+            p.saturation = SPAWN_SATURATION;
+            return;
+        }
+        let p = &self.save.player;
+        if p.y < 0 {
+            self.save.player.health = 0;
+            return;
+        }
+        let dim = self.world.dim;
+        let bx = crate::world_to_block_x(p.x);
+        let bz = crate::world_to_block_z(p.z);
+        let feet = self.world.get(dim, bx, crate::world_to_block_y(p.y + 8), bz);
+        let mid = self.world.get(dim, bx, crate::world_to_block_y(p.y + PLAYER_HEIGHT / 2), bz);
+        let head = self.world.get(dim, bx, crate::world_to_block_y(p.y + EYE_HEIGHT), bz);
+        let cactus = {
+            let fy = crate::world_to_block_y(p.y + 8);
+            let my = crate::world_to_block_y(p.y + PLAYER_HEIGHT / 2);
+            let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+            let mut hit = false;
+            for (dx, dz) in dirs {
+                if self.world.get(dim, bx + dx, fy, bz + dz) == crate::CACTUS
+                    || self.world.get(dim, bx + dx, my, bz + dz) == crate::CACTUS
+                {
+                    hit = true;
+                }
+            }
+            hit
+        };
+        let open_sky = {
+            let mut y = crate::world_to_block_y(p.y + PLAYER_HEIGHT);
+            let mut open = true;
+            while y < crate::terrain::CH {
+                let b = self.world.get(dim, bx, y, bz);
+                if b != AIR && !blocks::is_cross_plant(b) {
+                    open = false;
+                    break;
+                }
+                y += 1;
+            }
+            open
+        };
+        let rain_on = self.sim.raining()
+            && crate::world::precipitation(bx, bz) == crate::world::PRECIP_RAIN
+            && open_sky;
+        let p = &mut self.save.player;
+        if p.hurt_cd > 0 {
+            p.hurt_cd -= 1;
+        }
+        if p.hazard_t > 0 {
+            p.hazard_t -= 1;
+        }
+        let mut hurt = 0;
+        let mut cd = HAZARD_FAST_CD;
+        let mut fiery = false;
+        let mut armoured = false;
+        if crate::is_lava(feet) || crate::is_lava(mid) {
+            hurt = 4;
+            cd = HAZARD_FAST_CD;
+            p.burn = FIRE_DURATION;
+            fiery = true;
+            armoured = true;
+        } else if feet == crate::FIRE || mid == crate::FIRE {
+            hurt = 1;
+            cd = HAZARD_FAST_CD;
+            p.burn = p.burn.max(FIRE_BLOCK_BURN);
+            fiery = true;
+            armoured = true;
+        }
+        if hurt == 0 && cactus {
+            hurt = 1;
+            cd = HAZARD_FAST_CD;
+            armoured = true;
+        }
+        if crate::is_water(head) {
+            if p.air > 0 {
+                p.air -= 1;
+                if p.air == 0 {
+                    p.hazard_t = p.hazard_t.max(HAZARD_SLOW_CD);
+                }
+            } else if hurt < 2 {
+                hurt = 2;
+                cd = HAZARD_SLOW_CD;
+                armoured = false;
+            }
+            p.burn = 0;
+        } else {
+            p.air = MAX_AIR;
+            if p.burn > 0 && rain_on {
+                p.burn = 0;
+            }
+        }
+        if p.eff_speed > 0 { p.eff_speed -= 1; }
+        if p.eff_strength > 0 { p.eff_strength -= 1; }
+        if p.eff_regen > 0 { p.eff_regen -= 1; }
+        if p.eff_fire > 0 {
+            p.eff_fire -= 1;
+            p.burn = 0;
+            if fiery { hurt = 0; }
+        }
+        if p.burn > 0 {
+            p.burn -= 1;
+            if hurt == 0 {
+                hurt = 1;
+                cd = HAZARD_SLOW_CD;
+                armoured = false;
+            }
+        }
+        let mut taken = 0;
+        if hurt > 0 && p.hazard_t == 0 {
+            p.hazard_t = cd;
+            taken = take_hit_player(p, hurt, armoured);
+        }
+        if taken > 0 {
+            self.hurt_flash = 12;
+            self.audio.play(9);
+            crate::sleep::cancel();
+        }
+        // Exhaustion -> saturation / hunger.
+        if sprint && move_dist > 0.1 {
+            p.exhaustion += (move_dist * 100.0) as i32;
+        }
+        if p.exhaustion >= 4 * EXH_POINT {
+            p.exhaustion -= 4 * EXH_POINT;
+            if p.saturation > 0 {
+                p.saturation = (p.saturation - 100).max(0);
+            } else if p.food > 0 {
+                p.food -= 1;
+            }
+        }
+        // Auto-eat carried food, best first.
+        if p.food <= MAX_FOOD - 8 && p.inv[crate::COOKED_MEAT as usize] > 0 {
+            p.inv[crate::COOKED_MEAT as usize] -= 1;
+            eat_player(p, 8, 1280);
+        } else if p.food <= MAX_FOOD - 5 && p.inv[crate::BREAD as usize] > 0 {
+            p.inv[crate::BREAD as usize] -= 1;
+            eat_player(p, 5, 600);
+        } else if p.food <= MAX_FOOD - 3 && p.inv[crate::RAW_MEAT as usize] > 0 {
+            p.inv[crate::RAW_MEAT as usize] -= 1;
+            eat_player(p, 3, 180);
+        } else if p.food <= MAX_FOOD - 2 && p.food_items > 0 {
+            eat_player(p, 2, 40);
+            p.food_items -= 1;
+        }
+        if p.eff_regen > 0 && p.health < MAX_HEALTH && p.eff_regen % REGEN_POTION_PERIOD as i16 == 0 {
+            p.health += 1;
+        }
+        let hurt_now = p.health < MAX_HEALTH;
+        if p.food >= MAX_FOOD && p.saturation > 0 && hurt_now {
+            p.regen_tick += 1;
+            if p.regen_tick as i32 >= REGEN_FAST {
+                let f = p.saturation.min(600);
+                p.heal_frac += f / 6;
+                if p.heal_frac >= 100 {
+                    p.heal_frac -= 100;
+                    p.health += 1;
+                }
+                p.exhaustion += f * EXH_POINT / 100;
+                p.regen_tick = 0;
+            }
+        } else if p.food >= 18 && hurt_now {
+            p.regen_tick += 1;
+            if p.regen_tick as i32 >= REGEN_PERIOD {
+                p.health += 1;
+                p.exhaustion += EXH_REGEN;
+                p.regen_tick = 0;
+            }
+        } else if p.food == 0 {
+            p.regen_tick += 1;
+            if p.regen_tick as i32 >= REGEN_PERIOD {
+                if p.health > 1 {
+                    p.health -= 1;
+                }
+                p.regen_tick = 0;
+            }
+        } else {
+            p.regen_tick = 0;
+        }
+        p.hotbar_sync();
+    }
+
+    fn travel_to(&mut self, to: u8) {
+        if to == self.world.dim {
+            return;
+        }
+        let here = self.world.dim;
+        let bx = crate::world_to_block_x(self.save.player.x);
+        let bz = crate::world_to_block_z(self.save.player.z);
+        let (nx, nz) = if to == crate::world::DIM_VOID {
+            (0, 0)
+        } else if to == crate::world::DIM_INFERNO {
+            (bx / 8, bz / 8)
+        } else if here == crate::world::DIM_VOID {
+            (bx, bz)
+        } else {
+            (bx * 8, bz * 8)
+        };
+        {
+            let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+            crate::mob::leave_dimension();
+        }
+        crate::shim::clear_queues();
+        self.save.dim = to;
+        self.world.clear(self.save.seed, to);
+        self.world.ensure_ring_order(nx, nz, &self.save.edits, 2);
+        let sy = self.world.surface_y(to, nx, nz);
+        self.build_return_portal(to, nx, sy, nz);
+        let (px, pz) = (nx * BLOCK + BLOCK / 2, nz * BLOCK + BLOCK / 2);
+        {
+            let p = &mut self.save.player;
+            p.x = px;
+            p.z = pz;
+            p.y = sy * BLOCK;
+            p.vy = 0;
+            p.fall_peak = p.y;
+        }
+        self.reset_runtime_pos();
+        self.sim.portal_dwell = 0;
+        self.sim.portal_immune = 1;
+        {
+            let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
+            crate::mob::leave_dimension();
+            crate::mob::settle_dragon(to == crate::world::DIM_VOID, px, pz);
+            crate::shim::clear_queues();
+        }
+        self.toast = match to {
+            crate::world::DIM_INFERNO => "ENTERED THE INFERNO".into(),
+            crate::world::DIM_VOID => "ENTERED THE VOID".into(),
+            _ => "RETURNED TO THE OVERWORLD".into(),
+        };
+        self.toast_t = 140;
+        self.audio.play(13);
+    }
+
+    fn build_return_portal(&mut self, dim: u8, bx: i32, by: i32, bz: i32) {
+        let mut put = |x: i32, y: i32, z: i32, b: u8, always: bool| {
+            if always || self.world.get(dim, x, y, z) != b {
+                self.world.set(dim, x, y, z, b);
+                let _ = self.save.edits.record(dim, x, y, z, b);
+            }
+        };
+        for dx in -2..=3 {
+            for dz in -2..=2 {
+                put(bx + dx, by - 1, bz + dz, crate::OBSIDIAN, false);
+                let walk_in = (0..=1).contains(&dx) && dz != 0;
+                for h in 0..4 {
+                    put(bx + dx, by + h, bz + dz, AIR, walk_in && h < 3);
+                }
+            }
+        }
+        for w in -1..=2 {
+            put(bx + w, by + 3, bz, crate::OBSIDIAN, false);
+        }
+        for h in 0..3 {
+            put(bx - 1, by + h, bz, crate::OBSIDIAN, false);
+            put(bx + 2, by + h, bz, crate::OBSIDIAN, false);
+            put(bx, by + h, bz, crate::PORTAL, false);
+            put(bx + 1, by + h, bz, crate::PORTAL, false);
+        }
+    }
+
+    fn key_jukebox(&mut self, sc: i32) {
+        let n = crate::musicdata::TRACKS.len().max(1);
+        match sc {
+            SC_UP | SC_W => {
+                self.jb_sel = (self.jb_sel + n - 1) % n;
+                self.audio.play(self.audio.click());
+            }
+            SC_DOWN | SC_S => {
+                self.jb_sel = (self.jb_sel + 1) % n;
+                self.audio.play(self.audio.click());
+            }
+            SC_LEFT | SC_A | SC_RIGHT | SC_D => {
+                let m = self.music.jukebox_mode();
+                let nm = if sc == SC_LEFT || sc == SC_A {
+                    if m == 0 { 2 } else { m - 1 }
+                } else {
+                    (m + 1) % 3
+                };
+                self.music.jukebox_set_mode(nm);
+                self.audio.play(self.audio.click());
+            }
+            SC_RETURN | SC_SPACE => {
+                let mode = self.music.jukebox_mode();
+                if self
+                    .music
+                    .jukebox_play(&mut self.audio, self.jb_sel as u8, mode)
+                {
+                    self.audio.play(self.audio.confirm());
+                } else {
+                    self.audio.play(self.audio.click());
+                }
+            }
+            SC_Q => {
+                let now = self.music_clock;
+                self.music.jukebox_stop(&mut self.audio, now);
+                self.audio.play(self.audio.click());
+            }
+            SC_ESCAPE => {
+                let now = self.music_clock;
+                self.music.jukebox_menu_close(&mut self.audio, now);
+                self.audio.play(self.audio.click());
+                self.screen = Screen::World;
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_jukebox(&mut self, fb: &mut Fb) {
+        fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0, 0, 0), 0.6);
+        let px = 36;
+        let py = 16;
+        let pw = 248;
+        let ph = 208;
+        fb.fill_rect(px, py, pw, ph, render::rgb(0xC6, 0xC6, 0xC6));
+        fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
+        fb.text(px + 10, py + 8, "JUKEBOX", (0x20, 0x20, 0x30), 2);
+        let mode = match self.music.jukebox_mode() {
+            crate::music::MODE_LOOP => "LOOP",
+            crate::music::MODE_ALL => "ALL",
+            _ => "ONCE",
+        };
+        fb.text_plain(px + 150, py + 12, &format!("MODE: {mode}"), (0x30, 0x30, 0x40), 1);
+        if !self.music.available() {
+            fb.text_centered(py + 96, "SOUNDTRACK FILES NOT FOUND", (0x60, 0x20, 0x20), 1);
+        } else {
+            let tracks = &crate::musicdata::TRACKS;
+            for (i, t) in tracks.iter().enumerate() {
+                let y = py + 32 + i as i32 * 13;
+                let sel = i == self.jb_sel;
+                if sel {
+                    fb.fill_rect(px + 8, y - 2, pw - 16, 13, render::rgb(0x55, 0x66, 0x99));
+                }
+                let c = if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) };
+                fb.text_plain(px + 14, y, t.name, c, 1);
+            }
+        }
+        let status = match self.music.jukebox_playing() {
+            Some((_, t)) => {
+                let name = crate::musicdata::TRACKS
+                    .get(t as usize)
+                    .map(|x| x.name)
+                    .unwrap_or("?");
+                format!("NOW PLAYING: {name}")
+            }
+            None => "STOPPED".to_string(),
+        };
+        fb.text_plain(px + 10, py + ph - 42, &status, (0x30, 0x50, 0x30), 1);
+        fb.text_plain(
+            px + 10,
+            py + ph - 28,
+            "W/S: TRACK   A/D: MODE   ENTER: PLAY   Q: STOP",
+            (0x28, 0x28, 0x30),
+            1,
+        );
+        fb.text_plain(px + 10, py + ph - 16, "ESC: CLOSE", (0x28, 0x28, 0x30), 1);
+    }
+
+    fn equip_best_armor(&mut self) -> bool {
+        let mut changed = false;
+        for slot in 0..4usize {
+            let cur_tier = self.save.player.worn[slot]
+                .checked_sub(0)
+                .and_then(crate::armor_piece)
+                .map(|(t, _)| t);
+            let mut best: Option<(usize, usize)> = None;
+            for item in crate::ARMOR0..crate::ARMOR0 + crate::ARMOR_KINDS {
+                if self.save.player.inv[item as usize] > 0 {
+                    if let Some((t, s)) = crate::armor_piece(item) {
+                        if s == slot && cur_tier.map_or(true, |c| t > c) {
+                            if best.map_or(true, |(bt, _)| t > bt) {
+                                best = Some((t, item as usize));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((tier, item)) = best {
+                let kind = (item as u8 - crate::ARMOR0) as usize;
+                let old = self.save.player.worn[slot];
+                if old != AIR {
+                    self.save.player.inv_give(old, 1);
+                    if let Some((ot, _)) = crate::armor_piece(old) {
+                        self.save.player.spare[ot * 4 + slot] = self.save.player.armor_dur[slot];
+                    }
+                }
+                self.save.player.inv_take(item as u8);
+                self.save.player.worn[slot] = item as u8;
+                self.save.player.armor_dur[slot] = if self.save.player.spare[kind] > 0 {
+                    self.save.player.spare[kind]
+                } else {
+                    crate::ARMOR_DUR[tier][slot]
+                };
+                self.save.player.spare[kind] = 0;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save.player.hotbar_sync();
+        }
+        changed
+    }
+
+    fn take_off_armor(&mut self) -> bool {
+        let mut changed = false;
+        for slot in 0..4 {
+            let w = self.save.player.worn[slot];
+            if w != AIR {
+                if let Some((t, _)) = crate::armor_piece(w) {
+                    self.save.player.spare[t * 4 + slot] = self.save.player.armor_dur[slot];
+                }
+                self.save.player.inv_give(w, 1);
+                self.save.player.worn[slot] = AIR;
+                self.save.player.armor_dur[slot] = 0;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save.player.hotbar_sync();
+        }
+        changed
+    }
+
+    fn cycle_weapon(&mut self) {
+        let classes = [TOOL_SWORD, crate::TOOL_AXE, TOOL_PICK, crate::TOOL_SHOVEL, TOOL_NONE];
+        let cur = self.save.player.weapon;
+        let start = classes.iter().position(|&c| c == cur).unwrap_or(0);
+        for k in 1..=classes.len() {
+            let c = classes[(start + k) % classes.len()];
+            let ok = c == TOOL_NONE || blocks::tool_tier(&self.save.player, c) > 0;
+            if ok {
+                self.save.player.weapon = c;
+                self.toast = if c == TOOL_NONE {
+                    "WEAPON: NONE".into()
+                } else {
+                    format!("WEAPON: {}", blocks::block_name(c))
+                };
+                self.toast_t = 90;
+                return;
+            }
+        }
+    }
+
+    fn swap_offhand(&mut self) {
+        let old = self.save.player.offhand;
+        if old != AIR {
+            self.save.player.inv_give(old, 1);
+            self.save.player.offhand = AIR;
+        }
+        let sel = self.save.player.selected;
+        if sel != AIR && self.save.player.inv[sel as usize] > 0 {
+            self.save.player.inv_take(sel);
+            self.save.player.offhand = sel;
+            self.toast = format!("OFFHAND: {}", blocks::block_name(sel));
+            self.toast_t = 90;
+        } else if old != AIR {
+            self.toast = "OFFHAND CLEARED".into();
+            self.toast_t = 90;
+        }
+        self.save.player.hotbar_sync();
+    }
+
+    fn camera_forward_q12(&self) -> (i32, i32, i32) {
+        let p = &self.save.player;
+        let (sy, cy) = (sin_q12(p.yaw), cos_q12(p.yaw));
+        let pitch = p.pitch as u16;
+        let (sp, cp) = (sin_q12(pitch), cos_q12(pitch));
+        ((sy * cp) >> 12, sp, (cy * cp) >> 12)
+    }
+
+    fn looks_at_water(&self) -> bool {
+        let (fx, fy, fz) = self.camera_forward_q12();
+        let p = &self.save.player;
+        let dim = self.world.dim;
+        for d in 1..=4i32 {
+            let wx = p.x + (fx * d * BLOCK) / 4096;
+            let wy = p.y + EYE_HEIGHT + (fy * d * BLOCK) / 4096;
+            let wz = p.z + (fz * d * BLOCK) / 4096;
+            let b = self.world.get(
+                dim,
+                crate::world_to_block_x(wx),
+                crate::world_to_block_y(wy),
+                crate::world_to_block_z(wz),
+            );
+            if crate::is_water(b) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn enchant_next(&self) -> u8 {
+        let p = &self.save.player;
+        let (e, s, pr) = (p.efficiency, p.sharpness, p.protection);
+        if e <= s && e <= pr && e < MAX_EFFICIENCY {
+            1
+        } else if s <= pr && s < MAX_EFFICIENCY {
+            2
+        } else if pr < MAX_EFFICIENCY {
+            3
+        } else {
+            0
+        }
+    }
+
+    fn light_portal_frame(&mut self, px: i32, py: i32, pz: i32, portal: u8) -> bool {
+        let dim = self.world.dim;
+        let obs = crate::OBSIDIAN;
+        for along_z in [false, true] {
+            let (dx, dz) = if along_z { (0i32, 1i32) } else { (1i32, 0i32) };
+            for a in 0..2i32 {
+                for h in 0..3i32 {
+                    let ix0 = if along_z { px } else { px - a };
+                    let iz0 = if along_z { pz - a } else { pz };
+                    let y0 = py - h;
+                    let mut ok = true;
+                    for w in 0..2i32 {
+                        for hh in 0..3i32 {
+                            let b = self.world.get(dim, ix0 + w * dx, y0 + hh, iz0 + w * dz);
+                            if !(b == AIR
+                                || b == portal
+                                || b == crate::PORTAL
+                                || b == crate::VOID_PORTAL
+                                || blocks::replaceable(b))
+                            {
+                                ok = false;
+                            }
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    for k in -1..=2i32 {
+                        if self.world.get(dim, ix0 + k * dx, y0 - 1, iz0 + k * dz) != obs
+                            || self.world.get(dim, ix0 + k * dx, y0 + 3, iz0 + k * dz) != obs
+                        {
+                            ok = false;
+                        }
+                    }
+                    for hh in 0..3i32 {
+                        if self.world.get(dim, ix0 - dx, y0 + hh, iz0 - dz) != obs
+                            || self.world.get(dim, ix0 + 2 * dx, y0 + hh, iz0 + 2 * dz) != obs
+                        {
+                            ok = false;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    for w in 0..2i32 {
+                        for hh in 0..3i32 {
+                            let _ = self.record_set(ix0 + w * dx, y0 + hh, iz0 + w * dz, portal);
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+}
+
+fn eat_player(p: &mut Player, food: i32, sat: i32) {
+    p.food = (p.food + food).min(MAX_FOOD);
+    p.saturation = (p.saturation + sat).min(p.food * 100);
+}
+
+fn armored(raw: i32, p: &Player) -> i32 {
+    if raw <= 0 {
+        return 0;
+    }
+    let (points, tough) = armor_points(p);
+    let protection = p.protection.min(MAX_EFFICIENCY) as i32;
+    let r = (points * 20)
+        .max(points * 100 - 400 * raw / (tough + 8))
+        .min(2000);
+    let after_armor = (raw * (2500 - r) + 1250) / 2500;
+    (after_armor * (100 - protection * 12) / 100).max(1)
+}
+
+fn wear_armor_player(p: &mut Player, raw: i32) {
+    if raw <= 0 || mode::creative() {
+        return;
+    }
+    let loss = (raw / 4).max(1) as u16;
+    for k in 0..4 {
+        if p.worn[k] != AIR {
+            p.armor_dur[k] = p.armor_dur[k].saturating_sub(loss);
+            if p.armor_dur[k] == 0 {
+                p.worn[k] = AIR;
+                let _ = k;
+            }
+        }
+    }
+}
+
+fn take_hit_player(p: &mut Player, raw: i32, armoured: bool) -> i32 {
+    if raw <= 0 || mode::creative() {
+        return 0;
+    }
+    let fresh = if p.hurt_cd == 0 {
+        p.hurt_cd = PLAYER_HURT_CD;
+        raw
+    } else if raw > p.last_hurt {
+        raw - p.last_hurt
+    } else {
+        return 0;
+    };
+    p.last_hurt = raw;
+    let dmg = if armoured {
+        let d = armored(fresh, p);
+        wear_armor_player(p, fresh);
+        p.exhaustion += EXH_DAMAGE;
+        d
+    } else {
+        fresh
+    };
+    p.health -= dmg;
+    dmg
 }
 
 fn is_sturdy(b: u8) -> bool {
@@ -2296,7 +3596,7 @@ impl Game {
                 self.draw_credits(fb);
             }
             Screen::World | Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
-            | Screen::Pause | Screen::SignEdit { .. } | Screen::Dead => {
+            | Screen::Pause | Screen::SignEdit { .. } | Screen::Jukebox | Screen::Dead => {
                 self.draw_world_scene(fb, cache);
                 self.draw_hud(fb, cache);
                 match self.screen {
@@ -2305,6 +3605,7 @@ impl Game {
                     Screen::Furnace(_) => self.draw_furnace(fb, cache),
                     Screen::Pause => self.draw_pause(fb),
                     Screen::SignEdit { .. } => self.draw_sign_edit(fb, cache),
+                    Screen::Jukebox => self.draw_jukebox(fb),
                     Screen::Dead => self.draw_dead(fb),
                     _ => {}
                 }
@@ -2417,8 +3718,16 @@ impl Game {
         if self.load_entries.is_empty() {
             fb.text_centered(100, "NO SAVES ON THIS CARD", (0x50, 0x20, 0x20), 1);
         } else {
-            for (i, e) in self.load_entries.iter().enumerate().take(9) {
-                let y = 44 + i as i32 * 16;
+            let n = self.load_entries.len();
+            let start = if n <= 9 {
+                0
+            } else {
+                self.load_sel.saturating_sub(4).min(n - 9)
+            };
+            for row in 0..9 {
+                let i = start + row;
+                let Some(e) = self.load_entries.get(i) else { break };
+                let y = 44 + row as i32 * 16;
                 let sel = i == self.load_sel;
                 if sel {
                     fb.fill_rect(22, y - 2, 276, 14, render::rgb(0x55, 0x66, 0x99));
@@ -2439,6 +3748,9 @@ impl Game {
                 };
                 fb.text_plain(26, y, &format!("{:10}", name), c, 1);
                 fb.text_plain(112, y, &info, c, 1);
+            }
+            if n > 9 {
+                fb.text_plain(250, 36, &format!("{}/{}", self.load_sel + 1, n), (0x30, 0x30, 0x40), 1);
             }
         }
         if let Some(err) = &self.load_error {
@@ -2503,24 +3815,27 @@ impl Game {
         let lines = [
             "W A S D ......... MOVE / STRAFE",
             "MOUSE ........... LOOK",
-            "LEFT CLICK ...... ATTACK / MINE (HOLD)",
-            "RIGHT CLICK ..... PLACE / USE / OPEN",
+            "LEFT CLICK ...... ATTACK MOB / MINE (HOLD)",
+            "RIGHT CLICK ..... USE / PLACE / FEED / BOW",
             "SPACE ........... JUMP / SWIM / FLY UP",
             "SHIFT ........... SNEAK / FLY DOWN",
             "CTRL ............ SPRINT",
             "1-9 / WHEEL ..... HOTBAR SLOT",
             "E ............... INVENTORY & CRAFTING",
+            "  IN INVENTORY .. G/U ARMOR  V WEAPON  H OFFHAND",
             "Q ............... DROP ONE ITEM",
             "F3 .............. TOGGLE DEBUG INFO",
             "TAB ............. SWITCH PANE IN CONTAINERS",
             "ESC ............. PAUSE / BACK",
             "",
+            "JUKEBOX: RIGHT CLICK TO OPEN, W/S TRACK,",
+            "A/D MODE, ENTER PLAY, Q STOP, ESC CLOSE.",
             "PS1 SAVES: COPY A 128 KiB .mcd/.mcr IMAGE TO",
             "OR FROM A PLAYSTATION MEMORY CARD. FILES ARE",
             "BESLES-00000VOXIDE01..99, TITLE 'VOXIDE DELUXE'.",
         ];
         for (i, s) in lines.iter().enumerate() {
-            fb.text_plain(26, 44 + i as i32 * 10, s, (0x28, 0x28, 0x30), 1);
+            fb.text_plain(26, 40 + i as i32 * 9, s, (0x28, 0x28, 0x30), 1);
         }
         fb.text_centered(224, "ENTER / ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
     }
@@ -2560,12 +3875,38 @@ impl Game {
             return;
         }
         let cam = render::Camera::from_player(&self.save.player);
-        render::render_scene(fb, cache, &self.world, &cam, self.save.day, self.pick, 2);
+        let rain = self.sim.rain();
+        let thunder = self.sim.thunder();
+        let flash = self.sim.flash();
+        render::render_scene(
+            fb,
+            cache,
+            &self.world,
+            &cam,
+            self.save.day,
+            self.pick,
+            2,
+            rain,
+            thunder,
+            flash,
+        );
+        render::render_entities(fb, cache, &self.world, &cam, self.save.day, &self.sim);
+        render::draw_weather(fb, &self.sim, self.game_tick as u32);
         if self.hurt_flash > 0 {
             let a = self.hurt_flash as f32 / 24.0;
             fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(200, 0, 0), a.min(0.35));
         }
-        // Sleep/darkness vignette could go here.
+        let dark = crate::sleep::darkness();
+        if dark > 0 {
+            fb.blend_rect(
+                0,
+                0,
+                fb.w as i32,
+                fb.h as i32,
+                render::rgb(0, 0, 0),
+                (dark as f32 / 4.0).min(1.0),
+            );
+        }
     }
 
     fn draw_hud(&mut self, fb: &mut Fb, cache: &TileCache) {
@@ -2833,7 +4174,23 @@ impl Game {
             (0x28, 0x28, 0x30),
             1,
         );
-        fb.text_plain(px + 8, py + ph - 22, "E/ESC: CLOSE      TAB: NEXT TAB", (0x28, 0x28, 0x30), 1);
+        fb.text_plain(
+            px + 8,
+            py + ph - 22,
+            &format!(
+                "G: WEAR  U: REMOVE  V: WEAPON({})  H: OFFHAND  E/ESC: CLOSE",
+                match self.save.player.weapon {
+                    TOOL_NONE => "HAND",
+                    TOOL_SWORD => "SWORD",
+                    TOOL_PICK => "PICK",
+                    crate::TOOL_AXE => "AXE",
+                    crate::TOOL_SHOVEL => "SHOVEL",
+                    _ => "?",
+                }
+            ),
+            (0x28, 0x28, 0x30),
+            1,
+        );
     }
 
     fn draw_chest(&mut self, fb: &mut Fb, cache: &TileCache) {
@@ -3184,6 +4541,246 @@ mod tests {
             .unwrap();
         assert!(recipes::needs_bench(pick));
         assert!(!recipes::needs_bench(planks));
+    }
+
+    fn tick_sim(g: &mut Game, n: usize) {
+        for _ in 0..n {
+            let day = g.save.day % DAY_LEN;
+            g.sim.tick(&mut g.world, &mut g.save, day);
+        }
+    }
+
+    #[test]
+    fn redstone_lever_opens_a_door_on_the_pc_port() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("redstone");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let bx = crate::world_to_block_x(g.save.player.x);
+        let bz = crate::world_to_block_z(g.save.player.z);
+        let by = g.world.surface_y(0, bx + 2, bz);
+        assert!(g.record_set(bx + 2, by, bz, bstate::door(false, 0, false)));
+        assert!(g.record_set(bx + 2, by + 1, bz, bstate::door(true, 0, false)));
+        assert!(g.record_set(bx + 1, by, bz, bstate::lever(0, false)));
+        assert!(g.record_set(bx + 1, by, bz, bstate::lever(0, true)));
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            g.sim.lever_thrown(bx + 1, by, bz);
+        }
+        tick_sim(&mut g, 12);
+        let lower = g.world.get(0, bx + 2, by, bz);
+        assert!(bstate::is_door(lower));
+        assert!(bstate::door_open(lower), "powered door did not open: {lower}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn tnt_blast_breaks_placed_stone_and_logs_edits() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("tnt");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let bx = crate::world_to_block_x(g.save.player.x) + 8;
+        let bz = crate::world_to_block_z(g.save.player.z);
+        let by = g.world.surface_y(0, bx, bz) + 3;
+        for dy in -2..=2 {
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    assert!(g.record_set(bx + dx, by + dy, bz + dz, crate::STONE));
+                }
+            }
+        }
+        assert!(g.record_set(bx, by, bz, crate::TNT));
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            assert!(crate::tnt::prime(bx, by, bz, crate::tnt::FUSE_FULL));
+        }
+        tick_sim(&mut g, 280);
+        // A stone block beside the TNT should be gone and the hole logged.
+        let mut broken = 0;
+        for dy in -2..=2 {
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    if g.world.get(0, bx + dx, by + dy, bz + dz) == AIR
+                        && g.save.edits.get(0, bx + dx, by + dy, bz + dz) == Some(AIR)
+                    {
+                        broken += 1;
+                    }
+                }
+            }
+        }
+        assert!(broken > 0, "blast broke no logged stone cells");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn water_source_flows_downward() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("water");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let bx = crate::world_to_block_x(g.save.player.x) + 4;
+        let bz = crate::world_to_block_z(g.save.player.z);
+        let by = g.world.surface_y(0, bx, bz) + 6;
+        assert!(g.record_set(bx, by, bz, crate::WATER));
+        tick_sim(&mut g, 200);
+        let below = g.world.get(0, bx, by - 1, bz);
+        assert!(crate::is_water(below), "water did not flow: {below}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn killing_a_mob_drops_loot_and_xp() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("mob");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let px = g.save.player.x;
+        let py = g.save.player.y;
+        let pz = g.save.player.z;
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            crate::mob::cheat_spawn(crate::mob::PIG, px, py, pz + 64);
+        }
+        let slot = (0..crate::mob::CAP)
+            .find(|&i| {
+                let m = crate::mob::get(i);
+                m.alive && m.kind == crate::mob::PIG
+            })
+            .expect("spawned pig");
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            for _ in 0..5 {
+                if crate::mob::strike(slot, px, pz, 20) {
+                    break;
+                }
+            }
+        }
+        tick_sim(&mut g, 2);
+        assert!(!g.sim.drops.is_empty(), "mob death dropped no item");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn weather_roundtrips_through_the_ps1_save_format() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("weather");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.sim.weather_command(1);
+        for _ in 0..320 {
+            g.sim.weather_tick();
+        }
+        assert!(g.sim.raining());
+        assert!(!g.save_current(false));
+        assert!(g.save_current(true));
+        let mut h = Game::new(path.clone()).unwrap();
+        mode::reset();
+        h.load_slot(0).unwrap();
+        assert!(h.sim.raining(), "rain state lost on load");
+        assert_eq!(h.save.weather_flags & 1, 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn portal_frame_lights_and_travel_switches_dimensions() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("portal");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let bx = crate::world_to_block_x(g.save.player.x) + 4;
+        let bz = crate::world_to_block_z(g.save.player.z);
+        let y0 = g.world.surface_y(0, bx, bz) + 1;
+        // Build a 4x5 obsidian frame with a 2x3 air interior in the XY plane.
+        for k in -1..=2 {
+            assert!(g.record_set(bx + k, y0 - 1, bz, crate::OBSIDIAN));
+            assert!(g.record_set(bx + k, y0 + 3, bz, crate::OBSIDIAN));
+        }
+        for h in 0..3 {
+            assert!(g.record_set(bx - 1, y0 + h, bz, crate::OBSIDIAN));
+            assert!(g.record_set(bx + 2, y0 + h, bz, crate::OBSIDIAN));
+        }
+        assert!(g.light_portal_frame(bx, y0, bz, crate::PORTAL));
+        assert_eq!(g.world.get(0, bx, y0, bz), crate::PORTAL);
+        assert_eq!(g.world.get(0, bx + 1, y0 + 2, bz), crate::PORTAL);
+        let old_x = g.save.player.x;
+        g.travel_to(crate::world::DIM_INFERNO);
+        assert_eq!(g.world.dim, 1);
+        assert_eq!(g.save.dim, 1);
+        assert!(g.save.player.x < old_x / 4);
+        // The return portal must exist near the arrival point.
+        let ax = crate::world_to_block_x(g.save.player.x);
+        let az = crate::world_to_block_z(g.save.player.z);
+        let mut found_portal = false;
+        for dx in -3..=4 {
+            for dz in -3..=3 {
+                for dy in -1..=4 {
+                    if g.world.get(1, ax + dx, crate::world_to_block_y(g.save.player.y) + dy, az + dz)
+                        == crate::PORTAL
+                    {
+                        found_portal = true;
+                    }
+                }
+            }
+        }
+        assert!(found_portal, "no return portal built in the Inferno");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sleep_is_refused_with_monsters_near_and_advances_the_clock() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("sleep");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        crate::sleep::cancel();
+        let px = g.save.player.x;
+        let py = g.save.player.y;
+        let pz = g.save.player.z;
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            crate::mob::cheat_spawn(crate::mob::ZOMBIE, px + 64, py, pz);
+        }
+        let bx = crate::world_to_block_x(px);
+        let by = crate::world_to_block_y(py);
+        let bz = crate::world_to_block_z(pz);
+        let near = {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            crate::sleep::monsters_near(bx, by, bz)
+        };
+        assert!(near, "hostile mob nearby was not seen");
+        // Remove hostiles; sleeping starts, fades and offers the morning skip.
+        {
+            let _ctx = crate::shim::enter(&mut g.world, &mut g.save);
+            crate::mob::clear();
+            crate::sleep::cancel();
+            crate::sleep::begin();
+        }
+        for _ in 0..80 {
+            crate::sleep::tick(1);
+        }
+        assert_eq!(crate::sleep::darkness(), 4);
+        assert!(crate::sleep::take_skip());
+        crate::sleep::cancel();
+        assert!(!crate::sleep::active());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

@@ -1,8 +1,8 @@
-# VoXide Deluxe — PC port (experimental)
+# VoXide Deluxe — PC port
 
 Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. The
-PlayStation 1 build remains the main version; this port exists for experiments
-and shares the PS1 world format, terrain generator and save payloads.
+PlayStation 1 build remains the main version; this port shares the PS1 world
+format, terrain generator, save payloads and gameplay rules.
 
 The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
 software renderer and SDL2 for windowing, input and sound.
@@ -59,22 +59,50 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 
 ## Playing
 
-- `W A S D` move / strafe
-- Mouse look
-- Left click mine/attack (hold), right click place/use/open, middle click pick
-- `Space` jump / swim / fly up
-- `Shift` sneak / fly down, `Ctrl` sprint
-- `1`–`9` / `0` or mouse wheel hotbar
-- `E` inventory and crafting, `Q` drop one item
-- `Tab` switch pane in chests/furnaces, `F3` debug overlay
-- `Esc` pause / back
+- `W A S D` move / strafe, Mouse look
+- Left click attack a mob / mine a block (hold), right click use/place/open
+  (hold to draw and release a bow), middle click pick block
+- `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
+- `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item
+- `E` inventory and crafting, `Tab` switch pane in chests/furnaces
+- In the inventory: `G` wear best armor, `U` remove armor, `V` cycle weapon,
+  `H` swap off-hand
+- `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay
 
-The port includes the streaming chunk world, the shared terrain generator and
-seed behaviour, block breaking/placing, shaped blocks (doors, beds, signs,
-stairs, slabs, fences, ladders, levers, torches), crafting recipes, inventory
-and hotbar, chests, furnaces, survival stats, day/night, the title/menu/load
-screens and settings profile. Mobs, full redstone/farming/fire/TNT simulation,
-music playback and the intro are not fully ported yet.
+Implemented on the PC port:
+
+- The streaming chunk world, shared terrain generator and seed behaviour,
+  all three dimensions (Overworld, Inferno, Void), portals and return portals.
+- Block breaking/placing, shaped blocks (doors, beds, signs, stairs, slabs,
+  fences, ladders, levers, torches, pistons), chests, furnaces, enchant table,
+  jukebox, crafting recipes and food/potion use.
+- Passive, hostile, Inferno and Void mobs with spawning, AI, melee and ranged
+  combat, arrows and the bow, knockback, taming/feeding/breeding, villager
+  trading, the Void dragon, XP, dropped item entities and particles.
+- Fluids (water/lava flow, source and contact reactions), fire spread and
+  burn-out, flint and steel, TNT fuses and ray-traced blast craters.
+- Redstone dust, torches, levers, doors, pistons and TNT signals.
+- Crops, saplings/trees, bone meal, fishing and bed sleeping with monster and
+  day/night checks.
+- Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
+  mob/wolf/dragon save state and day/night clock.
+- Soundtrack scheduling and the in-game jukebox, using the shared track table
+  and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
+
+Not included on PC: the PS1 system-area logo/license screen and the Purring
+Cat intro soundtrack are not shipped; the PC port has no optical-drive audio
+CD playback (the jukebox lists the built-in soundtrack only). The inventory
+screen uses a compact recipe-book layout rather than the PS1 controller UI.
+
+## Music
+
+The soundtrack pieces live in `assets/music/MUSIC<n>.XA` (the PS1 CD-XA files
+committed in the repository). On first use of a track the PC port decodes the
+selected channel with the XA ADPCM reference decoder into a temporary WAV
+(under the system temp directory) and streams it through SDL2_mixer. The
+MUSIC volume slider controls music separately from SFX. Track timing, random
+delays between pieces and the jukebox modes (`ONCE` / `LOOP` / `ALL`) follow the
+shared `music_plan.rs` / `musicdata.rs` tables.
 
 ## Map editor
 
@@ -147,7 +175,9 @@ pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
 `OUT_DIR` on every build and `include!`s them:
 
 - `bstate.rs`, `mode.rs`, `edits.rs`, `shape.rs`, `texdata.rs`, `tex.rs`,
-  `units.rs`, `music_plan.rs`, `musicdata.rs`
+  `units.rs`, `music_plan.rs`, `musicdata.rs`, `card_icon.rs`
+- gameplay rule modules shared directly: `blast.rs`, `flame.rs`, `redstone.rs`,
+  `mob.rs`, `sleep.rs`, `bow.rs`
 
 The generated copies strip MIPS-only `#[optimize]` attributes and inner doc
 comments, and append a host-only texel accessor to `tex.rs`. The PS1 source
@@ -155,3 +185,12 @@ files are not modified for PC. Save serialization is implemented separately in
 `pc/src/save.rs` against the same byte layout, and uses the same shared
 `psx-mc` / `psx-settings` crates as the PS1 build for the card filesystem and
 settings record.
+
+Shared gameplay modules call the PS1 `crate::world` / `crate::sfx` / particle
+API. `pc/src/shim.rs` provides a small single-threaded active-world facade
+(installed for the duration of a simulation call) and queues side effects
+(sounds, particles, explosion requests) for the PC game loop. `pc/src/sim.rs`
+owns the host-side world simulation state (fluid queue, fire pool, redstone
+net, weather, crops, particles, drops and blast application); `pc/src/tnt.rs`
+implements primed TNT on top of the shared `blast.rs` math; `pc/src/music.rs`
+and `pc/src/xa.rs` implement soundtrack scheduling and XA decoding.

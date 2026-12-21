@@ -4,7 +4,8 @@
 //! whenever a chunk is (re)generated).
 
 use crate::edits::Edits;
-use crate::terrain::{self, CHUNK_VOL, CH, CW, CWU};
+pub use crate::terrain::CH;
+use crate::terrain::{self, CHUNK_VOL, CW, CWU};
 use crate::{
     bstate, blocks, floor_div, kind_of, shape, world_to_block_x, world_to_block_y,
     world_to_block_z, AIR, BLOCK, PLAYER_HALF_W, PLAYER_HEIGHT,
@@ -395,4 +396,88 @@ impl Pick {
         ny: 0,
         nz: 0,
     };
+}
+
+
+// ---------------------------------------------------------------------------
+// PS1-shared API shims (`crate::world::...` in shared modules)
+// ---------------------------------------------------------------------------
+
+pub const DIM_OVERWORLD: u8 = 0;
+pub const DIM_INFERNO: u8 = 1;
+pub const DIM_VOID: u8 = 2;
+
+pub const PRECIP_NONE: u8 = 0;
+pub const PRECIP_RAIN: u8 = 1;
+pub const PRECIP_SNOW: u8 = 2;
+
+/// Current-dimension block read for shared modules.
+pub fn get(x: i32, y: i32, z: i32) -> u8 {
+    crate::shim::with_world(|w| w.get(w.dim, x, y, z))
+}
+
+/// Current-dimension block write without recording an edit.
+pub fn set(x: i32, y: i32, z: i32, b: u8) {
+    crate::shim::with_world(|w| w.set(w.dim, x, y, z, b));
+}
+
+pub fn dimension() -> u8 {
+    crate::shim::with_world(|w| w.dim)
+}
+
+pub fn column_loaded(x: i32, z: i32) -> bool {
+    crate::shim::with_world(|w| {
+        let key = World::key(w.dim, x, z);
+        w.chunks.contains_key(&key)
+    })
+}
+
+pub fn surface_y(x: i32, z: i32) -> i32 {
+    crate::shim::with_world(|w| w.surface_y(w.dim, x, z))
+}
+
+/// Queue a blast for the host simulation to apply (blocks break after the
+/// caller's entity effects, like the PS1 job queue).
+pub fn explode(x: i32, y: i32, z: i32, power: i32, seed: u32) -> bool {
+    if power <= 0 || power > crate::blast::MAX_POWER {
+        return false;
+    }
+    crate::shim::request_explosion(x, y, z, power, seed)
+}
+
+pub fn fire_live() -> bool {
+    crate::shim::fire_live()
+}
+
+pub fn set_raining(on: bool) {
+    crate::shim::set_raining(on);
+}
+
+pub fn precipitation(wx: i32, wz: i32) -> u8 {
+    if dimension() != DIM_OVERWORLD {
+        return PRECIP_NONE;
+    }
+    if crate::mode::flat() {
+        return PRECIP_RAIN;
+    }
+    let seed = crate::shim::with_world(|w| w.seed);
+    let h = terrain::height_at(seed, wx, wz);
+    let b = terrain::biome_at(seed, wx, wz, h);
+    if b == terrain::B_DESERT {
+        PRECIP_NONE
+    } else if b == terrain::B_SNOW || h > 50 || b == terrain::B_OCEAN {
+        // Cold ocean becomes snowy in the generator's biome map; use that
+        // simplified split for the host weather effect.
+        if b == terrain::B_SNOW || h > 50 {
+            PRECIP_SNOW
+        } else {
+            PRECIP_RAIN
+        }
+    } else {
+        PRECIP_RAIN
+    }
+}
+
+pub fn is_cross_plant(b: u8) -> bool {
+    crate::blocks::is_cross_plant(b)
 }

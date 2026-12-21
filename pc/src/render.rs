@@ -316,6 +316,35 @@ pub fn sky_light(day: u32) -> FrameLight {
     }
 }
 
+/// Sky and terrain lighting with weather darkening and lightning flash.
+pub fn sky_light_weather(day: u32, rain: i32, thunder: i32, flash: i32) -> FrameLight {
+    let mut fl = sky_light(day);
+    let r = (rain.clamp(0, 255) as f32) / 255.0;
+    let th = (thunder.clamp(0, 255) as f32) / 255.0;
+    let dark = 1.0 - r * (5.0 / 16.0) - th * (5.0 / 16.0);
+    fl.daylight = (fl.daylight * dark).max(0.18);
+    let over = (fl.sky_horizon.0 * 0.72, fl.sky_horizon.1 * 0.74, fl.sky_horizon.2 * 0.78);
+    let mix = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+    };
+    fl.sky_horizon = mix(fl.sky_horizon, over, r);
+    fl.sky_zenith = mix(fl.sky_zenith, over, r);
+    if th > 0.0 {
+        let g = (fl.sky_zenith.0 + fl.sky_zenith.1 + fl.sky_zenith.2) / 3.0 * 0.5;
+        let grey = (g, g, g * 1.05);
+        fl.sky_horizon = mix(fl.sky_horizon, grey, th * 0.75);
+        fl.sky_zenith = mix(fl.sky_zenith, grey, th * 0.75);
+    }
+    if flash > 0 {
+        let t = (flash.clamp(0, 255) as f32) / 255.0 * 0.45;
+        fl.sky_horizon = mix(fl.sky_horizon, (204.0, 204.0, 255.0), t);
+        fl.sky_zenith = mix(fl.sky_zenith, (204.0, 204.0, 255.0), t);
+        fl.daylight = (fl.daylight + (1.0 - fl.daylight) * t).min(1.0);
+    }
+    fl.fog = fl.sky_horizon;
+    fl
+}
+
 struct RasterVert {
     x: f32,
     y: f32,
@@ -684,6 +713,360 @@ impl Fb {
             );
         }
     }
+
+    fn raster_tri_solid(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        c: (f32, f32, f32),
+        col: (u8, u8, u8),
+        shade: f32,
+        alpha: f32,
+        fog_t: f32,
+        fog: (f32, f32, f32),
+    ) {
+        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if area.abs() < 1e-4 {
+            return;
+        }
+        let minx = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+        let maxx = a.0.max(b.0).max(c.0).ceil().min(self.w as f32 - 1.0) as i32;
+        let miny = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let maxy = a.1.max(b.1).max(c.1).ceil().min(self.h as f32 - 1.0) as i32;
+        if minx > maxx || miny > maxy {
+            return;
+        }
+        let inv_area = 1.0 / area;
+        let mut r = col.0 as f32 * shade;
+        let mut g = col.1 as f32 * shade;
+        let mut bcol = col.2 as f32 * shade;
+        if fog_t > 0.0 {
+            r += (fog.0 - r) * fog_t;
+            g += (fog.1 - g) * fog_t;
+            bcol += (fog.2 - bcol) * fog_t;
+        }
+        let r = r.clamp(0.0, 255.0) as u8;
+        let g = g.clamp(0.0, 255.0) as u8;
+        let bcol = bcol.clamp(0.0, 255.0) as u8;
+        for py in miny..=maxy {
+            let fy = py as f32 + 0.5;
+            for px in minx..=maxx {
+                let fx = px as f32 + 0.5;
+                let w0 = ((b.0 - fx) * (c.1 - fy) - (b.1 - fy) * (c.0 - fx)) * inv_area;
+                let w1 = ((c.0 - fx) * (a.1 - fy) - (c.1 - fy) * (a.0 - fx)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let iz = w0 * a.2 + w1 * b.2 + w2 * c.2;
+                let idx = py as usize * self.w + px as usize;
+                if iz <= self.z[idx] {
+                    continue;
+                }
+                if alpha >= 0.999 {
+                    self.px[idx] = rgb(r, g, bcol);
+                    self.z[idx] = iz;
+                } else {
+                    let d = self.px[idx];
+                    let rr = (red(d) as f32 * (1.0 - alpha) + r as f32 * alpha) as u8;
+                    let gg = (green(d) as f32 * (1.0 - alpha) + g as f32 * alpha) as u8;
+                    let bb = (blue(d) as f32 * (1.0 - alpha) + bcol as f32 * alpha) as u8;
+                    self.px[idx] = rgb(rr, gg, bb);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_solid_quad(
+        &mut self,
+        corners: [(f32, f32, f32); 4],
+        cam: &Camera,
+        basis: &[(f32, f32, f32); 3],
+        col: (u8, u8, u8),
+        shade: f32,
+        alpha: f32,
+        fog: (f32, f32, f32),
+        fog_start: f32,
+    ) {
+        let mut cv = [(0.0f32, 0.0f32, 0.0f32); 4];
+        for i in 0..4 {
+            let dx = corners[i].0 - cam.x;
+            let dy = corners[i].1 - cam.y;
+            let dz = corners[i].2 - cam.z;
+            cv[i] = (
+                dx * basis[0].0 + dy * basis[0].1 + dz * basis[0].2,
+                dx * basis[1].0 + dy * basis[1].1 + dz * basis[1].2,
+                dx * basis[2].0 + dy * basis[2].1 + dz * basis[2].2,
+            );
+        }
+        let mut poly: Vec<(f32, f32, f32)> = Vec::with_capacity(6);
+        const NEAR: f32 = 0.05;
+        for i in 0..4 {
+            let a = cv[i];
+            let b = cv[(i + 1) & 3];
+            let ain = a.2 >= NEAR;
+            let bin = b.2 >= NEAR;
+            if ain {
+                poly.push(a);
+            }
+            if ain != bin {
+                let t = (NEAR - a.2) / (b.2 - a.2);
+                poly.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, NEAR));
+            }
+        }
+        if poly.len() < 3 {
+            return;
+        }
+        let sv: Vec<(f32, f32, f32)> = poly
+            .iter()
+            .map(|p| {
+                let iz = 1.0 / p.2;
+                (160.0 + p.0 * FOCAL * iz, 120.0 + p.1 * FOCAL * iz, iz)
+            })
+            .collect();
+        let dist = ((cv[0].0 * cv[0].0 + cv[0].1 * cv[0].1 + cv[0].2 * cv[0].2).sqrt()).max(0.01);
+        let fog_t = ((dist - fog_start) / 24.0).clamp(0.0, 0.92);
+        for i in 1..sv.len() - 1 {
+            self.raster_tri_solid(sv[0], sv[i], sv[i + 1], col, shade, alpha, fog_t, fog);
+        }
+    }
+
+    pub fn emit_solid_box(
+        &mut self,
+        cam: &Camera,
+        basis: &[(f32, f32, f32); 3],
+        min: (f32, f32, f32),
+        max: (f32, f32, f32),
+        col: (u8, u8, u8),
+        alpha: f32,
+        fl: &FrameLight,
+        hurt_flash: bool,
+    ) {
+        let (ax, ay, az) = min;
+        let (bx, by, bz) = max;
+        let faces: [[(f32, f32, f32); 4]; 6] = [
+            [(bx, by, bz), (bx, by, az), (bx, ay, az), (bx, ay, bz)], // +X
+            [(ax, by, az), (ax, by, bz), (ax, ay, bz), (ax, ay, az)], // -X
+            [(ax, by, az), (bx, by, az), (bx, by, bz), (ax, by, bz)], // +Y
+            [(ax, ay, bz), (bx, ay, bz), (bx, ay, az), (ax, ay, az)], // -Y
+            [(ax, by, bz), (bx, by, bz), (bx, ay, bz), (ax, ay, bz)], // +Z
+            [(bx, by, az), (ax, by, az), (ax, ay, az), (bx, ay, az)], // -Z
+        ];
+        let shades = [0.82, 0.55, 1.0, 0.42, 0.68, 0.46];
+        let light = fl.daylight.max(0.28);
+        let base = if hurt_flash { (230, 50, 50) } else { col };
+        for d in 0..6 {
+            let shade = shades[d] * light;
+            self.emit_solid_quad(faces[d], cam, basis, base, shade, alpha, fl.fog, 10.0);
+        }
+    }
+}
+
+pub fn render_entities(
+    fb: &mut Fb,
+    cache: &TileCache,
+    world: &World,
+    cam: &Camera,
+    day: u32,
+    sim: &crate::sim::Sim,
+) {
+    let basis = cam.basis();
+    let fl = sky_light(day);
+    let dim = world.dim;
+
+    // Mobs.
+    for i in 0..crate::mob::CAP {
+        let m = crate::mob::get(i);
+        if !m.alive {
+            continue;
+        }
+        if mob_dim_guess(world, m.x, m.z) != dim {
+            // Shared mob pool is global; only draw mobs near the player's
+            // current dimension. Without a dimension in MobView, reject far
+            // coordinates as belonging to another dimension.
+            if (m.x as f32 / BLOCK as f32 - cam.x).abs() > 40.0
+                || (m.z as f32 / BLOCK as f32 - cam.z).abs() > 40.0
+            {
+                continue;
+            }
+        }
+        let (hw, h) = crate::mob::dims(m.kind);
+        let hw = hw as f32 / BLOCK as f32;
+        let h = h as f32 / BLOCK as f32;
+        let x = m.x as f32 / BLOCK as f32;
+        let y = m.y as f32 / BLOCK as f32;
+        let z = m.z as f32 / BLOCK as f32;
+        if (x - cam.x).abs() + (z - cam.z).abs() > 36.0 || (y - cam.y).abs() > 24.0 {
+            continue;
+        }
+        let mut col = mob_color(m.kind);
+        if m.priming {
+            col = (255, 255, 255);
+        } else if m.charged {
+            col = (110, 190, 255);
+        }
+        let hurt = m.hurt;
+        // Body + a small head toward the facing direction.
+        fb.emit_solid_box(
+            cam,
+            &basis,
+            (x - hw, y, z - hw),
+            (x + hw, y + h * 0.72, z + hw),
+            col,
+            1.0,
+            &fl,
+            hurt,
+        );
+        let fdx = match m.facing {
+            1 => hw * 0.55,
+            3 => -hw * 0.55,
+            _ => 0.0,
+        };
+        let fdz = match m.facing {
+            0 => hw * 0.55,
+            2 => -hw * 0.55,
+            _ => 0.0,
+        };
+        let hw2 = hw * 0.72;
+        fb.emit_solid_box(
+            cam,
+            &basis,
+            (x - hw2 + fdx, y + h * 0.72, z - hw2 + fdz),
+            (x + hw2 + fdx, y + h, z + hw2 + fdz),
+            (col.0.saturating_sub(18), col.1.saturating_sub(18), col.2.saturating_sub(18)),
+            1.0,
+            &fl,
+            hurt,
+        );
+    }
+
+    // Arrows (thin dark boxes along the flight direction).
+    for i in 0..crate::mob::arrow_cap() {
+        let (alive, ax, ay, az) = crate::mob::arrow_view(i);
+        if !alive {
+            continue;
+        }
+        let (vx, vy, vz) = crate::mob::arrow_vel(i);
+        let x = ax as f32 / BLOCK as f32;
+        let y = ay as f32 / BLOCK as f32;
+        let z = az as f32 / BLOCK as f32;
+        let lx = vx as f32 / 256.0 / BLOCK as f32 * 0.5;
+        let ly = vy as f32 / 256.0 / BLOCK as f32 * 0.5;
+        let lz = vz as f32 / 256.0 / BLOCK as f32 * 0.5;
+        let min = ((x + lx).min(x - lx) - 0.03, (y + ly).min(y - ly) - 0.03, (z + lz).min(z - lz) - 0.03);
+        let max = ((x + lx).max(x - lx) + 0.03, (y + ly).max(y - ly) + 0.03, (z + lz).max(z - lz) + 0.03);
+        fb.emit_solid_box(cam, &basis, min, max, (60, 52, 40), 1.0, &fl, false);
+    }
+
+    // Primed TNT.
+    for tv in crate::tnt::views() {
+        let x = tv.x as f32 / BLOCK as f32;
+        let y = tv.y as f32 / BLOCK as f32;
+        let z = tv.z as f32 / BLOCK as f32;
+        let col = if tv.flash { (255, 255, 255) } else { (196, 44, 32) };
+        fb.emit_solid_box(
+            cam,
+            &basis,
+            (x - 0.48, y, z - 0.48),
+            (x + 0.48, y + 0.96, z + 0.48),
+            col,
+            1.0,
+            &fl,
+            false,
+        );
+        if !tv.flash {
+            fb.emit_solid_box(
+                cam,
+                &basis,
+                (x - 0.49, y + 0.34, z - 0.49),
+                (x + 0.49, y + 0.62, z + 0.49),
+                (226, 224, 214),
+                1.0,
+                &fl,
+                false,
+            );
+        }
+    }
+
+    // Dropped items.
+    for d in &sim.drops {
+        let (x, y, z) = d.render_pos();
+        let tile = blocks::icon_tile(d.item);
+        let flat = *cache.flat.get(tile as usize).unwrap_or(&rgb(180, 180, 180));
+        let bob = ((d.age as f32) * 0.08).sin() * 0.05;
+        fb.emit_solid_box(
+            cam,
+            &basis,
+            (x - 0.12, y - 0.12 + bob, z - 0.12),
+            (x + 0.12, y + 0.12 + bob, z + 0.12),
+            (red(flat), green(flat), blue(flat)),
+            1.0,
+            &fl,
+            false,
+        );
+    }
+
+    // Particle dots.
+    for p in &sim.particles {
+        let dx = p.x - cam.x;
+        let dy = p.y - cam.y;
+        let dz = p.z - cam.z;
+        let cx = dx * basis[0].0 + dy * basis[0].1 + dz * basis[0].2;
+        let cy = dx * basis[1].0 + dy * basis[1].1 + dz * basis[1].2;
+        let cz = dx * basis[2].0 + dy * basis[2].1 + dz * basis[2].2;
+        if cz <= 0.05 {
+            continue;
+        }
+        let iz = 1.0 / cz;
+        let sx = (160.0 + cx * FOCAL * iz) as i32;
+        let sy = (120.0 + cy * FOCAL * iz) as i32;
+        if sx < 0 || sy < 0 || sx as usize >= fb.w || sy as usize >= fb.h {
+            continue;
+        }
+        let idx = sy as usize * fb.w + sx as usize;
+        if iz > fb.z[idx] {
+            let col = rgb(p.col.0, p.col.1, p.col.2);
+            fb.px[idx] = col;
+            if p.life > 6 {
+                for (ox, oy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let xx = sx + ox;
+                    let yy = sy + oy;
+                    if xx >= 0 && yy >= 0 && (xx as usize) < fb.w && (yy as usize) < fb.h {
+                        fb.px[yy as usize * fb.w + xx as usize] = col;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mob_color(kind: u8) -> (u8, u8, u8) {
+    use crate::mob;
+    match kind {
+        mob::PIG => (236, 150, 160),
+        mob::COW => (96, 64, 42),
+        mob::SHEEP => (220, 220, 214),
+        mob::CHICKEN => (236, 232, 200),
+        mob::ZOMBIE => (66, 132, 74),
+        mob::SKELETON => (200, 200, 204),
+        mob::SAPPER => (54, 168, 64),
+        mob::WRAITH => (18, 18, 24),
+        mob::EMBER => (240, 176, 40),
+        mob::WAILER => (222, 222, 218),
+        mob::CHARRED_SK => (44, 46, 42),
+        mob::WOLF => (206, 202, 196),
+        mob::VILLAGER => (140, 106, 78),
+        mob::DRAGON => (36, 28, 48),
+        _ => (44, 44, 50),
+    }
+}
+
+// The shared MobView does not carry the dimension; the mob pool is cleared on
+// portal travel, so every alive mob belongs to the current dimension. This
+// helper exists only to keep the check above readable.
+fn mob_dim_guess(_world: &World, _x: i32, _z: i32) -> u8 {
+    0
 }
 
 pub fn collect_lights(world: &World, px: f32, _py: f32, pz: f32) -> Vec<(f32, f32, f32, u8)> {
@@ -738,6 +1121,7 @@ fn is_opaque_cull(b: u8) -> bool {
 }
 
 /// Render the world and sky into `fb`. `day` is the world clock in sim ticks.
+#[allow(clippy::too_many_arguments)]
 pub fn render_scene(
     fb: &mut Fb,
     cache: &TileCache,
@@ -746,8 +1130,12 @@ pub fn render_scene(
     day: u32,
     pick: Pick,
     render_dist_chunks: i32,
+    rain: i32,
+    thunder: i32,
+    flash: i32,
 ) {
-    let fl = sky_light(day);
+    let fl = sky_light_weather(day, rain, thunder, flash);
+    let dim = world.dim;
     // Sky gradient.
     for y in 0..fb.h {
         let t = y as f32 / fb.h as f32;
@@ -789,7 +1177,6 @@ pub fn render_scene(
     }
 
     let lights = collect_lights(world, cam.x, cam.y, cam.z);
-    let dim = world.dim;
     let pcx = floor_div((cam.x * BLOCK as f32) as i32, CW * BLOCK);
     let pcz = floor_div((cam.z * BLOCK as f32) as i32, CW * BLOCK);
     let mut parts = [shape::EMPTY; shape::MAX_PARTS];
@@ -1094,5 +1481,30 @@ pub fn render_scene(
                 );
             }
         }
+    }
+}
+
+
+/// Rain streaks and lightning flash over the rendered scene.
+pub fn draw_weather(fb: &mut Fb, sim: &crate::sim::Sim, frame: u32) {
+    let rain = sim.rain();
+    if rain > 0 {
+        let n = (rain * 70 / 255) as usize;
+        for i in 0..n {
+            let h = (i as u32)
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(frame.wrapping_mul(97_531));
+            let x = (h >> 8) as i32 % fb.w as i32;
+            let y = ((h >> 16) as i32 + (frame as i32 * 11) + i as i32 * 37) % fb.h as i32;
+            let len = 5 + ((h >> 24) & 3) as i32;
+            for k in 0..len {
+                fb.blend(x - k / 2, y + k, rgb(170, 190, 220), 0.35);
+            }
+        }
+    }
+    let flash = sim.flash();
+    if flash > 0 {
+        let a = (flash as f32 / 255.0 * 0.28).min(0.35);
+        fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, rgb(200, 205, 255), a);
     }
 }

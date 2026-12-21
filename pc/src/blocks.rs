@@ -1,6 +1,7 @@
 //! Block/item metadata and rules shared with the PS1 game (names, drops,
 //! hardness, tool classes, textures from game/src/tex.rs).
 
+use crate::bstate;
 use crate::tex;
 use crate::{
     kind_of, AIR, BED, BOW, BRICK, BUCKET, CACTUS, CHEST, CLAY, COAL_ORE, COBBLE, COOKED_MEAT,
@@ -557,5 +558,138 @@ mod drop_tests {
         // Invalid palette cells are rejected rather than indexing out of bounds.
         p.inv_give(255, 1);
         assert_eq!(p.inv[DOOR_C as usize], 1);
+    }
+}
+
+/// A whole solid cube redstone can stand on and cannot pass through.
+pub fn is_sturdy(b: u8) -> bool {
+    b != AIR
+        && crate::shape::solid(b) == crate::shape::Solid::Full
+        && !crate::shape::is_shape(b)
+        && !crate::is_water(b)
+        && !crate::is_lava(b)
+        && !is_cross_plant(b)
+        && !matches!(kind_of(b), LEAVES | GLASS | CACTUS | LAVA)
+}
+
+/// Open or close both halves of the door at (x, y, z).
+pub fn set_door(x: i32, y: i32, z: i32, open: bool) {
+    let b = crate::get_block_i32(x, y, z);
+    if !bstate::is_door(b) || bstate::door_open(b) == open {
+        return;
+    }
+    let low = if bstate::door_upper(b) { y - 1 } else { y };
+    for half in 0..2 {
+        let cy = low + half;
+        let c = crate::get_block_i32(x, cy, z);
+        if bstate::is_door(c) {
+            crate::shim::put_block(
+                x,
+                cy,
+                z,
+                bstate::door(half == 1, bstate::door_facing(c), open),
+            );
+        }
+    }
+    crate::shim::sfx::door(open);
+}
+
+fn is_pushable(b: u8) -> bool {
+    let k = kind_of(b);
+    b != AIR
+        && !crate::is_water(b)
+        && !crate::is_lava(b)
+        && !bstate::piston_extended(b)
+        && !matches!(
+            k,
+            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | SIGN | OBSIDIAN | ENCHANT | crate::PORTAL | crate::VOID_PORTAL
+        )
+}
+
+fn gives_way(b: u8) -> bool {
+    b == AIR
+        || crate::is_water(b)
+        || crate::is_lava(b)
+        || is_cross_plant(b)
+        || crate::shape::solid(b) == crate::shape::Solid::No
+}
+
+fn body_in(x: i32, y: i32, z: i32) -> bool {
+    let (px, py, pz) = unsafe { crate::tnt::PLAYER_POS };
+    let (x0, y0, z0) = (x * crate::BLOCK, y * crate::BLOCK, z * crate::BLOCK);
+    px + crate::PLAYER_HALF_W > x0
+        && px - crate::PLAYER_HALF_W < x0 + crate::BLOCK
+        && py + crate::PLAYER_HEIGHT > y0
+        && py < y0 + crate::BLOCK
+        && pz + crate::PLAYER_HALF_W > z0
+        && pz - crate::PLAYER_HALF_W < z0 + crate::BLOCK
+}
+
+/// Drive the piston at (x, y, z) to `on` (extend or retract).
+pub fn drive_piston(x: i32, y: i32, z: i32, on: bool) {
+    let b = crate::get_block_i32(x, y, z);
+    if kind_of(b) != PISTON {
+        return;
+    }
+    let d = bstate::piston_dir(b);
+    if on && !bstate::piston_extended(b) {
+        extend_piston(x, y, z, d);
+    } else if !on && bstate::piston_extended(b) {
+        retract_piston(x, y, z, d);
+    }
+    crate::shim::sfx::piston(on);
+}
+
+fn extend_piston(x: i32, y: i32, z: i32, d: u8) {
+    let (dx, dy, dz) = crate::DIRS[d as usize];
+    let (sx, sy, sz) = (x + dx, y + dy, z + dz);
+    let mut n = 0i32;
+    loop {
+        let c = crate::get_block_i32(sx + dx * n, sy + dy * n, sz + dz * n);
+        if gives_way(c) {
+            break;
+        }
+        if !is_pushable(c) || n >= 12 {
+            return;
+        }
+        n += 1;
+    }
+    let mut i = 0;
+    while i <= n {
+        if body_in(sx + dx * i, sy + dy * i, sz + dz * i) {
+            return;
+        }
+        i += 1;
+    }
+    let end = crate::get_block_i32(sx + dx * n, sy + dy * n, sz + dz * n);
+    if end != AIR && !crate::is_water(end) && !crate::is_lava(end) {
+        crate::shim::put_block(sx + dx * n, sy + dy * n, sz + dz * n, AIR);
+    }
+    let mut i = n;
+    while i > 0 {
+        let from = crate::get_block_i32(sx + dx * (i - 1), sy + dy * (i - 1), sz + dz * (i - 1));
+        crate::shim::put_block(sx + dx * i, sy + dy * i, sz + dz * i, from);
+        i -= 1;
+    }
+    crate::shim::put_block(sx, sy, sz, bstate::piston_head(d));
+    crate::shim::put_block(x, y, z, bstate::piston(d, true));
+}
+
+fn retract_piston(x: i32, y: i32, z: i32, d: u8) {
+    let (dx, dy, dz) = crate::DIRS[d as usize];
+    let hx = x + dx;
+    let hy = y + dy;
+    let hz = z + dz;
+    crate::shim::put_block(x, y, z, bstate::piston(d, false));
+    if kind_of(crate::get_block_i32(hx, hy, hz)) == PISTON_HEAD {
+        crate::shim::put_block(hx, hy, hz, AIR);
+        let bx = hx + dx;
+        let by = hy + dy;
+        let bz = hz + dz;
+        let b = crate::get_block_i32(bx, by, bz);
+        if b != AIR && !crate::is_water(b) && !crate::is_lava(b) && is_pushable(b) {
+            crate::shim::put_block(bx, by, bz, AIR);
+            crate::shim::put_block(hx, hy, hz, b);
+        }
     }
 }

@@ -181,6 +181,19 @@ pub struct Player {
     pub sneaking: bool,
     pub sprinting: bool,
     pub saturation_default: bool,
+    // --- runtime survival / combat (not saved) ---
+    pub air: i32,
+    pub burn: i32,
+    pub hurt_cd: i32,
+    pub hazard_t: i32,
+    pub last_hurt: i32,
+    pub eff_speed: i16,
+    pub eff_strength: i16,
+    pub eff_regen: i16,
+    pub eff_fire: i16,
+    pub attack_t: u16,
+    pub regen_tick: u16,
+    pub heal_frac: i32,
 }
 
 impl Player {
@@ -222,6 +235,18 @@ impl Player {
             sneaking: false,
             sprinting: false,
             saturation_default: true,
+            air: crate::units::secs(15),
+            burn: 0,
+            hurt_cd: 0,
+            hazard_t: 0,
+            last_hurt: 0,
+            eff_speed: 0,
+            eff_strength: 0,
+            eff_regen: 0,
+            eff_fire: 0,
+            attack_t: 0,
+            regen_tick: 0,
+            heal_frac: 0,
         }
     }
     /// PS1 reset_game_state starter kit.
@@ -1082,9 +1107,6 @@ pub fn worlds(card: &mut CardFile) -> Vec<WorldEntry> {
         let Some(slot) = world_slot_of(e.name()) else {
             continue;
         };
-        if out.len() >= 15 {
-            break;
-        }
         let mut name = default_world_name(slot);
         let mut summary = None;
         if let Ok(payload) = card.read(e.name()) {
