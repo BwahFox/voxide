@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of the block-state work (2026-10-19).
+can fill up has a stated behaviour when it does. Numbers are as of 0.6.0 (2026-12-21).
 
 ## RAM
 
@@ -13,24 +13,31 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.4.1 (ac39270) | 166 KB |
 | Block states, shapes, redstone, bow, edit store | 37,800 B |
 | 0.5.1 | 10,856 B |
-| 0.5.1 + face/AO arena trim (2026-12-21) | 30,200 B |
+| 0.5.2 (face/AO arena trim) | 30,200 B |
+| 0.6.0 (boxed edit store, AO pool 640) | 17,416 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
-faces per pool slot (still fits a ring of survey-maximum chunks plus the streaming
-reserve), and `MAX_AO_QUADS` 896 -> 768 (faces past the budget draw flat, as before).
-`MAX_FACES` stays 3000 so the per-chunk mesh cap keeps its original sea-floor headroom.
+in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
+streaming reserve), and `MAX_AO_QUADS` 1024 -> 896 -> 768 -> 640 (faces past the
+budget draw flat, as before). `MAX_FACES` stays 3000 so the per-chunk mesh cap keeps
+its original sea-floor headroom.
 
-The edit store is the biggest single item (51 KB for 4,096 edits, against 11 KB for the old log). The
-lab discs (block-lab and friends) overflow `.bss` with the profile-ordered layout and are built with
-`PGO_VARIANT=off`; they are never shipped.
+The boxed edit store is 5 B per record plus its chunk table, and `BUF`/`JOB` grew for
+the larger v21 card payload. The lab discs (block-lab and friends) overflow `.bss`
+with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
+shipped.
 
 ## World edits
 
-Edits are kept per chunk (edits.rs): 4,096 edits across at most 256 chunks, 7 B each plus a position
-hash. A save writes them grouped by chunk at 3 B per edit (format 13; formats up to 12 still load).
-When the store is full the edit is refused and the toast WORLD EDIT LIMIT shows; a blast logs its
-craters only if all of them fit, so a crater never comes back half filled. The old global log held
-1,024 and dropped the rest silently (measured: 476 of 1,500 lost).
+Edits are kept per chunk (edits.rs) as disjoint axis-aligned boxes of one block each, sorted
+by their minimum cell: 4,096 records across at most 256 chunks, 5 B per record (`lo`/`hi`
+u16 cell corners, block u8). A single cell, line, wall, floor, roof or filled cuboid of one
+block is one record; overwriting a cell splits its box around it. A save (VOXS v21) writes
+chunk-grouped packed records: single cell 3 B, x-run 4 B, box 5 B. Older saves (v1-v20)
+still load. When the store is full an edit that needs a new or split record is refused and
+the toast WORLD EDIT LIMIT shows; a blast logs its craters only if all of them fit, so a
+crater never comes back half filled. On chunk regeneration `sync_chunk` splits matching
+cells out of boxes while there is room, dropping a whole box once nothing in it differs.
 
 ## Redstone
 

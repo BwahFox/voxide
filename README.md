@@ -14,9 +14,10 @@ Voxide Deluxe aims to get the most out of the limited number of edits that fit
 in RAM and on the memory card. Most changes here are related to that goal, with
 the occasional new feature or two.
 
-4,096 edits might not sound like much, but with careful resource management it
-goes a long way. Remember to reset chunks once you are done with any builds in
-them.
+The 4,096-record edit budget stores shapes rather than single blocks: a wall,
+floor, fence line or filled cuboid of one block becomes one axis-aligned box, so
+a realistic build can hold tens of thousands of placed cells. Remember to reset
+chunks once you are done with any builds in them.
 
 ## Technical details
 
@@ -337,6 +338,11 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**0.6.0**: edits are stored as axis-aligned boxes, so walls, floors, fences and
+strip mines compress from many cells to one or a few records within the same
+4,096-record budget; saves now use VOXS v21 (older saves still load), and the
+loading screen appears before a saved world is read from the card.
 
 **0.5.2**: PS1 free RAM raised from 10,856 B to 30,200 B by trimming the shared
 face arena and AO packet pool; gameplay limits, save format and behaviour are

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 | 2026-12-21
+
+- PS1: edits are stored as disjoint axis-aligned boxes of one block per chunk instead of one record per cell. Walls, floors, roofs, fences, pillars and filled cuboids of the same block compress into one record; the 4,096-record budget now stretches to tens of thousands of placed cells. Overwriting a block inside a box splits it around that cell, and an edit that would need more room is refused with the usual WORLD EDIT LIMIT.
+- Save format is now VOXS v21: packed edits carry single-cell (3 B), x-run (4 B) and box (5 B) records, with v1-v20 saves still loading. Regenerating a chunk drops matching cells out of boxes while room allows; chunk protection and reset work on boxes too.
+- The loading screen now appears before the memory card save is read and unpacked, and before a dimension change rebuilds the chunk ring.
+- PS1 RAM trim: the shared face arena is 1,224 faces per pool slot and the AO packet pool is 640 (overflow faces still draw flat), leaving 17,416 B free in the shipping link with the boxed edit store and room for the receipts/gate build. `MAX_FACES` stays 3000.
+- PC port: experimental v21 save support and synthetic city/worst-case save generators.
+
 ## 0.5.2 | 2026-12-21
 
 - PS1: trimmed the shared face arena (1280 -> 1248 faces per pool slot) and the AO packet pool (896 -> 768), raising free RAM in the shipping link from 10,856 B to 30,200 B without changing the gameplay limits; AO faces past the budget still draw flat. `MAX_FACES` stays 3000 so per-chunk truncation cannot start closer to the camera than before. Save format and gameplay are unchanged.

@@ -1341,7 +1341,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 768; // 1024, then 896 for signs; overflow draws flat
+const MAX_AO_QUADS: usize = 640; // 1024 -> 896 signs -> 768 trim -> 640 boxed edits; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -1950,7 +1950,8 @@ pub fn edit_log_clear() {
 /// Would an edit of the cell at (x, y, z) be lost for want of room? A cell
 /// already edited always fits.
 pub fn edit_blocked(x: i32, y: i32, z: i32) -> bool {
-    !regions::inside(x, z) || unsafe { EDITS.room() == 0 && EDITS.get(world::dimension(), x, y, z).is_none() }
+    !regions::inside(x, z)
+        || unsafe { !EDITS.has_room_for(world::dimension(), x, y, z) }
 }
 
 /// `edit_blocked` turned around, with the toast: may the player edit this cell?
@@ -6306,6 +6307,10 @@ fn load_game(
 ) -> Result<(), save::LoadError> {
     settle_gpu();
     music::jukebox_stop();
+    // Put the loading screen on the display before the card read and the
+    // edit-store unpack, which can take a while on a large boxed save.
+    loading::set_kind(loading::Kind::Load);
+    present_loading(fb, font, 0, 1);
     let mut failure = save::LoadError::Missing;
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
@@ -6318,7 +6323,6 @@ fn load_game(
     // world now. The session's mobs, drops and fuses go with the old one.
     mob::reset();
     clear_world_entities();
-    loading::set_kind(loading::Kind::Load);
     world::reload(dim, meta.seed, bx, bz, |done, total| {
         draw_loading(fb, font, done, total)
     });
@@ -6376,6 +6380,7 @@ fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &Fo
         world::DIM_VOID => loading::Kind::Void,
         _ => loading::Kind::Overworld,
     });
+    present_loading(fb, font, 0, 1);
     world::set_dimension(dim, bx, bz, |done, total| {
         draw_loading(fb, font, done, total)
     });

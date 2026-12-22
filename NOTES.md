@@ -71,8 +71,16 @@ direction was dropped.
   the slot index (`bstate::SIGN_STATES`), so signs cost no position table and
   survive saves through the version 19 sign section. Maximum message: 4 x 16
   ASCII characters. To keep the boot fit, `MAX_AO_QUADS` dropped from 1024 to
-  896 (overflow faces draw flat); the 2026-12-21 RAM trim took it to 768, along
-  with `ARENA_PER_SLOT` 1280 -> 1248, freeing 30,200 B in the shipping map (was
-  10,856 B). `MAX_FACES` stays 3000 to keep the per-chunk sea-floor headroom.
+  896 (overflow faces draw flat); the 2026-12-21 RAM trim took it to 768, then
+  640 for the boxed edit store, along with `ARENA_PER_SLOT` 1280 -> 1248, then
+  1224 for the gate/receipts headroom. The 0.6.0 shipping map has 17,416 B free
+  (0.5.2 had 30,200 B; 0.5.1 10,856 B). `MAX_FACES` stays 3000 to keep the
+  per-chunk sea-floor headroom.
+- 0.6.0 stores edits as disjoint 5 B axis-aligned boxes per chunk (4,096
+  records; v21 card format 3/4/5 B records). A wall/floor/cuboid of one block
+  is one record; overwrites split a box, `sync_chunk` splits base matches out
+  while room allows. The cross-chunk border limit and the 2x2 supertile /
+  world-coordinate options are written up in `docs/EDIT-BOXES.md` (not yet
+  implemented).
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
