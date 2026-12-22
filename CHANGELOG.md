@@ -2,6 +2,9 @@
 
 ## Unreleased (experimental wip/edit-efficiency)
 
+- Sky Islands world type: a deterministic archipelago of floating grass/dirt/stone islands with open sky between them, selectable on PS1 and PC create-world screens (uses a new v18+ mode flag bit; older saves read as Normal and v24 format layout is unchanged). Spawn search picks an open, flat-topped island; falling below the world voids the player and respawns them, and island generation matches byte-for-byte between PS1 and PC.
+- Time-of-day lock cheat: LOCK TIME on the PS1 CHEATS page freezes the world clock at the current time (saved with the world as a flag bit, respected by sleeping and by the day/night cycle); PC toggles it with L, shows the lock in the F3 debug readout, and respects the saved flag.
+- HUD-hide cheat: HIDE HUD on the PS1 CHEATS page hides the gameplay HUD stack (crosshair, hotbar, health/hunger/XP, tutorial prompts, held item and readouts) while menus still draw; PC toggles it with F1.
 - Save/load edit coalescing now re-boxes fragmented records of every block kind, not just AIR (glass/window bands, stone/plank remodels and backfilled holes), still bounded to overlapping 16x16x16 chunk windows and still only when it strictly reduces the record count. AIR keeps its 2-record gate; other kinds need at least 3 wholly-contained records in a window. VOXS v24 adds diagonal ribbon records (see below).
 - Packed-save validation now rejects line payload bits 7..15 (previously only 7..11 were checked), and the direct v22+ reader refuses records that are not in canonical key order instead of trusting a crafted/out-of-order card.
 - Sapling tree growth now reserves 40 edit slots instead of 128 (worst-case grown tree is ~12 records), so forests can grow in nearly-full worlds.

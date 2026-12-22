@@ -71,8 +71,11 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   place; the loading screen shows the card icon where supported.
 - **CREATE NEW WORLD** lets you set the world name, seed and options:
   **ENDLESS** (the normal streaming world) or a legacy **128×128** walled world;
-  **SURVIVAL** or **CREATIVE**; **NORMAL** or **PEACEFUL**; and **NORMAL** or
-  **FLAT** terrain.
+  **SURVIVAL** or **CREATIVE**; **NORMAL** or **PEACEFUL**; and **NORMAL**,
+  **FLAT** or **SKY ISLANDS** terrain. Sky Islands generates a deterministic
+  archipelago of floating grass-topped stone islands with open sky between
+  them; falling off the edge drops you into the void and respawns you at the
+  island spawn point.
 - Creative mode puts a short cooldown between broken blocks, gives fresh
   catalogue picks a full stack, and copies stacks into chests without emptying
   your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
@@ -270,9 +273,13 @@ GAMEPLAY.
 
 - FLY (NO CLIP): flight, which passes through blocks (the only flight switch)
 - GOD MODE: health, hunger and breath stay full
-- SHOW XYZ + FPS: block coordinates and frame rate in the top-left corner
+- HIDE HUD: hide the whole gameplay HUD stack (crosshair, hotbar, hearts,
+  tutorial prompts, held item and readouts) for clean screenshots or builds;
+  menus still open normally
 - GIVE EVERYTHING: 64 of every block and item, diamond tools and armour
 - TIME: jump to sunrise, noon, sunset or midnight
+- LOCK TIME: freeze the world clock at its current time of day (saved with the
+  world, and respected by sleeping and the normal day/night cycle)
 - WEATHER: clear, rain or a thunderstorm (as Java's /weather sets them),
   or LIGHTNING, a bolt four blocks in front of you
 - SPAWN: any mob, dragon included, three blocks in front of you
@@ -280,7 +287,8 @@ GAMEPLAY.
 - TO INFERNO / TO VOID / TO OVERWORLD: cross as a portal would, with a
   return portal built where you land
 
-Like Java's commands, they leave no mark on the world or its save.
+Like Java's commands, they leave no mark on the world or its save, except
+LOCK TIME, which is a persistent world flag.
 
 The HUD carries hearts, hunger, air bubbles, armour pips, the XP bar and the
 hotbar. Mining draws crack stages on the block itself rather than a progress
@@ -352,7 +360,10 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased (experimental)**: save/load coalescing now also re-boxes
+**Unreleased (experimental)**: Sky Islands world type (deterministic floating
+islands with open sky and a void fall/respawn), a persistent time-of-day lock
+cheat, and a HIDE HUD cheat; the PC port adds F1 HUD hide and L time lock.
+Save/load coalescing now also re-boxes
 fragmented non-AIR edits (glass, stone, plank and other remodelled blocks)
 alongside AIR; diagonal stair/ramp/bridge strips (row-built or column-built,
 including existing box strips during compaction) can be stored as one ribbon

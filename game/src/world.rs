@@ -1190,9 +1190,38 @@ fn shape_from(cont: i32, ero: i32, hill: i32, mtn: i32) -> i32 {
     h.clamp(2, CH - 4)
 }
 
+/// Sky Islands world type: a column returns `(surface y, bottom y)` for a
+/// floating island, or None for open sky. Pure noise, so generation, spawn
+/// search and unloaded-column queries agree.
+const SKY_SALT: i32 = 0x51A7;
+#[inline(never)]
+#[optimize(size)]
+fn sky_column(wx: i32, wz: i32) -> Option<(i32, i32)> {
+    let s = seedx() + SKY_SALT;
+    let cont = vnoise::<96>(wx, wz, s);
+    let edge = vnoise::<24>(wx, wz, s + 17);
+    let gap = vnoise::<96>(wx, wz, s + 71);
+    let shape = cont + (edge - 128) / 2 + (gap - 128) / 4;
+    if shape < 152 {
+        return None;
+    }
+    let depth = (shape - 152) / 4;
+    let alt = vnoise::<192>(wx, wz, s + 37);
+    let top = (24 + alt * 24 / 255 + (edge - 128) / 24).clamp(18, 56);
+    let thick = 3 + depth.min(8);
+    let bottom = (top - thick).max(2);
+    Some((top, bottom))
+}
+
 pub fn height_at(wx: i32, wz: i32) -> i32 {
     if crate::mode::flat() {
         return 3;
+    }
+    if crate::mode::sky() {
+        return match sky_column(wx, wz) {
+            Some((top, _)) => top,
+            None => 1,
+        };
     }
     shape_from(
         vnoise::<192>(wx, wz, seedx()),
@@ -1231,6 +1260,9 @@ pub fn biome_at(wx: i32, wz: i32, h: i32) -> u8 {
     if crate::mode::flat() {
         return B_PLAINS;
     }
+    if crate::mode::sky() {
+        return if sky_column(wx, wz).is_some() { B_PLAINS } else { B_MOUNTAIN };
+    }
     biome_from(vnoise::<96>(wx, wz, seedx() + 50), h)
 }
 
@@ -1247,7 +1279,7 @@ pub fn precipitation(wx: i32, wz: i32) -> u8 {
     if unsafe { DIM } != DIM_OVERWORLD {
         return PRECIP_NONE;
     }
-    if crate::mode::flat() {
+    if crate::mode::flat() || crate::mode::sky() {
         return PRECIP_RAIN;
     }
     let h = height_at(wx, wz);
@@ -1277,11 +1309,38 @@ pub fn precipitation(wx: i32, wz: i32) -> u8 {
 /// temperature are both pure noise -- no terrain needed. It walks outward in
 /// rings and takes the first cell that is plains at a sensible altitude, so it
 /// follows a new seed instead of being re-tuned for one.
+#[inline(never)]
+#[optimize(size)]
+fn sky_spawn_good(wx: i32, wz: i32) -> bool {
+    let Some((top, _)) = sky_column(wx, wz) else {
+        return false;
+    };
+    if !(30..=40).contains(&top) || vnoise::<24>(wx, wz, seedx() + 200) > 150 {
+        return false;
+    }
+    let mut n = 0;
+    let mut dz = -1;
+    while dz <= 1 {
+        let mut dx = -1;
+        while dx <= 1 {
+            if let Some((t, _)) = sky_column(wx + dx, wz + dz) {
+                if (t - top).abs() <= 2 {
+                    n += 1;
+                }
+            }
+            dx += 1;
+        }
+        dz += 1;
+    }
+    n >= 8
+}
+
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 pub fn pick_spawn(bx: i32, bz: i32) -> (i32, i32) {
     if crate::mode::flat() {
         return (bx, bz);
     }
+    let sky = crate::mode::sky();
     /// Open plains at an altitude worth looking at: above the waterline, below
     /// the point where the surface turns to mountain snow and stone.
     fn open_plains(wx: i32, wz: i32) -> bool {
@@ -1348,7 +1407,8 @@ pub fn pick_spawn(bx: i32, bz: i32) -> (i32, i32) {
         (-17, -17),
     ];
     let mut r: i32 = 0;
-    while r <= 256 {
+    let rmax = if sky { 512 } else { 256 };
+    while r <= rmax {
         let step = if r > 64 { 8 } else { 4 };
         let mut dz = -r;
         while dz <= r {
@@ -1357,7 +1417,11 @@ pub fn pick_spawn(bx: i32, bz: i32) -> (i32, i32) {
                 // Ring, not disc: only cells at exactly radius r are new.
                 if dx.abs().max(dz.abs()) == r {
                     let (cx, cz) = (bx + dx, bz + dz);
-                    if open_plains(cx, cz) {
+                    if sky {
+                        if sky_spawn_good(cx, cz) {
+                            return (cx, cz);
+                        }
+                    } else if open_plains(cx, cz) {
                         let mut n = 0;
                         let mut i = 0;
                         while i < RING.len() {
@@ -1855,6 +1919,45 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
             let lx = col % CWU;
             let lz = col / CWU;
             gen_flat_column(blk, lx, lz);
+            col += 1;
+        }
+        return col;
+    }
+    if crate::mode::sky() {
+        if from == 0 {
+            blk.fill(AIR);
+        }
+        let mut col = from;
+        while col < end {
+            let lx = col % CWU;
+            let lz = col / CWU;
+            let wx = ox + lx as i32;
+            let wz = oz + lz as i32;
+            if let Some((top, bottom)) = sky_column(wx, wz) {
+                let base = lidx(lx, 0, lz);
+                const STRIDE: usize = CWU * CWU;
+                let mut y = bottom;
+                while y <= top {
+                    let b = if y == top {
+                        GRASS
+                    } else if y + 2 >= top {
+                        DIRT
+                    } else {
+                        STONE
+                    };
+                    unsafe { *blk.get_unchecked_mut(base + y as usize * STRIDE) = b };
+                    y += 1;
+                }
+                unsafe {
+                    GEN_H[lz * CWU + lx] = top as i16;
+                    GEN_BM[lz * CWU + lx] = B_PLAINS;
+                }
+            } else {
+                unsafe {
+                    GEN_H[lz * CWU + lx] = 0;
+                    GEN_BM[lz * CWU + lx] = B_MOUNTAIN;
+                }
+            }
             col += 1;
         }
         return col;

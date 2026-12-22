@@ -33,7 +33,7 @@ pub struct WorldCreate {
 const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
 const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
 const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
-const WORLD_TYPES: [&str; 2] = ["NORMAL", "FLAT"];
+const WORLD_TYPES: [&str; 3] = ["NORMAL", "FLAT", "SKY ISLANDS"];
 
 #[optimize(size)]
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
@@ -254,7 +254,14 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
             };
             match sel {
                 2 => flip(&mut size),
-                3 => flip(&mut world_type),
+                3 => {
+                    let n = WORLD_TYPES.len();
+                    if left && !right {
+                        world_type = (world_type + n - 1) % n;
+                    } else if right && !left {
+                        world_type = (world_type + 1) % n;
+                    }
+                }
                 4 => flip(&mut difficulty),
                 _ => flip(&mut game_mode),
             }
@@ -289,7 +296,7 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                     continue;
                 }
                 2 => size = 1 - size,
-                3 => world_type = 1 - world_type,
+                3 => world_type = (world_type + 1) % WORLD_TYPES.len(),
                 4 => difficulty = 1 - difficulty,
                 5 => game_mode = 1 - game_mode,
                 6 => match seed_value(&seed[..seed_len], entropy) {
@@ -304,6 +311,8 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                         }
                         if world_type == 1 {
                             flags |= mode::FLAG_FLAT;
+                        } else if world_type == 2 {
+                            flags |= mode::FLAG_SKY;
                         }
                         return Some(WorldCreate {
                             name,
@@ -380,7 +389,13 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
     let mut n1 = 0;
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_CREATIVE != 0 { b"CREATIVE" } else { b"SURVIVAL" });
     put_bytes(&mut l1, &mut n1, b"  ");
-    put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_FLAT != 0 { b"FLAT" } else { b"NORMAL WORLD" });
+    if e.flags & mode::FLAG_FLAT != 0 {
+        put_bytes(&mut l1, &mut n1, b"FLAT");
+    } else if e.flags & mode::FLAG_SKY != 0 {
+        put_bytes(&mut l1, &mut n1, b"SKY ISLANDS");
+    } else {
+        put_bytes(&mut l1, &mut n1, b"NORMAL WORLD");
+    }
     put_bytes(&mut l1, &mut n1, b"  ");
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_PEACEFUL != 0 { b"PEACEFUL" } else { b"NORMAL" });
     let s1 = unsafe { core::str::from_utf8_unchecked(&l1[..n1]) };
