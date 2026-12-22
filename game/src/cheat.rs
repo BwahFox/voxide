@@ -11,8 +11,6 @@ use crate::*;
 
 /// Health, hunger and breath held full; nothing can kill you.
 static mut GOD: bool = false;
-/// Block coordinates and frame rate in the top-left corner.
-static mut HUD: bool = false;
 /// Row selections that live across openings.
 static mut TIME_SEL: usize = 1;
 static mut MOB_SEL: usize = 0;
@@ -22,12 +20,12 @@ static mut MSG: &str = "";
 
 const R_FLY: usize = 0;
 const R_GOD: usize = 1;
-const R_HUD: usize = 2;
-const R_GIVE: usize = 3;
-const R_TIME: usize = 4;
-const R_WEATHER: usize = 5;
-const R_SPAWN_MOB: usize = 6;
-const R_HOME: usize = 7;
+const R_GIVE: usize = 2;
+const R_TIME: usize = 3;
+const R_WEATHER: usize = 4;
+const R_SPAWN_MOB: usize = 5;
+const R_HOME: usize = 6;
+const R_DEATH: usize = 7;
 const R_INFERNO: usize = 8;
 const R_VOID: usize = 9;
 const R_OVERWORLD: usize = 10;
@@ -36,12 +34,12 @@ const R_GAMEMODE: usize = 12;
 pub const ROWS: [&str; 13] = [
     "FLY (NO CLIP)",
     "GOD MODE",
-    "SHOW XYZ + FPS",
     "GIVE EVERYTHING",
     "TIME",
     "WEATHER",
     "SPAWN",
     "TO SPAWN POINT",
+    "TO DEATH POINT",
     "TO INFERNO",
     "TO VOID",
     "TO OVERWORLD",
@@ -115,6 +113,8 @@ pub enum Act {
     Travel(u8),
     /// Back to the overworld spawn point (the bed, if one was slept in).
     Home,
+    /// Back to where the player last died (a cheat-only convenience).
+    Death,
 }
 
 pub fn god() -> bool {
@@ -122,14 +122,13 @@ pub fn god() -> bool {
 }
 
 pub fn hud() -> bool {
-    unsafe { HUD }
+    crate::coords_enabled()
 }
 
 /// Everything back to a clean game (a fresh world).
 pub fn reset() {
     unsafe {
         GOD = false;
-        HUD = false;
         TIME_SEL = 1;
         MOB_SEL = 0;
         WEATHER_SEL = 2;
@@ -186,10 +185,6 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
             unsafe { GOD = !GOD };
             mark(if god() { "GOD MODE ON" } else { "GOD MODE OFF" });
         }
-        R_HUD => unsafe {
-            HUD = !HUD;
-            MSG = "";
-        },
         R_GIVE => {
             give_all(player);
             mark("64 OF EVERYTHING, DIAMOND KIT");
@@ -239,6 +234,13 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
         R_HOME => {
             mark("");
             return Act::Home;
+        }
+        R_DEATH => {
+            if crate::last_death().is_some() {
+                mark("");
+                return Act::Death;
+            }
+            mark("NO DEATH POINT YET");
         }
         R_INFERNO | R_VOID | R_OVERWORLD => {
             let to = match sel {
@@ -379,7 +381,6 @@ pub fn draw(font: &FontAtlas, sel: usize, player: &Player) {
         let on = match i {
             R_FLY => Some(player.fly),
             R_GOD => Some(god()),
-            R_HUD => Some(hud()),
             _ => None,
         };
         if let Some(on) = on {

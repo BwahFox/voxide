@@ -15,6 +15,13 @@ pub enum Action {
     Create(WorldCreate),
 }
 
+/// Last world loaded or saved this session, so the list opens on it.
+static mut LAST_SLOT: i16 = -1;
+
+pub fn note_world(slot: u8) {
+    unsafe { LAST_SLOT = slot as i16 };
+}
+
 pub struct WorldCreate {
     pub name: [u8; NAME_BYTES],
     pub seed: i32,
@@ -340,6 +347,43 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
     }
 }
 
+/// Two metadata lines for the highlighted save, drawn under the scrolling list.
+#[inline(never)]
+#[optimize(size)]
+fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
+    let white = (0xF0, 0xF0, 0xF0);
+    let grey = (0x90, 0x90, 0x98);
+    let amber = (0xFF, 0xD0, 0x60);
+    let mut l1 = [0u8; 40];
+    let mut n1 = 0;
+    put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_CREATIVE != 0 { b"CREATIVE" } else { b"SURVIVAL" });
+    put_bytes(&mut l1, &mut n1, b"  ");
+    put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_FLAT != 0 { b"FLAT" } else { b"NORMAL WORLD" });
+    put_bytes(&mut l1, &mut n1, b"  ");
+    put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_PEACEFUL != 0 { b"PEACEFUL" } else { b"NORMAL" });
+    let s1 = unsafe { core::str::from_utf8_unchecked(&l1[..n1]) };
+    text(font, 162, s1, amber);
+    let mut l2 = [0u8; 40];
+    let mut n2 = 0;
+    put_bytes(&mut l2, &mut n2, b"DAY ");
+    put_dec(&mut l2, &mut n2, (e.day / DAY_LEN) as usize);
+    put_bytes(&mut l2, &mut n2, b"  EDITS ");
+    put_dec(&mut l2, &mut n2, e.edits as usize);
+    put_bytes(&mut l2, &mut n2, b"/4096  ");
+    put_bytes(
+        &mut l2,
+        &mut n2,
+        match e.dim {
+            1 => b"INFERNO",
+            2 => b"VOID",
+            _ => b"OVERWORLD",
+        },
+    );
+    let s2 = unsafe { core::str::from_utf8_unchecked(&l2[..n2]) };
+    text(font, 176, s2, white);
+    let _ = grey;
+}
+
 /// Open the worlds menu. With `allow_create`, the first row creates a new
 /// world; saved worlds load on Cross and delete on Square.
 #[inline(never)]
@@ -348,6 +392,19 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
     crate::settle_gpu();
     let mut list = save::worlds();
     let mut sel = 0usize;
+    {
+        let preferred = save::current_slot().map(|s| s as i16).unwrap_or(unsafe { LAST_SLOT });
+        if preferred >= 0 {
+            let mut i = 0usize;
+            while i < list.count {
+                if list.entries[i].slot as i16 == preferred {
+                    sel = i + (allow_create as usize);
+                    break;
+                }
+                i += 1;
+            }
+        }
+    }
     let mut confirm = false;
     let mut failed = false;
     let mut prev = poll_pad().buttons;
@@ -431,43 +488,58 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             text(font, 202, "O: BACK", white);
         } else {
             text(font, 12, "WORLDS", white);
-            let mut slot = 0usize;
-            while slot < list.count {
-                let r = slot + create_rows;
-                let y = 32 + r as i16 * 12;
+            let vis = 10usize;
+            let top = if sel >= vis { sel + 1 - vis } else { 0 };
+            let mut r = top;
+            while r < rows && r < top + vis {
+                let y = 30 + (r - top) as i16 * 11;
                 if r == sel {
-                    crate::rect_now(34, y - 2, 252, 11, 0x40, 0x70, 0xE0);
+                    crate::rect_now(34, y - 2, 252, 10, 0x40, 0x70, 0xE0);
                 }
-                let mut line = [0u8; 32];
-                let mut n = 0;
-                let num = list.entries[slot].slot as usize + 1;
-                line[n] = b'0' + (num / 10) as u8;
-                line[n + 1] = b'0' + (num % 10) as u8;
-                line[n + 2] = b' ';
-                n += 3;
-                put_bytes(&mut line, &mut n, name_str(&list.entries[slot].name).as_bytes());
-                let left = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-                let color = if r == sel { white } else { grey };
-                crate::text_now(font, 42, y, left, color);
-                let mut right = [0u8; 16];
-                let mut rn = 0;
-                put_dec(&mut right, &mut rn, list.entries[slot].blocks as usize);
-                put_bytes(&mut right, &mut rn, b" BLOCKS");
-                let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
-                crate::text_now(font, 278 - rn as i16 * 8, y, right, color);
-                slot += 1;
+                if allow_create && r == 0 {
+                    crate::text_now(
+                        font,
+                        42,
+                        y,
+                        "CREATE NEW WORLD",
+                        if r == sel { white } else { grey },
+                    );
+                } else {
+                    let slot = r - create_rows;
+                    let e = &list.entries[slot];
+                    let mut line = [0u8; 32];
+                    let mut n = 0;
+                    let num = e.slot as usize + 1;
+                    line[n] = b'0' + (num / 10) as u8;
+                    line[n + 1] = b'0' + (num % 10) as u8;
+                    line[n + 2] = b' ';
+                    n += 3;
+                    put_bytes(&mut line, &mut n, name_str(&e.name).as_bytes());
+                    let left = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+                    let color = if r == sel { white } else { grey };
+                    crate::text_now(font, 42, y, left, color);
+                    let mut right = [0u8; 16];
+                    let mut rn = 0;
+                    put_dec(&mut right, &mut rn, e.blocks as usize);
+                    put_bytes(&mut right, &mut rn, b" BLOCKS");
+                    let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
+                    crate::text_now(font, 278 - rn as i16 * 8, y, right, color);
+                }
+                r += 1;
             }
-            if allow_create {
-                if sel == 0 {
-                    crate::rect_now(34, 30, 252, 11, 0x40, 0x70, 0xE0);
-                }
-                crate::text_now(
-                    font,
-                    42,
-                    32,
-                    "CREATE NEW WORLD",
-                    if sel == 0 { white } else { grey },
-                );
+            if rows > vis {
+                let mark = if top > 0 && top + vis < rows {
+                    "^v"
+                } else if top > 0 {
+                    "^"
+                } else {
+                    "v"
+                };
+                crate::text_now(font, 292, 36, mark, grey);
+            }
+            // Metadata for the highlighted save.
+            if !(allow_create && sel == 0) && rows > 0 {
+                draw_details(font, &list.entries[sel - create_rows]);
             }
             if allow_create && sel == 0 {
                 text(font, 224, "X: CREATE  O: BACK", white);

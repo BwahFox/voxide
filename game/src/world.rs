@@ -1918,6 +1918,7 @@ fn place_cane(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: i32,
     }
 }
 
+#[optimize(size)]
 fn decorate_columns(cx: i32, cz: i32, from: usize, count: usize) -> usize {
     let ox = cx * CW;
     let oz = cz * CW;
@@ -2117,6 +2118,30 @@ fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
     false
 }
 
+/// Does a leaf cell still belong to a tree? The trunk (WOOD) sits within two
+/// blocks horizontally and a few cells below the canopy. A small scan only
+/// runs on the rare decay roll, so it costs next to nothing.
+#[inline(never)]
+#[optimize(size)]
+fn has_wood_nearby(wx: i32, wy: i32, wz: i32) -> bool {
+    let mut dy = -5;
+    while dy <= 1 {
+        let mut dz = -2;
+        while dz <= 2 {
+            let mut dx = -2;
+            while dx <= 2 {
+                if get(wx + dx, wy + dy, wz + dz) == WOOD {
+                    return true;
+                }
+                dx += 1;
+            }
+            dz += 1;
+        }
+        dy += 1;
+    }
+    false
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn grass_tick() {
@@ -2128,7 +2153,11 @@ pub fn grass_tick() {
             done += 1;
             let s = pos as usize / CHUNK_VOL;
             let idx = pos as usize % CHUNK_VOL;
-            if !CHUNKS[s].loaded || rget(s, idx) != DIRT {
+            if !CHUNKS[s].loaded {
+                continue;
+            }
+            let cur = rget(s, idx);
+            if cur != DIRT && cur != LEAVES {
                 continue;
             }
             let lx = (idx & 15) as i32;
@@ -2136,6 +2165,15 @@ pub fn grass_tick() {
             let ly = (idx >> 8) as i32;
             let wx = CHUNKS[s].cx * CW + lx;
             let wz = CHUNKS[s].cz * CW + lz;
+            if cur == LEAVES {
+                // Leaves far from any trunk slowly decay once their tree is gone.
+                if crate::world_rand() % 20 == 0 && !has_wood_nearby(wx, ly, wz) {
+                    if crate::record_edit(wx, ly, wz, AIR) {
+                        set(wx, ly, wz, AIR);
+                    }
+                }
+                continue;
+            }
             // Open ground only: buried dirt under solid blocks should not creep
             // through the terrain, but shade under leaves/overhangs is fine.
             let above = get(wx, ly + 1, wz);
@@ -2486,6 +2524,7 @@ fn blast_snapshot(job: &BlastJob, count: usize) {
 /// queued one. Call it on the first tick of a frame; a catch-up frame's other
 /// ticks have nothing to add.
 #[inline(never)]
+#[optimize(size)]
 pub fn blast_tick() {
     unsafe {
         loop {
@@ -3578,6 +3617,7 @@ pub fn light_fire_at(x: i32, y: i32, z: i32) -> bool {
 /// Fuel next to lava catches, as Java's lava lights what is beside it, and
 /// TNT beside lava is primed. Fluid ticks check queued cells; an edit also
 /// checks its immediate contact before joining that bounded queue.
+#[optimize(size)]
 fn try_ignite(x: i32, y: i32, z: i32) {
     let b = get(x, y, z);
     if !is_flammable(b) {

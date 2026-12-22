@@ -161,6 +161,10 @@ fn each_live_setting_is_reachable_exactly_once() {
             S_SCREEN_Y,
             S_BOBBING,
             S_UI_SAFE,
+            S_COORDS,
+            S_LOOK_SPEED_Y,
+            S_SPRINT_TOGGLE,
+            S_SNEAK_TOGGLE,
         ] {
             let n = tree(at_title)
                 .into_iter()

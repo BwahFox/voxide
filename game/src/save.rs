@@ -257,6 +257,18 @@ pub struct WorldEntry {
     pub slot: u8,
     pub blocks: u8,
     pub name: [u8; NAME_BYTES],
+    /// Version 18 mode flags: bit 0 creative, bit 1 flat, bit 2 peaceful.
+    pub flags: u8,
+    /// World clock in sim ticks (0 before version 10).
+    pub day: u32,
+    /// Edit records in the header (0 before version 13).
+    pub edits: u16,
+    /// Saved dimension (0 before version 5).
+    pub dim: u8,
+}
+
+pub fn current_slot() -> Option<u8> {
+    unsafe { CUR_SLOT }
 }
 
 fn default_world_name(slot: u8) -> [u8; NAME_BYTES] {
@@ -307,6 +319,10 @@ pub fn worlds() -> Worlds {
             slot: 0,
             blocks: 0,
             name: *b"WORLD   ",
+            flags: 0,
+            day: 0,
+            edits: 0,
+            dim: 0,
         }; WORLD_CAP],
         free: 0,
     };
@@ -328,11 +344,16 @@ pub fn worlds() -> Worlds {
         if let Some(slot) = world_slot_of(list[i].name()) {
             if out.count < WORLD_CAP {
                 let mut name = default_world_name(slot);
+                let mut flags = 0u8;
+                let mut day = 0u32;
+                let mut edits = 0u16;
+                let mut dim = 0u8;
                 let buf = unsafe { &mut BUF[..] };
                 if let Ok(len) = c.read(list[i].name(), buf) {
                     let len = len.min(buf.len());
                     if readable_seq(len).is_some() {
-                        let ver = if len >= 6 && buf[..4] == MAGIC {
+                        let v1 = len >= V1_HDR && buf[..4] == MAGIC_V1;
+                        let ver = if !v1 && len >= 6 && buf[..4] == MAGIC {
                             get_u16(buf, 4)
                         } else {
                             1
@@ -341,12 +362,33 @@ pub fn worlds() -> Worlds {
                             name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
                             name = clean_name(name);
                         }
+                        if v1 {
+                            edits = get_u16(buf, V1_EDIT_COUNT);
+                        } else {
+                            let l = layout(ver);
+                            if len >= l.counts + 4 {
+                                edits = get_u16(buf, l.counts + 2);
+                            }
+                            if l.dim && len > 6 {
+                                dim = buf[6].min(crate::world::DIM_VOID);
+                            }
+                            if l.world && len >= OFF_WORLD + 16 {
+                                day = get_i32(buf, OFF_WORLD + 12) as u32;
+                            }
+                            if ver >= 18 && len > OFF_FLAGS {
+                                flags = buf[OFF_FLAGS] & 7;
+                            }
+                        }
                     }
                 }
                 out.entries[out.count] = WorldEntry {
                     slot,
                     blocks: list[i].blocks,
                     name,
+                    flags,
+                    day,
+                    edits,
+                    dim,
                 };
                 out.count += 1;
             }

@@ -26,6 +26,8 @@ const PANE_Y: i16 = 53;
 
 /// Frames a repeating button (SQUARE placing ones, CROSS on the result) has been held.
 static mut HOLD_T: u16 = 0;
+/// Frames TRIANGLE has been held on a container slot (quick-move all).
+static mut TRI_HOLD_T: u16 = 0;
 /// Cursor: column 0..6 is your pane, 7.. the container's; row 0..3.
 static mut BOX_X_CUR: usize = 0;
 static mut BOX_Y_CUR: usize = 0;
@@ -132,11 +134,75 @@ fn place_ones(pad: ButtonState, previous: ButtonState, can: bool) -> u16 {
     }
 }
 
+/// Holding TRIANGLE repeats the quick move on whatever is now under the
+/// cursor, so a held press sweeps every stack in that pane across (after a
+/// short deliberate hold so a single tap still moves just one).
+#[optimize(size)]
+fn tri_repeat(pad: ButtonState, previous: ButtonState) -> bool {
+    let pressed = pad.pressed_since(previous, button::TRIANGLE);
+    let held = pad.is_held(button::TRIANGLE);
+    unsafe {
+        if !held {
+            TRI_HOLD_T = 0;
+            return false;
+        }
+        if pressed {
+            TRI_HOLD_T = 0;
+            return false;
+        }
+        TRI_HOLD_T = TRI_HOLD_T.saturating_add(1);
+        TRI_HOLD_T >= 24 && (TRI_HOLD_T - 24) % 4 == 0
+    }
+}
+
+/// Sort the hotbar by item name, keeping the selected item selected.
+#[inline(never)]
+#[optimize(size)]
+fn sort_hotbar() {
+    unsafe {
+        let sel_item = HOTBAR[HOTBAR_SEL];
+        let mut a = 0usize;
+        while a < HOTBAR_VIS {
+            let mut b = a + 1;
+            while b < HOTBAR_VIS {
+                let ka = HOTBAR[a];
+                let kb = HOTBAR[b];
+                let swap = if ka == AIR {
+                    kb != AIR
+                } else if kb == AIR {
+                    false
+                } else {
+                    crate::block_name(kb).as_bytes() < crate::block_name(ka).as_bytes()
+                };
+                if swap {
+                    HOTBAR[a] = kb;
+                    HOTBAR[b] = ka;
+                }
+                b += 1;
+            }
+            a += 1;
+        }
+        if sel_item != AIR {
+            let mut i = 0;
+            while i < HOTBAR_VIS {
+                if HOTBAR[i] == sel_item {
+                    HOTBAR_SEL = i;
+                    break;
+                }
+                i += 1;
+            }
+        }
+    }
+    crate::mark_world_dirty();
+    sfx::blip();
+}
+
 /// Reset the container cursor onto your pane.
 #[optimize(size)]
 pub fn container_open() {
     unsafe {
         HOLD_T = 0;
+        TRI_HOLD_T = 0;
         CARRY = AIR;
         ONE_ARMED = false;
         BOX_X_CUR = 0;
@@ -275,6 +341,7 @@ fn chest_move(idx: usize, item: u8, m: u16, to_chest: bool) -> u16 {
             CHEST_INV[idx][item as usize] -= m;
             inv_give(item, m);
         }
+        crate::mark_world_dirty();
         sfx::blip();
         m
     }
@@ -346,8 +413,15 @@ pub fn chest_input(idx: usize, pad: ButtonState, previous: ButtonState) {
     if ones > 0 {
         chest_place(idx, !mine, ones);
     }
-    if pressed(button::TRIANGLE) && hand::decide(s, Btn::Triangle) != Act::None {
-        chest_move(idx, item, count, mine);
+    if pressed(button::TRIANGLE) || tri_repeat(pad, previous) {
+        let (z2, item2, count2) = chest_slot(idx);
+        let mine2 = z2 == Zone::Mine;
+        if item2 != AIR
+            && count2 > 0
+            && hand::decide(chest_spot(idx), Btn::Triangle) != Act::None
+        {
+            chest_move(idx, item2, count2, mine2);
+        }
     }
 }
 
@@ -400,6 +474,9 @@ fn furn_fill(idx: usize, item: u8, want: u16) -> u16 {
         }
         moved += 1;
     }
+    if moved > 0 {
+        crate::mark_world_dirty();
+    }
     moved
 }
 
@@ -426,6 +503,7 @@ fn furn_pull(idx: usize, y: usize, want: u16) -> u16 {
                     FURN_PROG[idx] = 0;
                 }
             }
+            crate::mark_world_dirty();
             sfx::blip();
         }
         m
@@ -556,14 +634,21 @@ pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
     if ones > 0 {
         furn_place(idx, zone, ones);
     }
-    if pressed(button::TRIANGLE) {
-        match hand::decide(s, Btn::Triangle) {
+    if pressed(button::TRIANGLE) || tri_repeat(pad, previous) {
+        let (z2, item2, count2) = furnace_slot(idx);
+        match hand::decide(furnace_spot(idx), Btn::Triangle) {
             Act::ToFurnace => {
-                furn_fill(idx, item, count);
-                sfx::blip();
+                if item2 != AIR && count2 > 0 {
+                    furn_fill(idx, item2, count2);
+                    sfx::blip();
+                }
             }
             Act::ToPack => {
-                furn_pull(idx, if zone == Zone::FurnIn { F_IN } else { F_OUT }, count);
+                if z2 == Zone::FurnIn {
+                    furn_pull(idx, F_IN, count2);
+                } else if z2 == Zone::FurnOut {
+                    furn_pull(idx, F_OUT, count2);
+                }
             }
             _ => {}
         }
@@ -780,6 +865,28 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, player: &Player) {
     dim_screen();
     panel(8, 3, 304, 207);
     draw_centered(font, 8, "FURNACE", MC_INK);
+    if inn != AIR {
+        let mut buf = [0u8; 48];
+        let mut n = 0usize;
+        crate::push_bytes(&mut buf, &mut n, b"SMELTING ");
+        crate::push_bytes(&mut buf, &mut n, block_name(inn).as_bytes());
+        crate::push_bytes(&mut buf, &mut n, b" > ");
+        crate::push_bytes(&mut buf, &mut n, block_name(smelt_result(inn)).as_bytes());
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+        ui_text(font, (SCREEN_W as i16 - n as i16 * 8) / 2, 22, line, MC_INK);
+    }
+    if fuel > 0 {
+        let mut buf = [0u8; 40];
+        let mut n = 0usize;
+        crate::push_bytes(&mut buf, &mut n, b"FUEL: ");
+        crate::push_i32(&mut buf, &mut n, (fuel / 2) as i32);
+        if fuel % 2 != 0 {
+            crate::push_bytes(&mut buf, &mut n, b".5");
+        }
+        crate::push_bytes(&mut buf, &mut n, b" SMELTS LEFT");
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+        ui_text(font, 306 - n as i16 * 8, 34, line, GREY);
+    }
     ui_text(font, YOU_X, 43, "YOU", MC_INK);
     ui_text(font, F_SLOT_X - 22, F_IN_Y + 5, "IN", MC_INK);
     let mut mine = [0u8; BLOCK_KINDS];
@@ -1132,7 +1239,7 @@ fn pages(n: usize) -> usize {
 }
 
 #[optimize(size)]
-fn hotbar_slot_of(item: u8) -> Option<usize> {
+pub(crate) fn hotbar_slot_of(item: u8) -> Option<usize> {
     let mut i = 0;
     while i < HOTBAR_VIS {
         if unsafe { HOTBAR[i] } == item {
@@ -1222,6 +1329,7 @@ fn drop_on_hotbar(j: usize, p: &mut Player) {
         HOTBAR[j] = item;
         creative_stack(item);
         CARRY = AIR;
+        crate::mark_world_dirty();
         if occupant != AIR && occupant != item {
             if from_off {
                 p.offhand = occupant;
@@ -1280,6 +1388,10 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
         }
         n = tab_list(unsafe { TAB }, all, &mut list);
         sfx::blip();
+    }
+    if pressed(button::L3) {
+        sort_hotbar();
+        return false;
     }
     if unsafe { ON_PLAYER } {
         player_input(pad, previous, player);
@@ -1373,6 +1485,7 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                     CARRY = AIR;
                 }
                 HOTBAR[cx] = AIR;
+                crate::mark_world_dirty();
                 note("BACK IN THE PACK");
             },
             _ => why_not(hot, item),
@@ -1645,16 +1758,18 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
     if np > 1 {
         hint_item(font, x, 180, "L2R2", PS_KEY, "PAGE");
     }
+    let mut hx = 16;
     if !crate::mode::creative() {
-        hint_item(
+        hx = hint_item(
             font,
-            16,
+            hx,
             192,
             "SEL",
             PS_KEY,
             if all { "SHOW OWNED" } else { "SHOW ALL" },
         );
     }
+    hint_item(font, hx, 192, "L3", PS_KEY, "SORT HOTBAR");
 
     // The live hotbar is the grid's fifth row, drawn over the dimming.
     draw_hotbar(hud_tool(player, AIR));
