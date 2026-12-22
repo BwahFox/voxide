@@ -964,6 +964,7 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
             );
         }
     }
+    ws.edits.compact_air();
     Some(ws)
 }
 
@@ -1194,6 +1195,7 @@ pub fn save_world(
             }
         }
     };
+    ws.edits.compact_air();
     let payload = serialize(ws);
     let name_bytes = world_name(target);
     let name = std::str::from_utf8(&name_bytes).unwrap();
