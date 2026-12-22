@@ -21,6 +21,7 @@ thread_local! {
     static BLASTS: RefCell<Vec<BlastRequest>> = const { RefCell::new(Vec::new()) };
     static FIRE_LIVE: Cell<bool> = const { Cell::new(false) };
     static RAINING: Cell<bool> = const { Cell::new(false) };
+    static DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct CtxGuard {
@@ -75,7 +76,18 @@ pub fn set_block_i32(x: i32, y: i32, z: i32, b: u8) {
     with_world(|w| w.set(w.dim, x, y, z, b));
 }
 
+/// Mark that the live world has changed since its last card save.
+pub fn note_dirty() {
+    DIRTY.with(|d| d.set(true));
+}
+
+/// Take and clear the dirty flag set by shared-module edits or inventory moves.
+pub fn take_dirty() -> bool {
+    DIRTY.with(|d| d.replace(false))
+}
+
 pub fn record_edit(x: i32, y: i32, z: i32, b: u8) -> bool {
+    note_dirty();
     let dim = current_dim();
     let old = with_save(|s| s.edits.get(dim, x, y, z));
     let ok = with_save(|s| s.edits.record(dim, x, y, z, b));

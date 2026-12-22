@@ -64,11 +64,18 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - Left click attack a mob / mine a block (hold), right click use/place/open
   (hold to draw and release a bow), middle click pick block
 - `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
-- `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item
-- `E` inventory and crafting, `Tab` switch pane in chests/furnaces
+- `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item, `Shift+Q` drop the
+  whole held stack, `R` sort the hotbar by name
+- `E` inventory and crafting, `Tab` switch pane in chests/furnaces;
+  `Shift+Enter` moves every stack in the active chest pane (or the whole
+  hotbar into the chest), and inserts a whole matching furnace stack
 - In the inventory: `G` wear best armor, `U` remove armor, `V` cycle weapon,
-  `H` swap off-hand
+  `H` swap off-hand, `R` sort hotbar
 - `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay
+- World list shows mode, world type, difficulty, day, edits, dimension, health
+  and version for the highlighted save, and opens on the last world used
+- Loading a world with unsaved changes (or quitting to desktop) asks for a
+  second Enter; options add LOOK SPEED Y and TOGGLE SPRINT/SNEAK
 
 Implemented on the PC port:
 
@@ -86,7 +93,9 @@ Implemented on the PC port:
 - Crops, saplings/trees, bone meal, fishing and bed sleeping with monster and
   day/night checks.
 - Grass spreads to open dirt touching grass (including diagonals across slopes
-  and steps), matching the PS1 grass growth rule.
+  and steps), matching the PS1 grass growth rule; leaves decay slowly when no
+  wood trunk remains nearby.
+- Fences block jumps for players, mobs and drops (two-block collision column).
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
   mob/wolf/dragon save state and day/night clock.
 - Soundtrack scheduling and the in-game jukebox, using the shared track table

@@ -300,6 +300,7 @@ impl Player {
             self.hotbar_add(item);
         }
         self.inv[item as usize] = self.inv[item as usize].saturating_add(n);
+        crate::shim::note_dirty();
     }
     pub fn inv_take(&mut self, item: u8) -> bool {
         if mode::creative() {
@@ -307,6 +308,7 @@ impl Player {
         }
         if self.inv[item as usize] > 0 {
             self.inv[item as usize] -= 1;
+            crate::shim::note_dirty();
             true
         } else {
             false
@@ -1097,6 +1099,7 @@ pub struct WorldSummary {
     pub dim: u8,
     pub health: i32,
     pub edits: usize,
+    pub flags: u8,
 }
 
 /// List saved worlds on the card (all valid VOXIDE slots).
@@ -1131,6 +1134,7 @@ pub fn worlds(card: &mut CardFile) -> Vec<WorldEntry> {
                         dim: ws.dim,
                         health: ws.player.health,
                         edits: ws.edits.len(),
+                        flags: ws.flags,
                     });
                 }
             }

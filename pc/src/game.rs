@@ -10,7 +10,7 @@ use crate::save::{
     self, Chest, Furnace, Outcome, Player, WorldEntry, WorldSave,
 };
 use crate::sdl::{Event, SC_0, SC_1, SC_9, SC_A, SC_BACKSPACE, SC_C, SC_D, SC_DOWN, SC_E,
-                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_Q, SC_RETURN, SC_RIGHT, SC_S,
+                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_Q, SC_R, SC_RETURN, SC_RIGHT, SC_S,
                  SC_SPACE, SC_TAB, SC_U, SC_UP, SC_V, SC_W};
 use crate::signs::Signs;
 use crate::world::World;
@@ -176,6 +176,13 @@ pub struct Game {
     pub music: crate::music::Music,
     pub music_clock: u64,
     pub jb_sel: usize,
+    // 0.7.0 QOL runtime state (not saved)
+    pub dirty: bool,
+    pub load_armed: bool,
+    pub last_death: Option<(u8, i32, i32, i32)>,
+    pub death_toast_t: u16,
+    pub sprint_latched: bool,
+    pub sneak_latched: bool,
 }
 
 impl Game {
@@ -271,6 +278,12 @@ impl Game {
             music,
             music_clock: 0,
             jb_sel: 0,
+            dirty: false,
+            load_armed: false,
+            last_death: None,
+            death_toast_t: 0,
+            sprint_latched: false,
+            sneak_latched: false,
         };
         g.audio.mixer.set_volume(g.settings.sfx_volume as i32);
         Ok(g)
@@ -298,6 +311,16 @@ impl Game {
         self.toast_t = 140;
     }
 
+    fn key_world_edge(&mut self, sc: i32) {
+        let flags = self.settings.game_flags();
+        if flags & (1 << 5) != 0 && (sc == sdl::SC_LCTRL || sc == sdl::SC_RCTRL) {
+            self.sprint_latched = !self.sprint_latched;
+        }
+        if flags & (1 << 6) != 0 && (sc == sdl::SC_LSHIFT || sc == sdl::SC_RSHIFT) {
+            self.sneak_latched = !self.sneak_latched;
+        }
+    }
+
     // --------------------------------------------------------------------
     // Events
     // --------------------------------------------------------------------
@@ -307,7 +330,10 @@ impl Game {
                 Event::Quit => self.quit = true,
                 Event::Key { sc, down, shift, ctrl } => {
                     if *down {
-                        self.keys.insert(*sc);
+                        let fresh = self.keys.insert(*sc);
+                        if fresh && self.screen == Screen::World {
+                            self.key_world_edge(*sc);
+                        }
                         self.on_key(*sc, *shift, *ctrl);
                     } else {
                         self.keys.remove(sc);
@@ -338,10 +364,16 @@ impl Game {
 
     fn look_mouse(&mut self, dx: i32, dy: i32) {
         let pct = self.settings.look_speed_percent as i32;
+        let pct_y = if self.settings.game_bytes[1] == 0 {
+            100
+        } else {
+            self.settings.game_bytes[1] as i32
+        };
         let inv = self.settings.invert_y();
         let scale = 3.0 * pct as f32 / 100.0;
+        let scale_y = 3.0 * pct_y as f32 / 100.0;
         let yaw_d = dx as f32 * scale;
-        let pitch_d = dy as f32 * scale * if inv { 1.0 } else { -1.0 };
+        let pitch_d = dy as f32 * scale_y * if inv { 1.0 } else { -1.0 };
         let p = &mut self.save.player;
         let y = ((p.yaw as f32 + yaw_d).rem_euclid(4096.0)) as u16;
         p.yaw = y & 0x0FFF;
@@ -432,10 +464,7 @@ impl Game {
                     self.screen = Screen::NewWorld;
                 }
                 1 => {
-                    self.load_entries = save::worlds(&mut self.card);
-                    self.load_sel = 0;
-                    self.load_error = None;
-                    self.screen = Screen::LoadList { from_title: true };
+                    self.open_load_list(true);
                 }
                 2 => {
                     self.settings_sel = 0;
@@ -532,14 +561,25 @@ impl Game {
         let items = 7;
         if sc == SC_UP || sc == SC_W {
             self.menu_sel = (self.menu_sel + items - 1) % items;
+            self.load_armed = false;
+            self.save_msg.clear();
             self.audio.play(self.audio.click());
         } else if sc == SC_DOWN || sc == SC_S {
             self.menu_sel = (self.menu_sel + 1) % items;
+            self.load_armed = false;
+            self.save_msg.clear();
             self.audio.play(self.audio.click());
         } else if sc == SC_ESCAPE {
+            self.load_armed = false;
             self.audio.play(self.audio.click());
             self.screen = Screen::World;
         } else if sc == SC_RETURN || sc == SC_SPACE {
+            if (self.menu_sel == 2 || self.menu_sel == 6) && self.dirty && !self.load_armed {
+                self.load_armed = true;
+                self.save_msg = "UNSAVED CHANGES - PRESS ENTER AGAIN".into();
+                self.audio.play(self.audio.click());
+                return;
+            }
             self.audio.play(self.audio.confirm());
             match self.menu_sel {
                 0 => {
@@ -549,10 +589,7 @@ impl Game {
                     self.save_current(false);
                 }
                 2 => {
-                    self.load_entries = save::worlds(&mut self.card);
-                    self.load_sel = 0;
-                    self.load_error = None;
-                    self.screen = Screen::LoadList { from_title: false };
+                    self.open_load_list(false);
                 }
                 3 => {
                     self.settings_sel = 0;
@@ -589,7 +626,15 @@ impl Game {
             return;
         }
         if sc == SC_Q {
-            self.drop_selected();
+            if self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT) {
+                self.drop_selected_stack();
+            } else {
+                self.drop_selected();
+            }
+            return;
+        }
+        if sc == SC_R {
+            self.sort_hotbar();
             return;
         }
         // 1..9 hotbar
@@ -660,6 +705,7 @@ impl Game {
                         }
                     }
                     if times > 0 {
+                        self.dirty = true;
                         self.audio.play(self.audio.confirm());
                         self.toast = format!("CRAFTED {}", RECIPES[ri].label);
                         self.toast_t = 100;
@@ -668,6 +714,7 @@ impl Game {
             }
             SC_G => {
                 if self.equip_best_armor() {
+                    self.dirty = true;
                     self.audio.play(self.audio.confirm());
                     self.toast = "ARMOR EQUIPPED".into();
                 } else {
@@ -678,18 +725,24 @@ impl Game {
             }
             SC_V => {
                 self.cycle_weapon();
+                self.dirty = true;
                 self.audio.play(self.audio.click());
             }
             SC_H => {
                 self.swap_offhand();
+                self.dirty = true;
                 self.audio.play(self.audio.click());
             }
             SC_U => {
                 if self.take_off_armor() {
+                    self.dirty = true;
                     self.audio.play(self.audio.confirm());
                     self.toast = "ARMOR REMOVED".into();
                 }
                 self.toast_t = 100;
+            }
+            SC_R => {
+                self.sort_hotbar();
             }
             _ => {}
         }
@@ -729,26 +782,67 @@ impl Game {
                 self.audio.play(self.audio.click());
             }
             SC_RETURN | SC_SPACE => {
+                let shift_all = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
                 if self.chest_in_chest {
-                    if let Some(&kind) = chest_kinds.get(self.chest_sel) {
+                    if shift_all {
+                        let mut moved = 0u16;
+                        for k in 0..BLOCK_KINDS {
+                            let count = self.save.chests[idx].inv[k];
+                            if count > 0 && self.save.player.inv[k] < u16::MAX {
+                                self.save.chests[idx].inv[k] = 0;
+                                self.save.player.inv_give(k as u8, count);
+                                moved = moved.saturating_add(count);
+                            }
+                        }
+                        if moved > 0 {
+                            self.dirty = true;
+                            self.audio.play(self.audio.break_snd());
+                            self.toast = format!("TOOK {} ITEMS", moved);
+                            self.toast_t = 90;
+                        }
+                    } else if let Some(&kind) = chest_kinds.get(self.chest_sel) {
                         let count = self.save.chests[idx].inv[kind as usize];
                         if count > 0 && self.save.player.inv[kind as usize] < u16::MAX {
                             self.save.chests[idx].inv[kind as usize] = 0;
                             self.save.player.inv_give(kind, count);
+                            self.dirty = true;
                             self.audio.play(self.audio.break_snd());
                             self.toast = format!("TOOK {} {}", count, blocks::block_name(kind));
                             self.toast_t = 90;
                         }
                     }
+                } else if shift_all {
+                    let mut moved = 0u16;
+                    for j in 0..HOTBAR_VIS {
+                        let item = self.save.player.hotbar[j];
+                        if item == AIR {
+                            continue;
+                        }
+                        let move_n = self.save.player.inv[item as usize];
+                        if move_n == 0 {
+                            continue;
+                        }
+                        let cur = self.save.chests[idx].inv[item as usize];
+                        if cur as u32 + move_n as u32 <= u16::MAX as u32 {
+                            self.save.chests[idx].inv[item as usize] = cur + move_n;
+                            if !mode::creative() {
+                                self.save.player.inv[item as usize] = 0;
+                            }
+                            moved = moved.saturating_add(move_n);
+                        }
+                    }
+                    if moved > 0 {
+                        self.save.player.hotbar_sync();
+                        self.dirty = true;
+                        self.audio.play(self.audio.place_snd());
+                        self.toast = format!("PUT {} ITEMS", moved);
+                        self.toast_t = 90;
+                    }
                 } else {
                     let s = self.save.player.hotbar_sel;
                     let item = self.save.player.hotbar[s];
                     if item != AIR && self.save.player.inv[item as usize] > 0 {
-                        let move_n = if mode::creative() {
-                            self.save.player.inv[item as usize]
-                        } else {
-                            self.save.player.inv[item as usize]
-                        };
+                        let move_n = self.save.player.inv[item as usize];
                         let cur = self.save.chests[idx].inv[item as usize];
                         if cur as u32 + move_n as u32 <= u16::MAX as u32 {
                             self.save.chests[idx].inv[item as usize] = cur + move_n;
@@ -756,6 +850,7 @@ impl Game {
                                 self.save.player.inv[item as usize] = 0;
                             }
                             self.save.player.hotbar_sync();
+                            self.dirty = true;
                             self.audio.play(self.audio.place_snd());
                             self.toast = format!("PUT {} {}", move_n, blocks::block_name(item));
                             self.toast_t = 90;
@@ -799,6 +894,7 @@ impl Game {
             }
             SC_RETURN | SC_SPACE => {
                 let sel = self.save.player.selected;
+                let shift_all = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
                 let f = &mut self.save.furnaces[idx];
                 if f.output_n > 0 && f.output != AIR {
                     let out = f.output;
@@ -816,25 +912,44 @@ impl Game {
                     self.toast_t = 90;
                     f.output = AIR;
                     f.output_n = 0;
+                    self.dirty = true;
                     self.audio.play(self.audio.confirm());
                 } else if sel != AIR && self.save.player.inv[sel as usize] > 0 {
                     let smelt = furnace_smelt_result(sel) != AIR;
                     let fuel = furnace_fuel_smelts(sel) > 0;
-                    if smelt
-                        && (f.input == AIR || f.input == sel)
-                        && f.input_n < 64
-                    {
+                    if smelt && (f.input == AIR || f.input == sel) && f.input_n < 64 {
+                        let want = if shift_all {
+                            self.save.player.inv[sel as usize]
+                        } else {
+                            1
+                        };
+                        let n = want.min(64 - f.input_n);
+                        for _ in 0..n {
+                            self.save.player.inv_take(sel);
+                        }
                         f.input = sel;
-                        f.input_n += 1;
-                        self.save.player.inv_take(sel);
+                        f.input_n += n;
                         self.save.player.hotbar_sync();
-                        self.audio.play(self.audio.place_snd());
+                        if n > 0 {
+                            self.dirty = true;
+                            self.audio.play(self.audio.place_snd());
+                        }
                     } else if fuel {
                         let add = furnace_fuel_smelts(sel);
-                        if f.fuel <= u16::MAX - add {
+                        let want = if shift_all {
+                            self.save.player.inv[sel as usize].min(64)
+                        } else {
+                            1
+                        };
+                        let mut done = 0;
+                        while done < want && f.fuel <= u16::MAX - add {
                             f.fuel += add;
                             self.save.player.inv_take(sel);
+                            done += 1;
+                        }
+                        if done > 0 {
                             self.save.player.hotbar_sync();
+                            self.dirty = true;
                             self.audio.play(self.audio.place_snd());
                         }
                     } else {
@@ -888,7 +1003,7 @@ impl Game {
     // --------------------------------------------------------------------
     // Settings keys
     // --------------------------------------------------------------------
-    const SETTINGS_ROWS: usize = 9;
+    const SETTINGS_ROWS: usize = 12;
     fn key_settings(&mut self, sc: i32, from_title: bool) {
         let n = Self::SETTINGS_ROWS;
         if sc == SC_UP || sc == SC_W {
@@ -903,11 +1018,11 @@ impl Game {
             self.audio.play(self.audio.click());
         } else if sc == SC_RETURN || sc == SC_SPACE {
             match self.settings_sel {
-                7 => {
+                10 => {
                     self.save_settings(false);
                     self.audio.play(self.audio.confirm());
                 }
-                8 => {
+                11 => {
                     self.audio.play(self.audio.click());
                     self.screen = if from_title {
                         Screen::Title
@@ -965,6 +1080,23 @@ impl Game {
             6 => {
                 let on = self.settings.game_flags() & (1 << 3) != 0;
                 self.settings.set_game_flag(1 << 3, !on);
+            }
+            7 => {
+                let cur = if self.settings.game_bytes[1] == 0 {
+                    100
+                } else {
+                    self.settings.game_bytes[1] as i16
+                };
+                let v = (cur + dir as i16 * 5).clamp(25, 200) as u8;
+                self.settings.game_bytes[1] = v;
+            }
+            8 => {
+                let on = self.settings.game_flags() & (1 << 5) != 0;
+                self.settings.set_game_flag(1 << 5, !on);
+            }
+            9 => {
+                let on = self.settings.game_flags() & (1 << 6) != 0;
+                self.settings.set_game_flag(1 << 6, !on);
             }
             _ => {}
         }
@@ -1088,6 +1220,11 @@ impl Game {
         self.owned = false;
         self.save_format_ok = false;
         self.load_error = None;
+        self.dirty = false;
+        self.load_armed = false;
+        self.last_death = None;
+        self.sprint_latched = false;
+        self.sneak_latched = false;
         self.screen = Screen::World;
         self.reset_runtime_pos();
         self.reset_world_systems(true);
@@ -1095,6 +1232,34 @@ impl Game {
         self.toast = "NEW WORLD".into();
         self.toast_t = 120;
         self.audio.play(self.audio.confirm());
+    }
+
+    fn unstuck_player(&mut self) {
+        let mut guard = 0;
+        while self
+            .world
+            .aabb_collides(self.save.player.x, self.save.player.y, self.save.player.z)
+            && self.save.player.y < crate::world::CH * BLOCK
+            && guard < crate::world::CH
+        {
+            self.save.player.y += BLOCK;
+            guard += 1;
+        }
+        if guard > 0 {
+            self.save.player.vy = 0;
+            self.save.player.fall_peak = self.save.player.y;
+        }
+    }
+
+    fn open_load_list(&mut self, from_title: bool) {
+        self.load_entries = save::worlds(&mut self.card);
+        self.load_sel = self
+            .cur_slot
+            .and_then(|slot| self.load_entries.iter().position(|e| e.slot == slot))
+            .unwrap_or(0);
+        self.load_error = None;
+        self.load_armed = false;
+        self.screen = Screen::LoadList { from_title };
     }
 
     fn reset_runtime_pos(&mut self) {
@@ -1171,6 +1336,8 @@ impl Game {
                 self.owned = true;
                 self.save_format_ok = false;
                 self.save_msg = "SAVED".into();
+                self.dirty = false;
+                self.load_armed = false;
                 self.toast("SAVED");
                 true
             }
@@ -1214,10 +1381,17 @@ impl Game {
         self.cur_slot = Some(slot);
         self.owned = true;
         self.save_format_ok = false;
+        self.unstuck_player();
         self.screen = Screen::World;
         self.reset_runtime_pos();
         self.save.player.pitch = self.save.player.pitch.clamp(-1024, 1024);
         self.reset_world_systems(false);
+        self.dirty = false;
+        self.load_armed = false;
+        self.last_death = None;
+        self.sprint_latched = false;
+        self.sneak_latched = false;
+        let _ = crate::shim::take_dirty();
         self.music.enter_world(&mut self.audio, self.music_clock);
         self.toast = "LOADED".into();
         self.toast_t = 120;
@@ -1360,7 +1534,103 @@ impl Game {
             let _ = (fy,);
             self.toast = format!("DROPPED {}", blocks::block_name(sel));
             self.toast_t = 70;
+            self.dirty = true;
         }
+    }
+
+    fn drop_selected_stack(&mut self) {
+        let sel = self.save.player.selected;
+        if sel == AIR || mode::creative() {
+            return;
+        }
+        let n = self.save.player.inv[sel as usize];
+        if n == 0 {
+            return;
+        }
+        self.save.player.inv[sel as usize] = 0;
+        self.save.player.hotbar_sync();
+        let (fx, fy, fz) = self.camera_forward_q12();
+        let p = &self.save.player;
+        self.sim.spawn_drop(
+            p.x + fx / 2,
+            p.y + EYE_HEIGHT,
+            p.z + fz / 2,
+            sel,
+            n,
+            self.game_tick as u32,
+        );
+        let _ = (fy,);
+        self.toast = format!("DROPPED {} x{}", blocks::block_name(sel), n);
+        self.toast_t = 70;
+        self.dirty = true;
+    }
+
+    /// Quick sort the hotbar by item name, keeping the selected item selected.
+    fn sort_hotbar(&mut self) {
+        let p = &mut self.save.player;
+        let sel_item = p.hotbar[p.hotbar_sel];
+        for a in 0..HOTBAR_VIS {
+            for b in (a + 1)..HOTBAR_VIS {
+                let ka = p.hotbar[a];
+                let kb = p.hotbar[b];
+                let swap = if ka == AIR {
+                    kb != AIR
+                } else if kb == AIR {
+                    false
+                } else {
+                    blocks::block_name(kb).as_bytes() < blocks::block_name(ka).as_bytes()
+                };
+                if swap {
+                    p.hotbar[a] = kb;
+                    p.hotbar[b] = ka;
+                }
+            }
+        }
+        if sel_item != AIR {
+            if let Some(i) = p.hotbar.iter().position(|&s| s == sel_item) {
+                p.hotbar_sel = i;
+            }
+        }
+        p.hotbar_sync();
+        self.dirty = true;
+        self.audio.play(self.audio.click());
+    }
+
+    fn pick_block(&mut self) {
+        if !self.pick.hit {
+            return;
+        }
+        let block = self
+            .world
+            .get(self.world.dim, self.pick.bx, self.pick.by, self.pick.bz);
+        if block == AIR {
+            return;
+        }
+        let item = match kind_of(block) {
+            crate::WHEAT | crate::WHEAT_RIPE | crate::TALL_GRASS => crate::SEEDS,
+            crate::PISTON_HEAD => crate::PISTON,
+            k => k,
+        };
+        if item == AIR || !blocks::holdable(item) {
+            return;
+        }
+        if mode::creative() {
+            if self.save.player.inv[item as usize] == 0 {
+                self.save.player.inv[item as usize] = 64;
+            }
+        } else if self.save.player.inv[item as usize] == 0 {
+            self.audio.play(self.audio.click());
+            return;
+        }
+        if let Some(j) = self.save.player.hotbar.iter().position(|&s| s == item) {
+            self.select_hotbar(j);
+        } else {
+            let s = self.save.player.hotbar_sel;
+            self.save.player.hotbar[s] = item;
+            self.save.player.hotbar_sync();
+        }
+        self.save.player.attack_t = 0;
+        self.audio.play(self.audio.click());
     }
 
     // --------------------------------------------------------------------
@@ -1441,9 +1711,19 @@ impl Game {
         let (sy, cy) = yaw_rad.sin_cos();
         let fwd = (self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32;
         let strafe = (self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32;
-        let sneak = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
+        let flags = self.settings.game_flags();
+        let sneak_held = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
+        let sneak = if flags & (1 << 6) != 0 {
+            self.sneak_latched
+        } else {
+            self.sneak_latched = false;
+            sneak_held
+        };
         self.save.player.sneaking = sneak && !self.save.player.fly;
         let ctrl_sprint = self.key_held(sdl::SC_LCTRL) || self.key_held(sdl::SC_RCTRL);
+        if flags & (1 << 5) == 0 {
+            self.sprint_latched = false;
+        }
         // double-tap forward sprint
         let fwd_down = fwd > 0.5;
         if fwd_down && !self.was_fwd {
@@ -1453,7 +1733,12 @@ impl Game {
         if self.sprint_tap > 0 {
             self.sprint_tap -= 1;
         }
-        let mut sprint = ctrl_sprint || (fwd_down && self.sprint_tap > 0 && false);
+        let latch = if flags & (1 << 5) != 0 {
+            self.sprint_latched
+        } else {
+            ctrl_sprint
+        };
+        let mut sprint = latch || (fwd_down && self.sprint_tap > 0 && false);
         if !fwd_down {
             sprint = false;
         }
@@ -1603,6 +1888,10 @@ impl Game {
                 4.5 * BLOCK as f32,
             )
             .unwrap_or(Pick::NONE);
+        let middle_pressed = self.mouse[2] && !self.mouse_prev[2];
+        if middle_pressed {
+            self.pick_block();
+        }
 
         // --- mob crosshair target / attack / bow ---
         let p_yaw = self.save.player.yaw;
@@ -1731,6 +2020,13 @@ impl Game {
         // Environmental survival (hunger, lava/fire/drowning/cactus, potions).
         self.update_survival(sprint, move_dist);
         if self.save.player.health <= 0 && self.screen != Screen::Dead {
+            let p = &self.save.player;
+            self.last_death = Some((
+                self.world.dim,
+                crate::world_to_block_x(p.x),
+                crate::world_to_block_y(p.y),
+                crate::world_to_block_z(p.z),
+            ));
             self.screen = Screen::Dead;
             self.audio.play(9);
         }
@@ -1758,6 +2054,9 @@ impl Game {
             }
         } else {
             self.fish_t = 0;
+        }
+        if crate::shim::take_dirty() {
+            self.dirty = true;
         }
         self.drain_sounds();
         self.mouse_prev = self.mouse;
@@ -1863,10 +2162,18 @@ impl Game {
         p.eff_fire = 0;
         crate::sleep::cancel();
         crate::bow::reset();
+        self.unstuck_player();
         self.reset_runtime_pos();
+        self.sprint_latched = false;
+        self.sneak_latched = false;
         self.screen = Screen::World;
-        self.toast = "RESPAWNED".into();
-        self.toast_t = 100;
+        self.dirty = true;
+        self.toast = if let Some((_, dx, dy, dz)) = self.last_death {
+            format!("RESPAWNED - DIED AT {} {} {}", dx, dy, dz)
+        } else {
+            "RESPAWNED".into()
+        };
+        self.toast_t = 160;
     }
 
     fn tick_mining(&mut self) {
@@ -1927,6 +2234,11 @@ impl Game {
         true
     }
 
+    fn record_edit(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+        self.dirty = true;
+        self.save.edits.record(dim, x, y, z, b)
+    }
+
     fn record_set(&mut self, x: i32, y: i32, z: i32, b: u8) -> bool {
         let dim = self.world.dim;
         if !self.edit_ok(dim, x, y, z) {
@@ -1934,7 +2246,7 @@ impl Game {
         }
         let old = self.world.get(dim, x, y, z);
         self.world.set(dim, x, y, z, b);
-        let ok = self.save.edits.record(dim, x, y, z, b);
+        let ok = self.record_edit(dim, x, y, z, b);
         if let Some(ob) = self.save.edits.get(dim, x, y, z) {
             let _ = ob;
         }
@@ -1956,6 +2268,7 @@ impl Game {
         if b == AIR || blocks::block_hardness100(b) < 0 {
             return;
         }
+        self.dirty = true;
         let k = kind_of(b);
         let harvest = blocks::can_harvest(&self.save.player, b);
         let seed = (x ^ y ^ z) as u32;
@@ -2003,7 +2316,7 @@ impl Game {
             let other_y = if bstate::door_upper(b) { y - 1 } else { y + 1 };
             if bstate::is_door(self.world.get(dim, x, other_y, z)) {
                 self.world.set(dim, x, other_y, z, AIR);
-                let _ = self.save.edits.record(dim, x, other_y, z, AIR);
+                let _ = self.record_edit(dim, x, other_y, z, AIR);
                 self.sim.note_block(x, other_y, z, AIR);
             }
         } else if bstate::is_bed(b) {
@@ -2016,7 +2329,7 @@ impl Game {
             };
             if bstate::is_bed(self.world.get(dim, x + ox, y, z + oz)) {
                 self.world.set(dim, x + ox, y, z + oz, AIR);
-                let _ = self.save.edits.record(dim, x + ox, y, z + oz, AIR);
+                let _ = self.record_edit(dim, x + ox, y, z + oz, AIR);
                 self.sim.note_block(x + ox, y, z + oz, AIR);
             }
         } else if k == CHEST {
@@ -2056,7 +2369,7 @@ impl Game {
             self.save.signs.free_slot(bstate::sign_slot(b));
         }
         self.world.set(dim, x, y, z, AIR);
-        let _ = self.save.edits.record(dim, x, y, z, AIR);
+        let _ = self.record_edit(dim, x, y, z, AIR);
         self.sim.note_block(x, y, z, AIR);
         self.sim.redstone.mark_dirty();
         {
@@ -2180,8 +2493,8 @@ impl Game {
                 let nu = bstate::door(true, of, open);
                 self.world.set(dim, pick.bx, lower_y, pick.bz, nl);
                 self.world.set(dim, pick.bx, lower_y + 1, pick.bz, nu);
-                let _ = self.save.edits.record(dim, pick.bx, lower_y, pick.bz, nl);
-                let _ = self.save.edits.record(dim, pick.bx, lower_y + 1, pick.bz, nu);
+                let _ = self.record_edit(dim, pick.bx, lower_y, pick.bz, nl);
+                let _ = self.record_edit(dim, pick.bx, lower_y + 1, pick.bz, nu);
                 self.audio.play(10);
                 return;
             }
@@ -2753,6 +3066,7 @@ impl Game {
                 }
                 f.output = result;
                 f.output_n += 1;
+                self.dirty = true;
             }
         }
     }
@@ -2862,7 +3176,12 @@ impl Game {
                 }
                 if broke {
                     self.save.player.inv_take(item);
+                    self.toast = "ITEM BROKE".into();
+                    self.toast_t = 100;
                     self.audio.play(7);
+                } else if self.save.player.item_dur[k] <= 2 {
+                    self.toast = "ITEM ALMOST BROKEN".into();
+                    self.toast_t = 100;
                 }
                 return;
             }
@@ -2883,10 +3202,12 @@ impl Game {
             crate::TOOL_SHOVEL => 2,
             _ => 3,
         };
+        let max = TOOL_DUR[tier as usize];
         let d = &mut self.save.player.tool_dur[slot];
-        if *d == 0 || *d > TOOL_DUR[tier as usize] {
-            *d = TOOL_DUR[tier as usize];
+        if *d == 0 || *d > max {
+            *d = max;
         }
+        let before = *d;
         *d = d.saturating_sub(uses);
         if *d == 0 {
             match class {
@@ -2898,6 +3219,12 @@ impl Game {
             self.toast = "TOOL BROKE".into();
             self.toast_t = 100;
             self.audio.play(7);
+        } else {
+            let warn = (max / 10).max(4);
+            if before > warn && *d <= warn {
+                self.toast = "TOOL ALMOST BROKEN".into();
+                self.toast_t = 100;
+            }
         }
     }
 
@@ -3126,7 +3453,10 @@ impl Game {
             p.vy = 0;
             p.fall_peak = p.y;
         }
+        self.unstuck_player();
         self.reset_runtime_pos();
+        self.sprint_latched = false;
+        self.sneak_latched = false;
         self.sim.portal_dwell = 0;
         self.sim.portal_immune = 1;
         {
@@ -3148,7 +3478,7 @@ impl Game {
         let mut put = |x: i32, y: i32, z: i32, b: u8, always: bool| {
             if always || self.world.get(dim, x, y, z) != b {
                 self.world.set(dim, x, y, z, b);
-                let _ = self.save.edits.record(dim, x, y, z, b);
+                let _ = self.record_edit(dim, x, y, z, b);
             }
         };
         for dx in -2..=3 {
@@ -3719,42 +4049,57 @@ impl Game {
             fb.text_centered(100, "NO SAVES ON THIS CARD", (0x50, 0x20, 0x20), 1);
         } else {
             let n = self.load_entries.len();
-            let start = if n <= 9 {
+            let vis = 8usize;
+            let start = if n <= vis {
                 0
             } else {
-                self.load_sel.saturating_sub(4).min(n - 9)
+                self.load_sel.saturating_sub(3).min(n - vis)
             };
-            for row in 0..9 {
+            for row in 0..vis {
                 let i = start + row;
                 let Some(e) = self.load_entries.get(i) else { break };
-                let y = 44 + row as i32 * 16;
+                let y = 42 + row as i32 * 15;
                 let sel = i == self.load_sel;
                 if sel {
-                    fb.fill_rect(22, y - 2, 276, 14, render::rgb(0x55, 0x66, 0x99));
+                    fb.fill_rect(22, y - 2, 276, 13, render::rgb(0x55, 0x66, 0x99));
                 }
                 let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
                 let name = save::clean_name_str(&e.name);
-                let info = match e.summary {
-                    Some(s) => format!(
-                        "SLOT {:02}  {} BLKS  V{}  DIM{}  EDITS {}  HP {}",
-                        e.slot + 1,
-                        e.blocks,
-                        s.version,
-                        s.dim,
-                        s.edits,
-                        s.health
-                    ),
-                    None => format!("SLOT {:02}  {} BLKS  UNREADABLE", e.slot + 1, e.blocks),
+                let mode = match e.summary {
+                    Some(s) if s.flags & 1 != 0 => "CREATIVE",
+                    Some(_) => "SURVIVAL",
+                    None => "UNREADABLE",
                 };
-                fb.text_plain(26, y, &format!("{:10}", name), c, 1);
-                fb.text_plain(112, y, &info, c, 1);
+                let line = format!("{:02} {:10} {:3} BLKS  {}", e.slot + 1, name, e.blocks, mode);
+                fb.text_plain(26, y, &line, c, 1);
             }
-            if n > 9 {
-                fb.text_plain(250, 36, &format!("{}/{}", self.load_sel + 1, n), (0x30, 0x30, 0x40), 1);
+            if n > vis {
+                fb.text_plain(250, 38, &format!("{}/{}", self.load_sel + 1, n), (0x30, 0x30, 0x40), 1);
+            }
+            if let Some(e) = self.load_entries.get(self.load_sel) {
+                if let Some(sm) = e.summary {
+                    let mode = if sm.flags & 1 != 0 { "CREATIVE" } else { "SURVIVAL" };
+                    let ty = if sm.flags & 2 != 0 { "FLAT" } else { "NORMAL WORLD" };
+                    let diff = if sm.flags & 4 != 0 { "PEACEFUL" } else { "NORMAL" };
+                    let dim = match sm.dim {
+                        1 => "INFERNO",
+                        2 => "VOID",
+                        _ => "OVERWORLD",
+                    };
+                    fb.text_centered(166, &format!("{}  {}  {}", mode, ty, diff), (0x28, 0x28, 0x30), 1);
+                    fb.text_centered(178, &format!(
+                        "DAY {}  EDITS {}  {}  HP {}  V{}",
+                        sm.day / DAY_LEN,
+                        sm.edits,
+                        dim,
+                        sm.health,
+                        sm.version
+                    ), (0x28, 0x28, 0x30), 1);
+                }
             }
         }
         if let Some(err) = &self.load_error {
-            fb.text_centered(184, err, (0xB0, 0x20, 0x20), 1);
+            fb.text_centered(194, err, (0xB0, 0x20, 0x20), 1);
         }
         fb.text(20, 214, "W/S: SELECT   ENTER: LOAD   ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
     }
@@ -3770,32 +4115,46 @@ impl Game {
             2 => "80%",
             _ => "75%",
         };
+        let look_y = if self.settings.game_bytes[1] == 0 {
+            100
+        } else {
+            self.settings.game_bytes[1]
+        };
         let rows = [
             format!("BRIGHTNESS: {}", self.settings.brightness.label().as_str()),
             format!("UI SAFE AREA: {}", safe),
             format!("MUSIC VOLUME: {}%", self.settings.music_volume),
             format!("SFX VOLUME: {}%", self.settings.sfx_volume),
-            format!("LOOK SPEED: {}%", self.settings.look_speed_percent),
+            format!("LOOK SPEED X: {}%", self.settings.look_speed_percent),
             format!("INVERT LOOK Y: {}", if self.settings.invert_y() { "ON" } else { "OFF" }),
             format!(
                 "VIEW BOBBING: {}",
                 if self.settings.game_flags() & (1 << 3) != 0 { "ON" } else { "OFF" }
             ),
+            format!("LOOK SPEED Y: {}%", look_y),
+            format!(
+                "TOGGLE SPRINT: {}",
+                if self.settings.game_flags() & (1 << 5) != 0 { "ON" } else { "OFF" }
+            ),
+            format!(
+                "TOGGLE SNEAK: {}",
+                if self.settings.game_flags() & (1 << 6) != 0 { "ON" } else { "OFF" }
+            ),
             "SAVE SETTINGS".to_string(),
             "BACK".to_string(),
         ];
         for (i, s) in rows.iter().enumerate() {
-            let y = 42 + i as i32 * 16;
+            let y = 40 + i as i32 * 12;
             let sel = i == self.settings_sel;
             if sel {
-                fb.fill_rect(28, y - 2, 264, 14, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(28, y - 2, 264, 11, render::rgb(0x55, 0x66, 0x99));
             }
             let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
             fb.text_plain(36, y, s, c, 1);
         }
         fb.text_plain(
             28,
-            172,
+            186,
             &format!(
                 "{}  {}",
                 self.settings_msg,
@@ -3823,7 +4182,8 @@ impl Game {
             "1-9 / WHEEL ..... HOTBAR SLOT",
             "E ............... INVENTORY & CRAFTING",
             "  IN INVENTORY .. G/U ARMOR  V WEAPON  H OFFHAND",
-            "Q ............... DROP ONE ITEM",
+            "Q ............... DROP ONE (SHIFT+Q: STACK)",
+            "R ............... SORT HOTBAR",
             "F3 .............. TOGGLE DEBUG INFO",
             "TAB ............. SWITCH PANE IN CONTAINERS",
             "ESC ............. PAUSE / BACK",
@@ -4254,8 +4614,15 @@ impl Game {
         }
         fb.text_plain(
             px + 10,
-            py + ph - 30,
-            "TAB: SWITCH PANE   W/S: SELECT   ENTER: TRANSFER STACK   ESC: CLOSE",
+            py + ph - 32,
+            "TAB: PANE  W/S: SELECT  ESC: CLOSE",
+            (0x28, 0x28, 0x30),
+            1,
+        );
+        fb.text_plain(
+            px + 10,
+            py + ph - 20,
+            "ENTER: STACK   SHIFT+ENTER: ALL",
             (0x28, 0x28, 0x30),
             1,
         );
@@ -4275,14 +4642,35 @@ impl Game {
         fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
         fb.text(px + 10, py + 8, "FURNACE", (0x20, 0x20, 0x30), 1);
         if let Some(f) = self.save.furnaces.get(idx) {
+            let head = if f.input != AIR {
+                format!(
+                    "SMELTING {} > {}",
+                    blocks::block_name(f.input),
+                    blocks::block_name(furnace_smelt_result(f.input))
+                )
+            } else {
+                "EMPTY".to_string()
+            };
+            fb.text_plain(px + 10, py + 20, &head, (0x28, 0x28, 0x30), 1);
             fb.text_plain(px + 14, py + 30, "INPUT", (0x28, 0x28, 0x30), 1);
             if f.input != AIR {
                 fb.draw_tile(cache, blocks::icon_tile(f.input), px + 14, py + 42, 1, (128, 128, 128));
                 fb.text_plain(px + 34, py + 46, &format!("{} x{}", blocks::block_name(f.input), f.input_n), (0x28, 0x28, 0x30), 1);
             }
             fb.text_plain(px + 100, py + 30, "FUEL", (0x28, 0x28, 0x30), 1);
-            fb.text_plain(px + 100, py + 46, &format!("{} HALF-SMELTS", f.fuel), (0x28, 0x28, 0x30), 1);
-            fb.text_plain(px + 100, py + 62, &format!("PROGRESS {}", f.progress), (0x28, 0x28, 0x30), 1);
+            let fuel_txt = if f.fuel % 2 == 0 {
+                format!("{} SMELTS", f.fuel / 2)
+            } else {
+                format!("{}.5 SMELTS", f.fuel / 2)
+            };
+            fb.text_plain(px + 100, py + 46, &fuel_txt, (0x28, 0x28, 0x30), 1);
+            fb.text_plain(
+                px + 100,
+                py + 62,
+                &format!("PROGRESS {}%", f.progress as u32 * 100 / 600),
+                (0x28, 0x28, 0x30),
+                1,
+            );
             fb.text_plain(px + 14, py + 84, "OUTPUT", (0x28, 0x28, 0x30), 1);
             if f.output != AIR {
                 fb.draw_tile(cache, blocks::icon_tile(f.output), px + 14, py + 96, 1, (128, 128, 128));
@@ -4371,7 +4759,10 @@ impl Game {
     fn draw_dead(&mut self, fb: &mut Fb) {
         fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(120, 0, 0), 0.55);
         fb.text_centered(96, "YOU DIED", (0xFF, 0xE0, 0xE0), 3);
-        fb.text_centered(140, "ENTER / SPACE: RESPAWN", (0xFF, 0xFF, 0xFF), 1);
+        if let Some((_, dx, dy, dz)) = self.last_death {
+            fb.text_centered(132, &format!("DIED AT {} {} {}", dx, dy, dz), (0xFF, 0xE0, 0x90), 1);
+        }
+        fb.text_centered(150, "ENTER / SPACE: RESPAWN", (0xFF, 0xFF, 0xFF), 1);
     }
 }
 
@@ -4821,6 +5212,27 @@ mod tests {
         h.load_slot(0).unwrap();
         assert!(mode::creative() && mode::flat() && mode::peaceful());
         assert_eq!(h.save.seed, 1234);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn fence_collision_blocks_jumping_entities() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("fence");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let (bx, bz) = (8, 8);
+        let sy = g.world.surface_y(0, bx, bz);
+        g.world.set(0, bx, sy, bz, crate::FENCE);
+        let x = bx * BLOCK + 32;
+        let z = bz * BLOCK + 32;
+        let base = sy * BLOCK;
+        // Standing in the fence cell and partway through even a mob's 1.5-block
+        // hop both collide; only clearing two full blocks gets over it.
+        assert!(g.world.aabb_collides(x, base, z));
+        assert!(g.world.aabb_collides(x, base + 100, z));
+        assert!(!g.world.aabb_collides(x, base + 2 * BLOCK + 1, z));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

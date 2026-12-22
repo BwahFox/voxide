@@ -193,25 +193,34 @@ impl World {
         let bz0 = world_to_block_z(cz - halfw);
         let bz1 = world_to_block_z(cz + halfw);
         for bx in bx0..=bx1 {
-            for by in by0..=by1 {
+            // One extra layer below: fences keep a 1.5-block (here 2-block)
+            // collision column so no entity can hop over them.
+            for by in (by0 - 1)..=by1 {
                 for bz in bz0..=bz1 {
                     let b = self.get(self.dim, bx, by, bz);
                     if b == AIR {
                         continue;
                     }
-                    match shape::solid(b) {
-                        shape::Solid::No => {}
-                        shape::Solid::Parts => {
-                            if shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height) {
-                                return true;
-                            }
+                    if kind_of(b) == crate::FENCE {
+                        let top = (by + 2) * BLOCK;
+                        if feet < top && feet + height > by * BLOCK {
+                            return true;
                         }
-                        shape::Solid::Full => {
-                            if !crate::is_water(b)
-                                && !crate::is_lava(b)
-                                && !blocks::is_cross_plant(b)
-                            {
-                                return true;
+                    } else if by >= by0 {
+                        match shape::solid(b) {
+                            shape::Solid::No => {}
+                            shape::Solid::Parts => {
+                                if shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height) {
+                                    return true;
+                                }
+                            }
+                            shape::Solid::Full => {
+                                if !crate::is_water(b)
+                                    && !crate::is_lava(b)
+                                    && !blocks::is_cross_plant(b)
+                                {
+                                    return true;
+                                }
                             }
                         }
                     }

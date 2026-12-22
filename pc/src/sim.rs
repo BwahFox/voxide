@@ -767,7 +767,17 @@ impl Sim {
             let ly = (idx >> 8) as i32;
             let wx = cx * 16 + lx;
             let wz = cz * 16 + lz;
-            if shim::get_block_i32(wx, ly, wz) != crate::DIRT {
+            let cur = shim::get_block_i32(wx, ly, wz);
+            if cur == crate::LEAVES {
+                // Leaves far from any trunk slowly decay once their tree is gone.
+                if self.rand() % 20 == 0 && !self.has_wood_nearby(wx, ly, wz) {
+                    if shim::record_edit(wx, ly, wz, crate::AIR) {
+                        shim::set_block_i32(wx, ly, wz, crate::AIR);
+                    }
+                }
+                continue;
+            }
+            if cur != crate::DIRT {
                 continue;
             }
             let above = shim::get_block_i32(wx, ly + 1, wz);
@@ -793,6 +803,19 @@ impl Sim {
                 }
             }
         }
+    }
+
+    fn has_wood_nearby(&self, wx: i32, wy: i32, wz: i32) -> bool {
+        for dy in -5..=1 {
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    if shim::get_block_i32(wx + dx, wy + dy, wz + dz) == crate::WOOD {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn grow_tree(&mut self, wx: i32, wy: i32, wz: i32) {
