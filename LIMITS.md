@@ -18,7 +18,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.6.1 (world-coordinate edit boxes, AO pool 384) | 17,960 B |
 | 0.6.2 (grass growth, no spawn pocket carve) | 19,752 B |
 | 0.7.0 (QOL features, refreshed PGO) | 34,088 B |
-| 0.7.1 unreleased (diagonal line edits, v23) | 30,760 B |
+| 0.7.1 unreleased (diagonal line edits, v23) | 17,128 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the

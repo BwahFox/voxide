@@ -83,7 +83,7 @@ chunk-local table, and the 6-byte card record grows `BUF`/`JOB` by about 8.6 KB
 in the worst case. To fit the PS1 image, `MAX_AO_QUADS` was trimmed from 640 to
 384, recovering 28,672 B (2 arenas x 256 quads x 56 B). The 0.7.1 line flag
 adds 4 KiB; with the refreshed PGO profile/layout the 0.7.1 shipping link
-leaves 30,760 B free. Faces past the 384-quad AO budget draw
+leaves 17,128 B free. Faces past the 384-quad AO budget draw
 flat, so dense lit scenes lose more per-vertex AO than with 640; `MAX_FACES`
 stays 3000.
 

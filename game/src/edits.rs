@@ -1424,8 +1424,9 @@ impl Edits {
         if !self.placement_fits(dim, None, &[cell]) {
             return false;
         }
-        let at = self.insert_sorted(dim, &cell);
-        let _ = self.merge_at(dim, at);
+        // try_grow_box / try_grow_line already checked every face and
+        // diagonal neighbour that could merge with this lone cell.
+        let _ = self.insert_sorted(dim, &cell);
         true
     }
 
