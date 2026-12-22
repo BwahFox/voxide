@@ -4019,7 +4019,7 @@ fn main() {
                 } && repeats_when_held(player.selected);
                 let mut used = false;
                 if use_pressed {
-                    used = mob_interact(target);
+                    used = mob_interact(target, player.selected);
                 }
                 if !used && use_pressed && pick.hit && !player.sneaking {
                     let tb = get_block_i32(pick.bx, pick.by, pick.bz);
@@ -8726,7 +8726,8 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         // wide. Ours was a cube, which is most of why every quadruped read as a
         // coloured box rather than an animal. Stretch along the facing axis.
         let (long_x, long_z) = (hw + fx.abs() * hw / 2, hw + fz.abs() * hw / 2);
-        if legs {
+        let sitting = m.sit;
+        if legs && !sitting {
             // Diagonal pairs, as Java trots them.
             let s1 = gait(m.walk, hw / 2, false);
             let s2 = gait(m.walk, hw / 2, true);
@@ -8749,10 +8750,10 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             leg(x - sx, z + long_z - lw, s2, count);
             leg(x + sx, z + long_z - lw, s1, count);
         }
-        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y0 = if legs && !sitting { y + leg_h } else { y };
         // Head no longer as tall as the whole body, and placed on the FACING
-        // side rather than hard-coded to +Z.
-        let body_y1 = y + h;
+        // side rather than hard-coded to +Z. A sitting wolf is a low loaf.
+        let body_y1 = if sitting { y + h * 3 / 4 } else { y + h };
         if m.hurt || !mob_body_textured(m.kind) {
             emit_box(
                 cam,
@@ -13686,22 +13687,34 @@ fn pick_block_action(block: u8, player: &mut Player) {
     sfx::blip();
 }
 
-/// R3 on a mob: feed a wolf a bone to tame it, or trade 8 wheat with a villager
-/// for an iron ingot (this port's stand-in for emeralds).
+/// L2 on a mob: feed a wolf a bone to tame it, toggle sit/stand on a tamed
+/// wolf with a non-food item, or trade 8 wheat with a villager for an iron
+/// ingot (this port's stand-in for emeralds).
 #[inline(never)]
 /// True if the mob under the crosshair took the interaction (so a shared
 /// "use" button doesn't also place a block through it). Java interacts with
 /// the targeted entity only; this used to take any wolf or villager within
 /// three blocks, behind you included, before the chest or bed you aimed at.
-fn mob_interact(target: Option<usize>) -> bool {
+fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
     };
-    let has_bone = unsafe { INV[BONE as usize] } > 0;
     let wheat = unsafe { INV[WHEAT_ITEM as usize] };
-    match mob::interact(t, has_bone, wheat) {
+    match mob::interact(t, held, wheat) {
         mob::Interact::Tamed => {
             inv_take(BONE);
+            unsafe {
+                EQUIP_MSG = "WOLF TAMED";
+                EQUIP_T = 100;
+            }
+            sfx::confirm();
+            true
+        }
+        mob::Interact::Sat(sitting) => {
+            unsafe {
+                EQUIP_MSG = if sitting { "WOLF SITTING" } else { "WOLF FOLLOWING" };
+                EQUIP_T = 100;
+            }
             sfx::confirm();
             true
         }

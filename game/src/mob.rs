@@ -166,6 +166,8 @@ pub struct Parked {
     pub y: i32,
     pub z: i32,
     pub hp: i16,
+    /// A tamed wolf left sitting stays sitting when saved/loaded.
+    pub sit: bool,
 }
 pub const NO_PARKED: Parked = Parked {
     used: false,
@@ -174,6 +176,7 @@ pub const NO_PARKED: Parked = Parked {
     y: 0,
     z: 0,
     hp: 0,
+    sit: false,
 };
 static mut PARKED: [Parked; TAMED_CAP] = [NO_PARKED; TAMED_CAP];
 /// The mob tamed wolves go for: the last one the player hit or that hurt the
@@ -218,6 +221,8 @@ struct Mob {
     fire: u16,
     /// A sapper struck by lightning: Java's charged creeper, blast power 6.
     charged: bool,
+    /// A tamed wolf told to sit (stays put, does not follow/teleport/fight).
+    sit: bool,
 }
 
 const DEAD: Mob = Mob {
@@ -241,6 +246,7 @@ const DEAD: Mob = Mob {
     heading: 0,
     fire: 0,
     charged: false,
+    sit: false,
 };
 
 // Arrows fired by skeletons.
@@ -461,6 +467,8 @@ pub struct MobView {
     pub hurt: bool,
     /// A charged sapper, blinking its blue aura on (every 0.15 s).
     pub charged: bool,
+    /// Sitting tamed wolf (rendered lower, no legs).
+    pub sit: bool,
 }
 
 pub fn get(i: usize) -> MobView {
@@ -479,6 +487,7 @@ pub fn get(i: usize) -> MobView {
         // by nothing at all -- a dead field. It is the damage flash now.
         hurt: m.hurt_cd > HURT_TICKS - FLASH_TICKS,
         charged: m.charged && (unsafe { BURN_TICK } / ms(150) as u16) % 2 == 0,
+        sit: m.sit,
     }
 }
 
@@ -670,6 +679,7 @@ fn try_spawn(px: i32, pz: i32, sky: i32) {
             heading: 0,
             fire: 0,
             charged: false,
+            sit: false,
         };
     }
 }
@@ -707,6 +717,7 @@ pub fn spawn_dragon(px: i32, pz: i32) {
             heading: 0,
             fire: 0,
             charged: false,
+            sit: false,
         };
     }
 }
@@ -755,24 +766,41 @@ pub fn slay_dragon() {
     }
 }
 
-/// Interact with mob slot `i`, the one under the crosshair: feed a wolf a bone
-/// to tame it, or trade with a villager. Returns what the player should be
-/// charged and given, or None if that mob takes nothing.
+/// Interact with mob slot `i`, the one under the crosshair: a bone tames a
+/// wild wolf, using anything else on a tamed wolf toggles sit/stand (meat is
+/// left to `feed` for healing), or trade 8 wheat with a villager. Returns what
+/// the player should be charged and given, or None if that mob takes nothing.
 ///
 /// `love == u16::MAX` marks a tamed wolf. It reuses the breeding field because a
 /// tamed wolf never breeds, and a whole extra byte per mob for one flag is not
 /// worth it on this machine.
-pub fn interact(i: usize, has_bone: bool, wheat: u16) -> Interact {
+pub fn interact(i: usize, held: u8, wheat: u16) -> Interact {
     if i >= CAP {
         return Interact::None;
     }
     let mut m = unsafe { MOBS[i] };
     if m.alive {
-        if m.kind == WOLF && m.love != u16::MAX && has_bone {
-            m.love = u16::MAX;
-            m.health = TAMED_WOLF_HEALTH;
-            unsafe { MOBS[i] = m };
-            return Interact::Tamed;
+        if m.kind == WOLF {
+            if m.love == u16::MAX {
+                // Meat still heals a hurt wolf instead of toggling sit.
+                if held == crate::RAW_MEAT || held == crate::COOKED_MEAT {
+                    return Interact::None;
+                }
+                m.sit = !m.sit;
+                if m.sit {
+                    m.state = ST_IDLE;
+                    m.timer = 0;
+                }
+                unsafe { MOBS[i] = m };
+                return Interact::Sat(m.sit);
+            }
+            if held == crate::BONE {
+                m.love = u16::MAX;
+                m.health = TAMED_WOLF_HEALTH;
+                m.sit = false;
+                unsafe { MOBS[i] = m };
+                return Interact::Tamed;
+            }
         }
         if m.kind == VILLAGER && wheat >= 8 {
             return Interact::Traded;
@@ -785,6 +813,8 @@ pub enum Interact {
     None,
     Tamed,
     Traded,
+    /// Tamed wolf sit toggle; true = now sitting.
+    Sat(bool),
 }
 
 /// True while a dragon is alive, and its health, for the boss bar.
@@ -829,6 +859,7 @@ pub fn debug_lineup(px: i32, py: i32, pz: i32) {
                 heading: 0,
                 fire: 0,
                 charged: false,
+                sit: false,
             };
         }
         k += 1;
@@ -1161,6 +1192,7 @@ fn spawn_offspring(kind: u8, x: i32, y: i32, z: i32) {
             heading: 0,
             fire: 0,
             charged: false,
+            sit: false,
         };
     }
 }
@@ -1326,6 +1358,7 @@ fn park(m: &Mob) -> bool {
                     y: m.y,
                     z: m.z,
                     hp: m.health,
+                    sit: m.sit,
                 };
                 return true;
             }
@@ -1371,6 +1404,7 @@ fn unpark_near(px: i32, pz: i32) {
                         z: p.z,
                         health: p.hp,
                         love: u16::MAX,
+                        sit: p.sit,
                         ..DEAD
                     };
                     PARKED[k] = NO_PARKED;
@@ -1406,6 +1440,7 @@ pub fn tamed_list(out: &mut [Parked; TAMED_CAP]) -> usize {
                 y: m.y,
                 z: m.z,
                 hp: m.health,
+                sit: m.sit,
             };
             n += 1;
         }
@@ -2048,8 +2083,16 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     // follows its owner past 10 blocks and stops within 2, and teleports to
     // the owner past 12 blocks (16 while fighting).
     let tamed = m.kind == WOLF && m.love == u16::MAX;
+    let sitting = tamed && m.sit;
     let mut tgt = CAP;
-    if tamed {
+    if sitting {
+        // A sitting wolf stays put: no following, teleporting, target or bite.
+        m.state = ST_IDLE;
+        m.timer = 0;
+        if m.fuse > 0 {
+            m.fuse -= 1;
+        }
+    } else if tamed {
         let t = unsafe { PACK_TGT };
         if t < CAP && t != i && unsafe { MOBS[t].alive } && !is_tamed(t) {
             tgt = t;
@@ -2150,7 +2193,9 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
 
     // Movement intent, a Q8 units/tick velocity.
     let (mut vx, mut vz) = (0i32, 0i32);
-    if m.kind == DRAGON && m.state == ST_CHASE {
+    if sitting {
+        // Stay seated; gravity still applies below.
+    } else if m.kind == DRAGON && m.state == ST_CHASE {
         // Java's dragon keeps its distance and circles. Ours used to fly
         // straight at the player and STOP there -- a ground mob is held off by
         // its own AABB, but a phasing flyer just parks inside you, where all its
@@ -2728,6 +2773,7 @@ fn spawn_at(kind: u8, sx: i32, sz: i32) {
             heading: 0,
             fire: 0,
             charged: false,
+            sit: false,
         };
     }
 }
@@ -2821,5 +2867,36 @@ pub fn populate(px: i32, pz: i32) {
             pz + (4 + k) * BLOCK,
         );
         k += 1;
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tamed_wolf_sits_and_stands() {
+        let _g = crate::TEST_MODE_LOCK.lock().unwrap();
+        unsafe {
+            MOBS = [DEAD; CAP];
+            MOBS[0] = Mob {
+                kind: WOLF,
+                alive: true,
+                health: 8,
+                ..DEAD
+            };
+            assert!(matches!(interact(0, crate::BONE, 0), Interact::Tamed));
+            assert!(is_tamed(0));
+            assert!(!get(0).sit);
+            // Meat is left for feeding/healing, not sit toggling.
+            assert!(matches!(interact(0, crate::RAW_MEAT, 0), Interact::None));
+            assert!(!get(0).sit);
+            assert!(matches!(interact(0, 0, 0), Interact::Sat(true)));
+            assert!(get(0).sit);
+            assert!(matches!(interact(0, crate::BONE, 0), Interact::Sat(false)));
+            assert!(!get(0).sit);
+            MOBS = [DEAD; CAP];
+        }
     }
 }

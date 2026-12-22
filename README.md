@@ -178,7 +178,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
 - L2: use -- interact with the targeted mob or block (chest, furnace, bed,
   enchant table, door, lever), otherwise place/use the held block or item
   (bucket, wheat, ...); sneak + L2 force-places. With the bow in hand L2 is
-  held to draw and let go to shoot
+  held to draw and let go to shoot. A bone on a wild wolf tames it; L2 on a
+  tamed wolf with a non-food item toggles sit/follow (meat still heals)
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
   always shown above the HUD/hotbar
@@ -350,6 +351,12 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**Unreleased 0.7.3**: tamed wolves can sit and stand with L2 / right-click
+(use a non-food item; meat still heals), stay put while sitting, and keep their
+sitting state across save/load. Wild wolves are tamed by using a bone on them.
+VOXS stays v23 (the sitting flag uses the old unused wolf-record pad byte).
+See the changelog for details.
 
 **0.7.2**: fragmented AIR edits (such as random leaf decay after chopping a
 tree) are re-boxed into maximal cuboids on save/load; the WORLDS menu shows a

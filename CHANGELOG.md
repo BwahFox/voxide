@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3 (unreleased)
+
+- Tamed wolves can sit. Using L2 (PS1) / right-click (PC) on a tamed wolf with a non-food item toggles sit/stand; holding raw meat or cooked meat still heals a hurt wolf instead. A sitting wolf stays put (no following, teleporting, chasing or biting), renders as a low legless loaf, and plays nicely with the existing pack AI once told to follow again. Wild wolves are still tamed by using a bone on them, and both tame and sit/stand now show a brief message on PS1 and PC.
+- Sitting is saved in the old unused byte of the 16-byte wolf save record, so VOXS stays v23 and existing v1-v23 saves still load (old saves read as standing). Older 0.7.2/0.7.1 clients still read these saves, simply ignoring the sit bit.
+- PC port synced with the same wolf sitting rules.
+- PS1: refreshed PGO layout; shipping link has 8,376 B free.
+
 ## 0.7.2 | 2026-12-22
 
 - AIR edit coalescing on save/load: random-order leaf decay (and breaking placed leaves) could leave dozens of AIR boxes where a few boxes cover the same cells. Loading and saving now run a bounded 16x16x16 overlapping chunk-window greedy re-boxing pass over fragmented AIR records, accepting it only when it strictly reduces the record count; trunk AIR and non-AIR shapes are untouched. This also helps older saves when loaded.
