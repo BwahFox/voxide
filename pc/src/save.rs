@@ -937,7 +937,11 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
     if l.grouped {
         let src = &buf[off..];
         let n = if l.packed {
-            ws.edits.read_packed(src, bstate::migrate)
+            if ver >= 22 {
+                ws.edits.read_packed_direct(src, bstate::migrate)
+            } else {
+                ws.edits.read_packed(src, bstate::migrate)
+            }
         } else {
             ws.edits.read_card(src, bstate::migrate)
         }

@@ -770,7 +770,16 @@ impl Sim {
             let cur = shim::get_block_i32(wx, ly, wz);
             if cur == crate::LEAVES {
                 // Leaves far from any trunk slowly decay once their tree is gone.
-                if self.rand() % 20 == 0 && !self.has_wood_nearby(wx, ly, wz) {
+                // Skip the loaded-chunk edge, where the trunk is only in an
+                // unloaded neighbour; decaying there leaked AIR edits as the
+                // streaming ring moved.
+                if self.rand() % 20 == 0
+                    && world::column_loaded(wx - 2, wz - 2)
+                    && world::column_loaded(wx + 2, wz - 2)
+                    && world::column_loaded(wx - 2, wz + 2)
+                    && world::column_loaded(wx + 2, wz + 2)
+                    && !self.has_wood_nearby(wx, ly, wz)
+                {
                     if shim::record_edit(wx, ly, wz, crate::AIR) {
                         shim::set_block_i32(wx, ly, wz, crate::AIR);
                     }
