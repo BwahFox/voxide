@@ -1423,12 +1423,45 @@ impl Game {
         let sx = bstate::FDZ[f as usize];
         let sz = -bstate::FDX[f as usize];
         for side in [-1i32, 1] {
-            let n = self.world.get(dim, px + sx * side, py, pz + sz * side);
-            if bstate::is_door(n) && bstate::door_facing(n) == f {
-                return (f + 2) & 3;
+            let nx = px + sx * side;
+            let nz = pz + sz * side;
+            let n = self.world.get(dim, nx, py, nz);
+            if bstate::is_door(n) {
+                let g = bstate::door_facing(n);
+                if g == f || g == ((f + 2) & 3) {
+                    return if side < 0 { f } else { (f + 2) & 3 };
+                }
             }
         }
         f
+    }
+
+    fn mirror_double_door_partner(
+        &mut self,
+        dim: u8,
+        px: i32,
+        py: i32,
+        pz: i32,
+        facing: u8,
+    ) {
+        let f = facing & 3;
+        let ex = bstate::FDZ[f as usize];
+        let ez = -bstate::FDX[f as usize];
+        let nx = px - ex;
+        let nz = pz - ez;
+        let n = self.world.get(dim, nx, py, nz);
+        let want = (f + 2) & 3;
+        if bstate::is_door(n) && bstate::door_facing(n) != want {
+            let open = bstate::door_open(n);
+            let low = if bstate::door_upper(n) { py - 1 } else { py };
+            for half in 0..2 {
+                let cy = low + half;
+                let c = self.world.get(dim, nx, cy, nz);
+                if bstate::is_door(c) {
+                    let _ = self.record_set(nx, cy, nz, bstate::door(half == 1, want, open));
+                }
+            }
+        }
     }
 
     fn near_crafting_table(&self) -> bool {
@@ -2881,6 +2914,7 @@ impl Game {
                 let df = self.double_door_facing_at(dim, px, py, pz, facing);
                 let _ = self.record_set(px, py, pz, bstate::door(false, df, false));
                 let _ = self.record_set(px, py + 1, pz, bstate::door(true, df, false));
+                self.mirror_double_door_partner(dim, px, py, pz, df);
             }
             crate::BED => {
                 let (hx, hz) = (
@@ -5245,12 +5279,15 @@ mod tests {
         g.start_new_world();
         let (bx, bz) = (10, 10);
         let by = g.world.surface_y(0, bx, bz);
-        // Existing door facing +Z; a new door beside it along X flips to -Z.
+        // Existing door facing +Z on the left: a new right-hand door keeps
+        // +Z and mirrors the existing partner to -Z, so the pair opens outward.
         assert!(g.record_set(bx, by, bz, bstate::door(false, 0, false)));
-        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 0), 2);
-        assert_eq!(g.double_door_facing_at(0, bx - 1, by, bz, 0), 2);
-        // Already opposite facing is left alone; a clear site is unchanged.
-        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 2), 2);
+        assert!(g.record_set(bx, by + 1, bz, bstate::door(true, 0, false)));
+        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 0), 0);
+        g.mirror_double_door_partner(0, bx + 1, by, bz, 0);
+        assert_eq!(bstate::door_facing(g.world.get(0, bx, by, bz)), 2);
+        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz + 3, 2), 2);
+        // A clear site leaves the facing unchanged.
         assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz + 3, 0), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
