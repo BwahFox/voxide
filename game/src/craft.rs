@@ -517,7 +517,7 @@ fn hints(font: &FontAtlas, tiers: bool, grid: bool, all: bool) {
     let (y1, y2, y3) = (173, 185, 197);
     let x = hint_item(font, 16, y1, "X", PS_CROSS, "CRAFT");
     let x = if all {
-        hint_item(font, x, y1, "T", PS_TRIANGLE, "CRAFT ALL")
+        hint_item(font, x, y1, "/\\", PS_TRIANGLE, "CRAFT ALL")
     } else {
         x
     };

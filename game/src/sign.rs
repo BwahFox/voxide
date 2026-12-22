@@ -246,6 +246,7 @@ pub fn edit(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
     }
 }
 
+#[optimize(size)]
 fn amber() -> (u8, u8, u8) {
     (0xFF, 0xD0, 0x60)
 }

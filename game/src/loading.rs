@@ -50,6 +50,7 @@ static mut FULL_PAINTS: u8 = 2;
 
 /// Start a loading screen: choose its first line, and have the next two frames
 /// paint the whole backdrop (one per display buffer).
+#[optimize(size)]
 pub fn set_kind(kind: Kind) {
     // SAFETY: single-threaded guest; read only by `draw` between generation steps.
     unsafe {
@@ -81,6 +82,7 @@ const SPIN_PER_VBLANK: u32 = 14;
 const BAR_W: i16 = 160;
 const BAR_H: i16 = 8;
 
+#[optimize(size)]
 fn tile_material(bt: &BlockTex, tile: u8, tint: u8) -> TextureMaterial {
     let (u, v) = tex::tile_uv(tile);
     TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, (tint, tint, tint))
@@ -220,6 +222,7 @@ const FACES: [Face; 5] = [
 /// the turn, Q12) and project it flat: no perspective, so the GPU's affine
 /// texture mapping is exact. Returns the screen position.
 #[inline]
+#[optimize(size)]
 fn project(p: (i8, i8, i8), s: i32, c: i32, cx: i32, cy: i32) -> (i16, i16) {
     let (x, y, z) = (p.0 as i32, p.1 as i32, p.2 as i32);
     let xr = (x * c + z * s) * R >> 12;
@@ -232,6 +235,7 @@ fn project(p: (i8, i8, i8), s: i32, c: i32, cx: i32, cy: i32) -> (i16, i16) {
 /// The brightness of a side by how far it turns toward the light: 0x58 facing
 /// right to 0x80 facing left. The top is always full.
 #[inline]
+#[optimize(size)]
 fn side_shade(nx_turned: i32) -> u8 {
     (0x6C - ((nx_turned * 0x14) >> 12)) as u8
 }
@@ -312,6 +316,7 @@ fn centred(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
 /// Memory-card operations show the Minecraft-style warning instead of the
 /// plain loading status. The header and warning each wrap to two lines so they
 /// fit a 40-column screen with margins.
+#[optimize(size)]
 fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
     match kind {
         Kind::Save => Some((
@@ -330,6 +335,7 @@ fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &
     }
 }
 
+#[optimize(size)]
 fn title(kind: Kind) -> &'static str {
     match kind {
         Kind::Generate => "GENERATING WORLD",
@@ -341,6 +347,7 @@ fn title(kind: Kind) -> &'static str {
     }
 }
 
+#[optimize(size)]
 fn stage_line(stage: LoadStage) -> &'static str {
     match stage {
         LoadStage::Terrain => "SHAPING TERRAIN",
@@ -350,6 +357,7 @@ fn stage_line(stage: LoadStage) -> &'static str {
 
 /// Back to sampling the whole texture page (GP0 E2), as every other screen
 /// expects: the block and backdrop quads leave their tile window set.
+#[optimize(size)]
 fn release_window() {
     // SAFETY: the GPU is driven from this one thread, and no ordering table is in flight.
     let mut dma = unsafe { psx_io::periph::GpuDma::steal() };
@@ -408,6 +416,7 @@ static mut FADE_ON: bool = false;
 
 /// A load just finished: the next frames of whatever follows (the title or the
 /// world) come up from black instead of cutting in from the dirt screen.
+#[optimize(size)]
 pub fn begin_fade() {
     // SAFETY: single-threaded guest.
     unsafe { FADE_ARMED = true };
@@ -460,6 +469,7 @@ pub struct FadePacket {
 
 impl FadePacket {
     /// The payload words, for copying into the frame's UI list.
+    #[optimize(size)]
     pub fn words(&self) -> [u32; 4] {
         [self.draw_mode, self.colour, self.origin, self.size]
     }

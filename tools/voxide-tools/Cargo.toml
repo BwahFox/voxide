@@ -3,7 +3,10 @@ name        = "voxide-tools"
 version     = "0.1.0"
 edition     = "2021"
 publish     = false
-description = "VoXide dev tools: asset converters, renderer benchmark tapes, profile report."
+description = "VoXide dev tools: asset converters, renderer benchmark tapes, profile report, save inspector/vacuum."
+
+[dependencies]
+psx-mc = { path = "../../.psoxide/sdk/crates/psx-mc", default-features = false }
 
 [lints.rust]
 missing_docs = "warn"

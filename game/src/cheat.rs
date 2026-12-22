@@ -117,15 +117,18 @@ pub enum Act {
     Death,
 }
 
+#[optimize(size)]
 pub fn god() -> bool {
     unsafe { GOD }
 }
 
+#[optimize(size)]
 pub fn hud() -> bool {
     crate::coords_enabled()
 }
 
 /// Everything back to a clean game (a fresh world).
+#[optimize(size)]
 pub fn reset() {
     unsafe {
         GOD = false;
@@ -137,6 +140,7 @@ pub fn reset() {
 }
 
 /// Keep health, hunger and breath full. Called every sim tick.
+#[optimize(size)]
 pub fn hold_god(p: &mut Player) {
     p.health = MAX_HEALTH;
     p.food = MAX_FOOD;
@@ -144,6 +148,7 @@ pub fn hold_god(p: &mut Player) {
     p.burn = 0;
 }
 
+#[optimize(size)]
 fn mark(msg: &'static str) {
     unsafe { MSG = msg };
 }
@@ -263,6 +268,7 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
 /// The hotbar laid out for building with the shaped blocks and redstone: stone
 /// to stand things on, a door, a bed, a lever, dust, a redstone torch, a piston,
 /// TNT and the bow, 64 of each (one bow) and 64 arrows in the pack.
+#[optimize(size)]
 fn build_kit(p: &mut Player) {
     const KIT: [u8; HOTBAR_VIS] = [STONE, DOOR_C, BED, LEVER, WIRE, RSTORCH, PISTON, TNT, BOW];
     unsafe {
@@ -282,6 +288,7 @@ fn build_kit(p: &mut Player) {
 
 /// A creative-style stock: 64 of every block and item, the diamond tier of
 /// every tool and the diamond armour.
+#[optimize(size)]
 fn give_all(p: &mut Player) {
     let mut i = 0;
     while i < PLACEABLE.len() + MATERIALS.len() {
@@ -308,6 +315,7 @@ fn give_all(p: &mut Player) {
 
 /// Stand a mob three blocks in front of the player, on the first free
 /// height at or above the player's feet.
+#[optimize(size)]
 fn spawn(p: &Player, kind: u8) {
     if kind == mob::DRAGON {
         mob::spawn_dragon(p.x, p.z);
@@ -354,6 +362,7 @@ pub fn draw_hud(font: &FontAtlas, p: &Player, fps: u32) {
 }
 
 /// Append `v` in decimal at `n`; returns the new length.
+#[optimize(size)]
 fn put_int(buf: &mut [u8], n: usize, v: i32) -> usize {
     let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
     let s = psx_math::fmt::i32_dec(&mut digits, v).as_bytes();

@@ -352,6 +352,17 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**Unreleased (experimental)**: save/load coalescing now also re-boxes
+fragmented non-AIR edits (glass, stone, plank and other remodelled blocks)
+alongside AIR; diagonal stair/ramp/bridge strips (row-built or column-built,
+including existing box strips during compaction) can be stored as one ribbon
+edit record (VOXS v24, older saves still load); packed-save validation rejects
+undefined line payload bits and the direct loader checks canonical record order;
+grown-tree reserve drops from 128 to 40 slots; streaming base-match edit sync
+scans only the local home-chunk window. Host tools `save-inspect` and
+`save-vacuum` inspect or conservatively repack worlds (including ribbons) on a
+raw `.mcd`/`.mcr` card image. See the changelog for details.
+
 **0.7.3**: tamed wolves can sit and stand with L2 / right-click
 (use a non-food item; meat still heals), stay put while sitting, and keep their
 sitting state across save/load. Wild wolves are tamed by using a bone on them.

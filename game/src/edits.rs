@@ -11,10 +11,12 @@
 //! chunk holding the shape's start cell), then by start cell. Lookups use that
 //! order to scan only home chunks whose shapes can reach the target.
 //!
-//! The card layout is VOXS v23. It keeps the chunk-grouped packed section
+//! The card layout is VOXS v24. It keeps the chunk-grouped packed section
 //! (single cells 3 B, x-runs 4 B, chunk-local boxes 5 B, world box 6 B) and
 //! encodes a diagonal line in the 6 B world-box record with the top nibble of
-//! its 24-bit payload set to 0xF. Older v15-v22 packed saves still load.
+//! its 24-bit payload set to 0xF, or a diagonal ribbon (line × thickness
+//! 2..=16) with nibble 0x1, thickness-1 in bits 7..10, and bits 11..15 zero.
+//! Older v16-v23 packed saves still load.
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
@@ -33,6 +35,12 @@ pub const BOX_REC: usize = 5;
 pub const WORLD_BOX_REC: usize = 6;
 /// Top nibble of a world record's payload marking a diagonal line (v23).
 const LINE_MARK: u32 = 0xF;
+/// Top nibble marking a diagonal ribbon (v24): line × thickness 2..=16.
+const RIBBON_MARK: u32 = 0x1;
+/// Record shape kind stored in `Rec::kind` / `Edits::kind`:
+/// 0 = box, 1 = plain line, 2..=16 = ribbon with that thickness.
+const KIND_BOX: u8 = 0;
+const KIND_LINE: u8 = 1;
 /// Number of straight diagonal directions a line can take (canonical order).
 const LINE_DIRS: [(i32, i32, i32); 10] = [
     (1, 0, 1),
@@ -72,7 +80,7 @@ struct Rec {
     y0: i32,
     y1: i32,
     blk: u8,
-    line: bool,
+    kind: u8,
 }
 
 const EMPTY_REC: Rec = Rec {
@@ -83,7 +91,7 @@ const EMPTY_REC: Rec = Rec {
     y0: 0,
     y1: 0,
     blk: 0,
-    line: false,
+    kind: 0,
 };
 
 pub struct Edits {
@@ -93,8 +101,8 @@ pub struct Edits {
     // x0/z0 are offset by -WORLD_MIN (-16384), ex/ez are extent 0..127.
     lo: [u32; CAP],
     hi: [u32; CAP],
-    /// Per-record shape flag: 1 = diagonal line, 0 = axis-aligned box.
-    line: [u8; CAP],
+    /// Per-record shape kind: 0 = box, 1 = line, 2..=16 = ribbon thickness.
+    kind: [u8; CAP],
     // Records are ordered dim 0, dim 1, dim 2; dim is implicit from these
     // counts. Within a dimension they are sorted by the key
     // (home_cx, home_cz, x0, z0, y0).
@@ -111,16 +119,18 @@ pub struct Edits {
     /// Distinct home chunks (dim + chunk coords) currently holding boxes.
     nck: usize,
     /// Scratch 16x16x16 bit grid (x fastest, then z, then y) for the save/load
-    /// AIR coalescing pass; only live while `compact_air` runs.
+    /// Edit coalescing pass; only live while `compact_blocks` runs.
     scratch: [u8; 512],
 }
 
 #[inline]
+#[optimize(size)]
 fn encode(x: usize, y: usize, z: usize) -> u16 {
     ((y as u16) << 8) | ((z as u16) << 4) | x as u16
 }
 
 #[inline]
+#[optimize(size)]
 fn decode(c: u16) -> (usize, usize, usize) {
     (
         (c & 15) as usize,
@@ -130,6 +140,7 @@ fn decode(c: u16) -> (usize, usize, usize) {
 }
 
 #[inline]
+#[optimize(size)]
 fn line_step(r: &Rec) -> (i32, i32, i32) {
     (
         (r.x1 - r.x0).signum(),
@@ -139,6 +150,7 @@ fn line_step(r: &Rec) -> (i32, i32, i32) {
 }
 
 #[inline]
+#[optimize(size)]
 fn line_len(r: &Rec) -> usize {
     let dx = (r.x1 - r.x0).abs();
     let dy = (r.y1 - r.y0).abs();
@@ -146,7 +158,8 @@ fn line_len(r: &Rec) -> usize {
     dx.max(dy).max(dz) as usize + 1
 }
 
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn line_dir_len(r: &Rec) -> (usize, i32) {
     let (sx, sy, sz) = line_step(r);
     let n = line_len(r) as i32;
@@ -161,19 +174,99 @@ fn line_dir_len(r: &Rec) -> (usize, i32) {
 }
 
 #[inline]
-fn bbox(r: &Rec) -> (i32, i32, i32, i32) {
-    (
-        r.x0.min(r.x1),
-        r.x0.max(r.x1),
-        r.z0.min(r.z1),
-        r.z0.max(r.z1),
-    )
+#[optimize(size)]
+fn is_ribbon(r: &Rec) -> bool {
+    r.kind >= 2
+}
+
+/// The axis a ribbon thickens along: the zero-step axis of an 8 two-axis
+/// diagonal direction. (3-D directions have no zero step and are plain lines.)
+#[inline]
+#[optimize(size)]
+fn ribbon_axis(r: &Rec) -> usize {
+    let (sx, sy, _) = line_step(r);
+    if sx == 0 {
+        0
+    } else if sy == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Is this line direction one of the 8 that has a perpendicular axis?
+#[inline]
+#[optimize(size)]
+fn ribbon_dir_ok(dir: usize) -> bool {
+    dir <= 3 || dir >= 8
 }
 
 #[inline]
+#[optimize(size)]
+fn axis_value(x: i32, y: i32, z: i32, axis: usize) -> i32 {
+    match axis {
+        0 => x,
+        1 => y,
+        _ => z,
+    }
+}
+
+#[inline]
+#[optimize(size)]
+fn ribbon_base(r: &Rec) -> i32 {
+    axis_value(r.x0, r.y0, r.z0, ribbon_axis(r))
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn ribbon_cell(r: &Rec, t: i32, k: i32) -> (i32, i32, i32) {
+    let (mut x, mut y, mut z) = line_cell(r, t);
+    match ribbon_axis(r) {
+        0 => x += k,
+        1 => y += k,
+        _ => z += k,
+    }
+    (x, y, z)
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn bbox(r: &Rec) -> (i32, i32, i32, i32) {
+    let x0 = r.x0.min(r.x1);
+    let mut x1 = r.x0.max(r.x1);
+    let z0 = r.z0.min(r.z1);
+    let mut z1 = r.z0.max(r.z1);
+    if is_ribbon(r) {
+        let extra = r.kind as i32 - 1;
+        match ribbon_axis(r) {
+            0 => x1 += extra,
+            2 => z1 += extra,
+            _ => {}
+        }
+    }
+    (x0, x1, z0, z1)
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn y_range(r: &Rec) -> (i32, i32) {
+    let y0 = r.y0.min(r.y1);
+    let mut y1 = r.y0.max(r.y1);
+    if is_ribbon(r) && ribbon_axis(r) == 1 {
+        y1 += r.kind as i32 - 1;
+    }
+    (y0, y1)
+}
+
+#[inline(never)]
+#[optimize(size)]
 fn volume(r: &Rec) -> usize {
-    if r.line {
-        return line_len(r);
+    if r.kind != 0 {
+        let n = line_len(r);
+        if r.kind >= 2 {
+            return n * r.kind as usize;
+        }
+        return n;
     }
     if r.x0 > r.x1 || r.y0 > r.y1 || r.z0 > r.z1 {
         return 0;
@@ -183,9 +276,13 @@ fn volume(r: &Rec) -> usize {
         * ((r.z1 - r.z0 + 1) as usize)
 }
 
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn encodable(r: &Rec) -> bool {
-    if r.line {
+    if r.kind != 0 {
+        if r.kind > 16 {
+            return false;
+        }
         let (sx, sy, sz) = line_step(r);
         let ax = (r.x1 - r.x0).abs();
         let ay = (r.y1 - r.y0).abs();
@@ -206,30 +303,31 @@ fn encodable(r: &Rec) -> bool {
         } else if r.z0 >= r.z1 {
             return false;
         }
-        let mut found = false;
+        let mut dir = usize::MAX;
         let mut i = 0;
         while i < LINE_DIRS.len() {
             if LINE_DIRS[i] == (sx, sy, sz) {
-                found = true;
+                dir = i;
                 break;
             }
             i += 1;
         }
-        if !found {
+        if dir == usize::MAX {
             return false;
         }
-        let x0 = r.x0.min(r.x1);
-        let x1 = r.x0.max(r.x1);
-        let z0 = r.z0.min(r.z1);
-        let z1 = r.z0.max(r.z1);
+        if r.kind >= 2 {
+            if r.kind == 1 || !ribbon_dir_ok(dir) {
+                return false;
+            }
+        }
+        let (x0, x1, z0, z1) = bbox(r);
+        let (y0, y1) = y_range(r);
         return x0 >= WORLD_MIN
             && z0 >= WORLD_MIN
             && x1 <= WORLD_MAX
             && z1 <= WORLD_MAX
-            && r.y0 >= 0
-            && r.y0 < 64
-            && r.y1 >= 0
-            && r.y1 < 64;
+            && y0 >= 0
+            && y1 < 64;
     }
     r.x0 >= WORLD_MIN
         && r.z0 >= WORLD_MIN
@@ -245,60 +343,110 @@ fn encodable(r: &Rec) -> bool {
 }
 
 #[inline]
+#[optimize(size)]
 fn air_bit_idx(x: i32, y: i32, z: i32) -> usize {
     ((y as usize) * 256 + (z as usize) * 16 + x as usize) as usize
 }
 
 #[inline]
+#[optimize(size)]
 fn air_bit(g: &[u8; 512], x: i32, y: i32, z: i32) -> bool {
     let i = air_bit_idx(x, y, z);
     g[i >> 3] & (1u8 << (i & 7)) != 0
 }
 
 #[inline]
+#[optimize(size)]
 fn air_bit_set(g: &mut [u8; 512], x: i32, y: i32, z: i32) {
     let i = air_bit_idx(x, y, z);
     g[i >> 3] |= 1u8 << (i & 7);
 }
 
 #[inline]
+#[optimize(size)]
 fn air_bit_clear(g: &mut [u8; 512], x: i32, y: i32, z: i32) {
     let i = air_bit_idx(x, y, z);
     g[i >> 3] &= !(1u8 << (i & 7));
 }
 
-/// Is record `r` an AIR override wholly inside the 16x16x16 region at (rx,ry,rz)?
-#[inline]
-fn air_in_region(r: &Rec, rx: i32, ry: i32, rz: i32) -> bool {
-    if r.blk != 0 {
+/// Is record `r` of block `kind` wholly inside the 16x16x16 region at
+/// (rx,ry,rz)?
+#[inline(never)]
+#[optimize(size)]
+fn in_region(r: &Rec, rx: i32, ry: i32, rz: i32, kind: u8) -> bool {
+    if r.blk != kind {
         return false;
     }
-    let xa = r.x0.min(r.x1);
-    let xb = r.x0.max(r.x1);
-    let ya = r.y0.min(r.y1);
-    let yb = r.y0.max(r.y1);
-    let za = r.z0.min(r.z1);
-    let zb = r.z0.max(r.z1);
+    let (xa, xb, za, zb) = bbox(r);
+    let (ya, yb) = y_range(r);
     xa >= rx && xb < rx + 16 && ya >= ry && yb < ry + 16 && za >= rz && zb < rz + 16
 }
 
 #[inline]
+#[optimize(size)]
 fn key(r: &Rec) -> (i32, i32, i32, i32, i32) {
     (r.x0 >> 4, r.z0 >> 4, r.x0, r.z0, r.y0)
 }
 
+/// The canonical v22+ writer emits records grouped by dimension in strictly
+/// increasing key order. The direct reader trusts that order and skips the
+/// merge/overlap scans, so refuse a card that breaks it.
 #[inline]
+#[optimize(size)]
+fn direct_order_ok(
+    last: &mut Option<(u8, i32, i32, i32, i32, i32)>,
+    dim: u8,
+    r: &Rec,
+) -> bool {
+    let k = (dim, r.x0 >> 4, r.z0 >> 4, r.x0, r.z0, r.y0);
+    if let Some(prev) = *last {
+        if k <= prev {
+            return false;
+        }
+    }
+    *last = Some(k);
+    true
+}
+
+#[inline]
+#[optimize(size)]
 fn same_home(r: &Rec, hcx: i32, hcz: i32) -> bool {
     (r.x0 >> 4) == hcx && (r.z0 >> 4) == hcz
 }
 
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn contains(r: &Rec, x: i32, y: i32, z: i32) -> bool {
-    if !r.line {
+    if r.kind == KIND_BOX {
         return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 && z >= r.z0 && z <= r.z1;
     }
     let (sx, sy, sz) = line_step(r);
     let m = (line_len(r) - 1) as i32;
+    if r.kind >= 2 {
+        let axis = ribbon_axis(r);
+        let base = ribbon_base(r);
+        let c = axis_value(x, y, z, axis);
+        if c < base || c - base >= r.kind as i32 {
+            return false;
+        }
+        let (px, py, pz) = match axis {
+            0 => (base, y, z),
+            1 => (x, base, z),
+            _ => (x, y, base),
+        };
+        let t = if sx != 0 {
+            (px - r.x0) * sx
+        } else if sz != 0 {
+            (pz - r.z0) * sz
+        } else {
+            (py - r.y0) * sy
+        };
+        return t >= 0
+            && t <= m
+            && px == r.x0 + sx * t
+            && py == r.y0 + sy * t
+            && pz == r.z0 + sz * t;
+    }
     let t = if sx != 0 {
         (x - r.x0) * sx
     } else if sz != 0 {
@@ -315,13 +463,15 @@ fn contains(r: &Rec, x: i32, y: i32, z: i32) -> bool {
 
 /// A cell on a diagonal line at step index `t`, or on a box (unused).
 #[inline]
+#[optimize(size)]
 fn line_cell(r: &Rec, t: i32) -> (i32, i32, i32) {
     let (sx, sy, sz) = line_step(r);
     (r.x0 + sx * t, r.y0 + sy * t, r.z0 + sz * t)
 }
 
 /// A straight diagonal line of two cells, canonical by start (x then z).
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn line_from_cells(
     ax: i32,
     ay: i32,
@@ -344,7 +494,7 @@ fn line_from_cells(
         y0,
         y1,
         blk,
-        line: true,
+        kind: KIND_LINE,
     };
     if encodable(&r) {
         Some(r)
@@ -353,11 +503,12 @@ fn line_from_cells(
     }
 }
 
-/// Extend a diagonal line by one endpoint cell, if that cell is exactly one
-/// step beyond either end and the result is encodable.
-#[inline]
+/// Extend a plain diagonal line by one endpoint cell, if that cell is exactly
+/// one step beyond either end and the result is encodable.
+#[inline(never)]
+#[optimize(size)]
 fn extend_line_with_cell(r: &Rec, x: i32, y: i32, z: i32, blk: u8) -> Option<Rec> {
-    if !r.line || r.blk != blk {
+    if r.kind == KIND_BOX || r.blk != blk {
         return None;
     }
     let (sx, sy, sz) = line_step(r);
@@ -370,7 +521,7 @@ fn extend_line_with_cell(r: &Rec, x: i32, y: i32, z: i32, blk: u8) -> Option<Rec
             y0: y,
             y1: r.y1,
             blk,
-            line: true,
+            kind: r.kind,
         }
     } else if x == r.x1 + sx && y == r.y1 + sy && z == r.z1 + sz {
         Rec {
@@ -381,7 +532,7 @@ fn extend_line_with_cell(r: &Rec, x: i32, y: i32, z: i32, blk: u8) -> Option<Rec
             y0: r.y0,
             y1: y,
             blk,
-            line: true,
+            kind: r.kind,
         }
     } else {
         return None;
@@ -393,33 +544,43 @@ fn extend_line_with_cell(r: &Rec, x: i32, y: i32, z: i32, blk: u8) -> Option<Rec
     }
 }
 
-/// Merge two collinear adjacent lines of the same block and direction.
-#[inline]
+/// Merge two collinear adjacent lines or ribbons of the same block, kind
+/// and direction.
+#[inline(never)]
+#[optimize(size)]
 fn union_lines(a: &Rec, b: &Rec) -> Option<Rec> {
-    if !a.line || !b.line || a.blk != b.blk || line_step(a) != line_step(b) {
+    if a.kind == KIND_BOX || a.kind != b.kind || a.blk != b.blk
+        || line_step(a) != line_step(b)
+    {
         return None;
     }
-    let (sx, _, _) = line_step(a);
-    let (x0, y0, z0, x1, y1, z1) = if sx != 0 {
+    if is_ribbon(a) && ribbon_base(a) != ribbon_base(b) {
+        return None;
+    }
+    let (sx, sy, sz) = line_step(a);
+    let (p, q) = if sx != 0 {
         if a.x0 <= b.x0 {
-            (a.x0, a.y0, a.z0, b.x1, b.y1, b.z1)
+            (a, b)
         } else {
-            (b.x0, b.y0, b.z0, a.x1, a.y1, a.z1)
+            (b, a)
         }
     } else if a.z0 <= b.z0 {
-        (a.x0, a.y0, a.z0, b.x1, b.y1, b.z1)
+        (a, b)
     } else {
-        (b.x0, b.y0, b.z0, a.x1, a.y1, a.z1)
+        (b, a)
     };
+    if p.x1 + sx != q.x0 || p.y1 + sy != q.y0 || p.z1 + sz != q.z0 {
+        return None;
+    }
     let u = Rec {
-        x0,
-        z0,
-        x1,
-        z1,
-        y0,
-        y1,
+        x0: p.x0,
+        z0: p.z0,
+        x1: q.x1,
+        z1: q.z1,
+        y0: p.y0,
+        y1: q.y1,
         blk: a.blk,
-        line: true,
+        kind: a.kind,
     };
     if encodable(&u) && volume(&u) == volume(a) + volume(b) {
         Some(u)
@@ -428,51 +589,300 @@ fn union_lines(a: &Rec, b: &Rec) -> Option<Rec> {
     }
 }
 
-/// Do two stored shapes share any cell? Boxes and lines are both handled.
-#[inline]
+/// Merge two parallel lines/ribbons with the same line track, adjacent in
+/// their thickness axis, into one thicker ribbon (up to 16 cells thick).
+#[inline(never)]
+#[optimize(size)]
+fn union_ribbons(a: &Rec, b: &Rec) -> Option<Rec> {
+    if a.kind == KIND_BOX
+        || b.kind == KIND_BOX
+        || a.blk != b.blk
+        || line_step(a) != line_step(b)
+        || line_len(a) != line_len(b)
+    {
+        return None;
+    }
+    let (sx, sy, sz) = line_step(a);
+    let axis = if sx == 0 {
+        0
+    } else if sy == 0 {
+        1
+    } else if sz == 0 {
+        2
+    } else {
+        return None;
+    };
+    if axis != 0 && (a.x0 != b.x0 || a.x1 != b.x1) {
+        return None;
+    }
+    if axis != 1 && (a.y0 != b.y0 || a.y1 != b.y1) {
+        return None;
+    }
+    if axis != 2 && (a.z0 != b.z0 || a.z1 != b.z1) {
+        return None;
+    }
+    let base_a = axis_value(a.x0, a.y0, a.z0, axis);
+    let base_b = axis_value(b.x0, b.y0, b.z0, axis);
+    let ta = if a.kind == KIND_LINE { 1 } else { a.kind as i32 };
+    let tb = if b.kind == KIND_LINE { 1 } else { b.kind as i32 };
+    let lo = if base_b == base_a + ta {
+        a
+    } else if base_a == base_b + tb {
+        b
+    } else {
+        return None;
+    };
+    let thickness = ta + tb;
+    if thickness > 16 {
+        return None;
+    }
+    let mut u = *lo;
+    u.kind = thickness as u8;
+    if encodable(&u) && volume(&u) == volume(a) + volume(b) {
+        Some(u)
+    } else {
+        None
+    }
+}
+
+/// If `r` is a 2..=16-cell axis-aligned run (one cell thick in the other two
+/// axes), return (thickness axis, thickness). Such a run is one cross-section
+/// of a diagonal ribbon.
+#[inline(never)]
+#[optimize(size)]
+fn box_run(r: &Rec) -> Option<(usize, i32)> {
+    if r.kind != KIND_BOX || r.x0 > r.x1 || r.y0 > r.y1 || r.z0 > r.z1 {
+        return None;
+    }
+    let dx = r.x1 - r.x0;
+    let dy = r.y1 - r.y0;
+    let dz = r.z1 - r.z0;
+    if dy == 0 && dz == 0 && dx > 0 && dx < 16 {
+        Some((0, dx + 1))
+    } else if dx == 0 && dz == 0 && dy > 0 && dy < 16 {
+        Some((1, dy + 1))
+    } else if dx == 0 && dy == 0 && dz > 0 && dz < 16 {
+        Some((2, dz + 1))
+    } else {
+        None
+    }
+}
+
+/// Merge a box-run cross-section with another adjacent run, or extend a
+/// ribbon by one box-run cross-section at either end.
+#[inline(never)]
+#[optimize(size)]
+fn union_box_ribbon(a: &Rec, b: &Rec) -> Option<Rec> {
+    if a.kind == KIND_BOX && b.kind == KIND_BOX {
+        let (aa, ta) = box_run(a)?;
+        let (ab, tb) = box_run(b)?;
+        if a.blk != b.blk || aa != ab || ta != tb {
+            return None;
+        }
+        let same_span = match aa {
+            0 => a.x0 == b.x0 && a.x1 == b.x1,
+            1 => a.y0 == b.y0 && a.y1 == b.y1,
+            _ => a.z0 == b.z0 && a.z1 == b.z1,
+        };
+        if !same_span {
+            return None;
+        }
+        let (ax, ay, az) = (a.x0, a.y0, a.z0);
+        let (bx, by, bz) = (b.x0, b.y0, b.z0);
+        let (sx, sy, sz, ex, ey, ez) = if (ax, az) <= (bx, bz) {
+            (ax, ay, az, bx, by, bz)
+        } else {
+            (bx, by, bz, ax, ay, az)
+        };
+        let u = Rec {
+            x0: sx,
+            z0: sz,
+            x1: ex,
+            z1: ez,
+            y0: sy,
+            y1: ey,
+            blk: a.blk,
+            kind: ta as u8,
+        };
+        return (encodable(&u) && volume(&u) == volume(a) + volume(b)).then_some(u);
+    }
+    let (run, rib) = if a.kind == KIND_BOX && b.kind >= 2 {
+        (a, b)
+    } else if b.kind == KIND_BOX && a.kind >= 2 {
+        (b, a)
+    } else {
+        return None;
+    };
+    let (axis, t) = box_run(run)?;
+    if t != rib.kind as i32 || axis != ribbon_axis(rib) || run.blk != rib.blk {
+        return None;
+    }
+    let base = ribbon_base(rib);
+    let (lo, hi) = match axis {
+        0 => (run.x0, run.x1),
+        1 => (run.y0, run.y1),
+        _ => (run.z0, run.z1),
+    };
+    if lo != base || hi != base + t - 1 {
+        return None;
+    }
+    let u = extend_line_with_cell(rib, run.x0, run.y0, run.z0, rib.blk)?;
+    (volume(&u) == volume(rib) + volume(run)).then_some(u)
+}
+
+/// Do two stored shapes share any cell? Boxes, lines and ribbons are handled.
+#[inline(never)]
+#[optimize(size)]
 fn shapes_intersect(a: &Rec, b: &Rec) -> bool {
     let (ax0, ax1, az0, az1) = bbox(a);
     let (bx0, bx1, bz0, bz1) = bbox(b);
-    let ay0 = a.y0.min(a.y1);
-    let ay1 = a.y0.max(a.y1);
-    let by0 = b.y0.min(b.y1);
-    let by1 = b.y0.max(b.y1);
+    let (ay0, ay1) = y_range(a);
+    let (by0, by1) = y_range(b);
     if ax1 < bx0 || bx1 < ax0 || az1 < bz0 || bz1 < az0 || ay1 < by0 || by1 < ay0 {
         return false;
     }
-    if a.line {
-        let n = line_len(a) as i32;
+    if a.kind == KIND_BOX && b.kind == KIND_BOX {
+        return true;
+    }
+    let probe = if a.kind != KIND_BOX { a } else { b };
+    let other = if a.kind != KIND_BOX { b } else { a };
+    if probe.kind == KIND_LINE {
+        let n = line_len(probe) as i32;
         let mut t = 0;
         while t < n {
-            let (x, y, z) = line_cell(a, t);
-            if contains(b, x, y, z) {
+            let (x, y, z) = line_cell(probe, t);
+            if contains(other, x, y, z) {
                 return true;
             }
             t += 1;
         }
         return false;
     }
-    if b.line {
-        let n = line_len(b) as i32;
-        let mut t = 0;
-        while t < n {
-            let (x, y, z) = line_cell(b, t);
-            if contains(a, x, y, z) {
+    let n = line_len(probe) as i32;
+    let thick = probe.kind as i32;
+    let mut t = 0;
+    while t < n {
+        let mut k = 0;
+        while k < thick {
+            let (x, y, z) = ribbon_cell(probe, t, k);
+            if contains(other, x, y, z) {
                 return true;
             }
-            t += 1;
+            k += 1;
         }
-        return false;
+        t += 1;
     }
-    true
+    false
 }
 
-#[inline]
+/// The cell rectangle of ribbon `r` inside chunk (cx, cz):
+/// `(first_t, last_t, first_k, last_k)`, or None when disjoint.
+#[inline(never)]
+#[optimize(size)]
+fn ribbon_chunk_rect(r: &Rec, cx: i32, cz: i32) -> Option<(i32, i32, i32, i32)> {
+    let cx0 = cx * 16;
+    let cz0 = cz * 16;
+    let n = line_len(r) as i32;
+    let tmax = r.kind as i32;
+    let axis = ribbon_axis(r);
+    let base = ribbon_base(r);
+    let (mut k0, mut k1) = (0, tmax - 1);
+    if axis == 0 {
+        k0 = k0.max(cx0 - base);
+        k1 = k1.min(cx0 + 15 - base);
+    }
+    if axis == 2 {
+        k0 = k0.max(cz0 - base);
+        k1 = k1.min(cz0 + 15 - base);
+    }
+    if k0 > k1 {
+        return None;
+    }
+    let (mut first, mut last) = (i32::MAX, -1);
+    let mut t = 0;
+    while t < n {
+        let (x, _, z) = line_cell(r, t);
+        let inside = match axis {
+            0 => z >= cz0 && z <= cz0 + 15,
+            1 => x >= cx0 && x <= cx0 + 15 && z >= cz0 && z <= cz0 + 15,
+            _ => x >= cx0 && x <= cx0 + 15,
+        };
+        if inside {
+            if first == i32::MAX {
+                first = t;
+            }
+            last = t;
+        }
+        t += 1;
+    }
+    (last >= first).then_some((first, last, k0, k1))
+}
+
+/// Build a valid box/line/ribbon covering ribbon `r` cells with line indices
+/// `t0..=t1` and thickness offsets `k0..=k1`.
+#[inline(never)]
+#[optimize(size)]
+fn ribbon_range(r: &Rec, t0: i32, t1: i32, k0: i32, k1: i32) -> Rec {
+    if t0 == t1 {
+        let (ax, ay, az) = ribbon_cell(r, t0, k0);
+        let (bx, by, bz) = ribbon_cell(r, t0, k1);
+        return Rec {
+            x0: ax.min(bx),
+            z0: az.min(bz),
+            x1: ax.max(bx),
+            z1: az.max(bz),
+            y0: ay.min(by),
+            y1: ay.max(by),
+            blk: r.blk,
+            kind: KIND_BOX,
+        };
+    }
+    let (ax, ay, az) = ribbon_cell(r, t0, k0);
+    let (bx, by, bz) = ribbon_cell(r, t1, k0);
+    let kind = if k0 == k1 {
+        KIND_LINE
+    } else {
+        (k1 - k0 + 1) as u8
+    };
+    Rec {
+        x0: ax,
+        z0: az,
+        x1: bx,
+        z1: bz,
+        y0: ay,
+        y1: by,
+        blk: r.blk,
+        kind,
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn push_ribbon_range(
+    out: &mut [Rec],
+    n: &mut usize,
+    r: &Rec,
+    t0: i32,
+    t1: i32,
+    k0: i32,
+    k1: i32,
+) {
+    if t0 <= t1 && k0 <= k1 {
+        out[*n] = ribbon_range(r, t0, t1, k0, k1);
+        *n += 1;
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
 fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
     let x0 = cx * 16;
     let z0 = cz * 16;
-    if !r.line {
+    if r.kind == KIND_BOX {
         return r.x1 >= x0 && r.x0 <= x0 + 15 && r.z1 >= z0 && r.z0 <= z0 + 15;
+    }
+    if r.kind >= 2 {
+        return ribbon_chunk_rect(r, cx, cz).is_some();
     }
     let (bx0, bx1, bz0, bz1) = bbox(r);
     if bx1 < x0 || bx0 > x0 + 15 || bz1 < z0 || bz0 > z0 + 15 {
@@ -491,9 +901,14 @@ fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
 }
 
 /// Intersection of a shape with one chunk, or None.
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
-    if r.line {
+    if r.kind >= 2 {
+        let (first, last, k0, k1) = ribbon_chunk_rect(r, cx, cz)?;
+        return Some(ribbon_range(r, first, last, k0, k1));
+    }
+    if r.kind == KIND_LINE {
         let x0 = cx * 16;
         let z0 = cz * 16;
         let n = line_len(r) as i32;
@@ -522,7 +937,7 @@ fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
                 y0: y,
                 y1: y,
                 blk: r.blk,
-                line: false,
+                kind: KIND_BOX,
             });
         }
         let (x0s, y0s, z0s) = line_cell(r, first);
@@ -535,7 +950,7 @@ fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
             y0: y0s,
             y1: y1s,
             blk: r.blk,
-            line: true,
+            kind: KIND_LINE,
         });
     }
     let x0 = r.x0.max(cx * 16);
@@ -553,14 +968,15 @@ fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
             y0: r.y0,
             y1: r.y1,
             blk: r.blk,
-            line: false,
+            kind: KIND_BOX,
         })
     }
 }
 
 /// Append one straight line segment of `len` cells starting at (x,y,z) with
 /// step (sx,sy,sz). A one-cell segment is stored as a box.
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn push_line_seg(
     out: &mut [Rec],
     n: &mut usize,
@@ -585,7 +1001,7 @@ fn push_line_seg(
             y0: y,
             y1: y,
             blk,
-            line: false,
+            kind: KIND_BOX,
         };
     } else {
         out[*n] = Rec {
@@ -596,17 +1012,53 @@ fn push_line_seg(
             y0: y,
             y1: y + sy * (len - 1),
             blk,
-            line: true,
+            kind: KIND_LINE,
         };
     }
     *n += 1;
 }
 
-/// Partition `r` around one cell into at most six boxes (or two line pieces).
+/// Partition `r` around one cell into at most six boxes (or two line/ribbon
+/// pieces plus up to two thickness boxes for a ribbon).
 #[inline(never)]
 #[optimize(size)]
 fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usize {
-    if r.line {
+    if r.kind >= 2 {
+        let axis = ribbon_axis(r);
+        let base = ribbon_base(r);
+        let k = axis_value(x, y, z, axis) - base;
+        let (px, py, pz) = match axis {
+            0 => (r.x0, y, z),
+            1 => (x, r.y0, z),
+            _ => (x, y, r.z0),
+        };
+        let (sx, sy, sz) = line_step(r);
+        let n = line_len(r) as i32;
+        let m = n - 1;
+        let t = if sx != 0 {
+            (px - r.x0) * sx
+        } else if sz != 0 {
+            (pz - r.z0) * sz
+        } else {
+            (py - r.y0) * sy
+        };
+        let thick = r.kind as i32;
+        let mut c = 0usize;
+        if t > 0 {
+            push_ribbon_range(out, &mut c, r, 0, t - 1, 0, thick - 1);
+        }
+        if t < m {
+            push_ribbon_range(out, &mut c, r, t + 1, m, 0, thick - 1);
+        }
+        if k > 0 {
+            push_ribbon_range(out, &mut c, r, t, t, 0, k - 1);
+        }
+        if k + 1 < thick {
+            push_ribbon_range(out, &mut c, r, t, t, k + 1, thick - 1);
+        }
+        return c;
+    }
+    if r.kind == KIND_LINE {
         let n = line_len(r) as i32;
         let (sx, sy, sz) = line_step(r);
         let m = n - 1;
@@ -638,7 +1090,7 @@ fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usiz
                 y0: ya,
                 y1: yb,
                 blk: r.blk,
-                line: false,
+                kind: KIND_BOX,
             };
             n += 1;
         }
@@ -665,11 +1117,33 @@ fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usiz
 }
 
 /// Partition `r` outside one chunk's x/z footprint. The result covers every
-/// cell of `r` not inside the chunk, in at most four boxes (two line pieces).
+/// cell of `r` not inside the chunk, in at most four boxes/line/ribbon pieces.
 #[inline(never)]
 #[optimize(size)]
 fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
-    if r.line {
+    if r.kind >= 2 {
+        let Some((first, last, k0, k1)) = ribbon_chunk_rect(r, cx, cz) else {
+            out[0] = *r;
+            return 1;
+        };
+        let n = line_len(r) as i32;
+        let thick = r.kind as i32;
+        let mut c = 0usize;
+        if first > 0 {
+            push_ribbon_range(out, &mut c, r, 0, first - 1, 0, thick - 1);
+        }
+        if last + 1 < n {
+            push_ribbon_range(out, &mut c, r, last + 1, n - 1, 0, thick - 1);
+        }
+        if k0 > 0 {
+            push_ribbon_range(out, &mut c, r, first, last, 0, k0 - 1);
+        }
+        if k1 + 1 < thick {
+            push_ribbon_range(out, &mut c, r, first, last, k1 + 1, thick - 1);
+        }
+        return c;
+    }
+    if r.kind == KIND_LINE {
         let x0 = cx * 16;
         let z0 = cz * 16;
         let n = line_len(r) as i32;
@@ -715,7 +1189,7 @@ fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
                 y0: r.y0,
                 y1: r.y1,
                 blk: r.blk,
-                line: false,
+                kind: KIND_BOX,
             };
             n += 1;
         }
@@ -748,7 +1222,7 @@ impl Edits {
         Self {
             lo: [0; CAP],
             hi: [0; CAP],
-            line: [0; CAP],
+            kind: [0; CAP],
             dim_n: [0; 3],
             n: 0,
             held_back: 0,
@@ -761,6 +1235,7 @@ impl Edits {
         }
     }
 
+    #[optimize(size)]
     pub fn clear(&mut self) {
         self.n = 0;
         self.dim_n = [0; 3];
@@ -769,21 +1244,25 @@ impl Edits {
     }
 
     /// Storage records in use.
+    #[optimize(size)]
     pub fn len(&self) -> usize {
         self.n
     }
 
     /// Storage records that can still be added.
+    #[optimize(size)]
     pub fn room(&self) -> usize {
         (CAP - self.held_back).saturating_sub(self.n)
     }
 
     /// Distinct home chunks holding boxes.
+    #[optimize(size)]
     pub fn chunks(&self) -> usize {
         self.nck
     }
 
     #[inline]
+    #[optimize(size)]
     fn dim_start(&self, dim: u8) -> usize {
         match dim {
             0 => 0,
@@ -794,6 +1273,7 @@ impl Edits {
     }
 
     #[inline]
+    #[optimize(size)]
     fn dim_end(&self, dim: u8) -> usize {
         if (dim as usize) < 3 {
             self.dim_start(dim) + self.dim_n[dim as usize] as usize
@@ -803,6 +1283,7 @@ impl Edits {
     }
 
     #[inline]
+    #[optimize(size)]
     fn get_rec(&self, i: usize) -> Rec {
         let a = self.lo[i];
         let b = self.hi[i];
@@ -810,7 +1291,8 @@ impl Edits {
         let z0 = ((a >> 15) & 0x7FFF) as i32 + WORLD_MIN;
         let y0 = (((a >> 30) & 3) | ((b & 0xF) << 2)) as i32;
         let blk = (b >> 24) as u8;
-        if self.line[i] != 0 {
+        let shape = self.kind[i];
+        if shape != 0 {
             let dir = ((b >> 4) & 0xF) as usize;
             let len = (((b >> 8) & 0x7F) as i32) + 2;
             let (sx, sy, sz) = if dir < LINE_DIRS.len() {
@@ -826,7 +1308,7 @@ impl Edits {
                 y0,
                 y1: y0 + sy * (len - 1),
                 blk,
-                line: true,
+                kind: shape,
             }
         } else {
             let ex = ((b >> 4) & 0x7F) as i32;
@@ -840,25 +1322,32 @@ impl Edits {
                 y0,
                 y1,
                 blk,
-                line: false,
+                kind: 0,
             }
         }
     }
 
     #[inline]
+    #[optimize(size)]
     fn put_rec(&mut self, i: usize, r: &Rec) {
         let xoff = (r.x0 - WORLD_MIN) as u32;
         let zoff = (r.z0 - WORLD_MIN) as u32;
         let y0 = r.y0 as u32;
         let lo = (xoff & 0x7FFF) | ((zoff & 0x7FFF) << 15) | ((y0 & 3) << 30);
         self.lo[i] = lo;
-        if r.line {
+        if r.kind != 0 {
             let (dir, len) = line_dir_len(r);
+            let thick = if r.kind >= 2 {
+                (r.kind as u32 - 1) << 15
+            } else {
+                0
+            };
             self.hi[i] = ((y0 >> 2) & 0xF)
                 | ((dir as u32 & 0xF) << 4)
                 | (((len - 2) as u32 & 0x7F) << 8)
+                | thick
                 | ((r.blk as u32) << 24);
-            self.line[i] = 1;
+            self.kind[i] = r.kind;
         } else {
             let ex = (r.x1 - r.x0) as u32;
             let ez = (r.z1 - r.z0) as u32;
@@ -868,11 +1357,12 @@ impl Edits {
                 | ((ez & 0x7F) << 11)
                 | ((y1 & 0x3F) << 18)
                 | ((r.blk as u32) << 24);
-            self.line[i] = 0;
+            self.kind[i] = 0;
         }
     }
 
     /// First record in `dim` whose (home_cx, home_cz) is >= (hcx, hcz).
+    #[optimize(size)]
     fn lower_bound_home(&self, dim: u8, hcx: i32, hcz: i32) -> usize {
         let mut a = self.dim_start(dim);
         let mut b = self.dim_end(dim);
@@ -889,6 +1379,7 @@ impl Edits {
         a
     }
 
+    #[optimize(size)]
     fn lower_bound_rec(&self, dim: u8, r: &Rec) -> usize {
         let mut a = self.dim_start(dim);
         let mut b = self.dim_end(dim);
@@ -904,6 +1395,7 @@ impl Edits {
         a
     }
 
+    #[optimize(size)]
     fn home_exists_other(&self, dim: u8, hcx: i32, hcz: i32, exclude: Option<usize>) -> bool {
         let end = self.dim_end(dim);
         let mut i = self.lower_bound_home(dim, hcx, hcz);
@@ -921,10 +1413,12 @@ impl Edits {
     }
 
     #[inline]
+    #[optimize(size)]
     fn home_exists(&self, dim: u8, hcx: i32, hcz: i32) -> bool {
         self.home_exists_other(dim, hcx, hcz, None)
     }
 
+    #[optimize(size)]
     fn add_protected_loaded(&mut self, dim: u8, cx: i32, cz: i32) -> bool {
         if self.is_protected(dim, cx, cz) {
             return true;
@@ -940,6 +1434,7 @@ impl Edits {
         true
     }
 
+    #[optimize(size)]
     fn remove_protected(&mut self, dim: u8, cx: i32, cz: i32) {
         let mut i = 0;
         while i < self.pn {
@@ -958,6 +1453,7 @@ impl Edits {
         }
     }
 
+    #[optimize(size)]
     fn protected_only_count(&self) -> usize {
         let mut n = 0usize;
         let mut i = 0;
@@ -970,12 +1466,14 @@ impl Edits {
         n
     }
 
+    #[optimize(size)]
     fn header_count(&self) -> usize {
         self.nck + self.protected_only_count()
     }
 
     /// Would removing `remove` (one record in `dim`) and inserting `adds`
     /// fit both the 4096-record table and the 256-header card limit?
+    #[optimize(size)]
     fn placement_fits(&self, dim: u8, remove: Option<usize>, adds: &[Rec]) -> bool {
         let mut i = 0;
         while i < adds.len() {
@@ -1051,6 +1549,7 @@ impl Edits {
         nck_after + prot_only <= CHUNKS
     }
 
+    #[optimize(size)]
     fn insert_raw(&mut self, dim: u8, pos: usize, r: &Rec) {
         let start = self.dim_start(dim);
         let end = self.dim_end(dim);
@@ -1065,13 +1564,14 @@ impl Edits {
         if pos < n {
             self.lo.copy_within(pos..n, pos + 1);
             self.hi.copy_within(pos..n, pos + 1);
-            self.line.copy_within(pos..n, pos + 1);
+            self.kind.copy_within(pos..n, pos + 1);
         }
         self.put_rec(pos, r);
         self.n = n + 1;
         self.dim_n[dim as usize] += 1;
     }
 
+    #[optimize(size)]
     fn remove_raw(&mut self, dim: u8, pos: usize) {
         let start = self.dim_start(dim);
         let end = self.dim_end(dim);
@@ -1087,13 +1587,14 @@ impl Edits {
         if pos + 1 < n {
             self.lo.copy_within(pos + 1..n, pos);
             self.hi.copy_within(pos + 1..n, pos);
-            self.line.copy_within(pos + 1..n, pos);
+            self.kind.copy_within(pos + 1..n, pos);
         }
-        self.line[n - 1] = 0;
+        self.kind[n - 1] = 0;
         self.n = n - 1;
         self.dim_n[dim as usize] -= 1;
     }
 
+    #[optimize(size)]
     fn insert_sorted(&mut self, dim: u8, r: &Rec) -> usize {
         let pos = self.lower_bound_rec(dim, r);
         self.insert_raw(dim, pos, r);
@@ -1102,6 +1603,7 @@ impl Edits {
 
     /// Find the box or line covering a cell. Home chunks are only searched
     /// where a shape of extent at most MAX_EXT could have its start corner.
+    #[optimize(size)]
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
         if !(0..64).contains(&y) || x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
             return None;
@@ -1139,15 +1641,39 @@ impl Edits {
         loop {
             let r = self.get_rec(idx);
             let mut found: Option<(usize, Rec)> = None;
-            if r.line {
+            if r.kind != KIND_BOX {
                 let (sx, sy, sz) = line_step(&r);
-                let ends = [
+                let mut cand: [(i32, i32, i32); 4] = [
                     (r.x0 - sx, r.y0 - sy, r.z0 - sz),
                     (r.x1 + sx, r.y1 + sy, r.z1 + sz),
+                    (0, 0, 0),
+                    (0, 0, 0),
                 ];
-                let mut d = 0;
-                while d < 2 && found.is_none() {
-                    let (fx, fy, fz) = ends[d];
+                let mut nc = 2usize;
+                let dir = line_dir_len(&r).0;
+                if ribbon_dir_ok(dir) {
+                    let axis = ribbon_axis(&r);
+                    let t_r = if r.kind == KIND_LINE {
+                        1
+                    } else {
+                        r.kind as i32
+                    };
+                    cand[2] = match axis {
+                        0 => (r.x0 + t_r, r.y0, r.z0),
+                        1 => (r.x0, r.y0 + t_r, r.z0),
+                        _ => (r.x0, r.y0, r.z0 + t_r),
+                    };
+                    cand[3] = match axis {
+                        0 => (r.x0 - 1, r.y0, r.z0),
+                        1 => (r.x0, r.y0 - 1, r.z0),
+                        _ => (r.x0, r.y0, r.z0 - 1),
+                    };
+                    nc = 4;
+                }
+                let mut d = 0usize;
+                while d < nc && found.is_none() {
+                    let (fx, fy, fz) = cand[d];
+                    let along = d < 2;
                     d += 1;
                     if !(0..64).contains(&fy) {
                         continue;
@@ -1162,12 +1688,20 @@ impl Edits {
                     if o.blk != r.blk {
                         continue;
                     }
-                    let u = if o.line {
-                        union_lines(&r, &o)
-                    } else if volume(&o) == 1 {
-                        extend_line_with_cell(&r, o.x0, o.y0, o.z0, r.blk)
-                    } else {
+                    let u = if along {
+                        if o.kind == KIND_BOX {
+                            if volume(&o) == 1 {
+                                extend_line_with_cell(&r, o.x0, o.y0, o.z0, r.blk)
+                            } else {
+                                union_box_ribbon(&r, &o)
+                            }
+                        } else {
+                            union_lines(&r, &o)
+                        }
+                    } else if o.kind == KIND_BOX {
                         None
+                    } else {
+                        union_ribbons(&r, &o)
                     };
                     if let Some(u) = u {
                         found = Some((j, u));
@@ -1191,7 +1725,7 @@ impl Edits {
                             continue;
                         }
                         let o = self.get_rec(j);
-                        if o.line || o.blk != r.blk {
+                        if o.kind != KIND_BOX || o.blk != r.blk {
                             continue;
                         }
                         let u = Rec {
@@ -1202,13 +1736,45 @@ impl Edits {
                             y0: r.y0.min(o.y0),
                             y1: r.y1.max(o.y1),
                             blk: r.blk,
-                            line: false,
+                            kind: KIND_BOX,
                         };
                         if !encodable(&u) || volume(&u) != volume(&r) + volume(&o) {
                             continue;
                         }
                         found = Some((j, u));
                         break;
+                    }
+                }
+                // A thickness run (column-built staircase/ramp section) joins
+                // an adjacent run or ribbon endpoint into a ribbon.
+                if found.is_none() {
+                    if let Some((axis, _)) = box_run(&r) {
+                        let offs = match axis {
+                            0 => [(0, -1, -1), (0, -1, 1), (0, 1, -1), (0, 1, 1)],
+                            1 => [(-1, 0, -1), (-1, 0, 1), (1, 0, -1), (1, 0, 1)],
+                            _ => [(-1, -1, 0), (-1, 1, 0), (1, -1, 0), (1, 1, 0)],
+                        };
+                        let mut d = 0usize;
+                        while d < 4 && found.is_none() {
+                            let (dx, dy, dz) = offs[d];
+                            d += 1;
+                            let (fx, fy, fz) = (r.x0 + dx, r.y0 + dy, r.z0 + dz);
+                            if !(0..64).contains(&fy) {
+                                continue;
+                            }
+                            let Some(j) = self.find_box_idx(dim, fx, fy, fz) else {
+                                continue;
+                            };
+                            if j == idx {
+                                continue;
+                            }
+                            let o = self.get_rec(j);
+                            if o.blk == r.blk && o.kind != KIND_LINE {
+                                if let Some(u) = union_box_ribbon(&r, &o) {
+                                    found = Some((j, u));
+                                }
+                            }
+                        }
                     }
                 }
                 // A lone cell joins a diagonal line (or another lone cell)
@@ -1231,9 +1797,11 @@ impl Edits {
                                             if j != idx {
                                                 let o = self.get_rec(j);
                                                 if o.blk == r.blk {
-                                                    let u = if o.line {
+                                                    let u = if o.kind == KIND_LINE {
                                                         extend_line_with_cell(&o, cx, cy, cz, r.blk)
-                                                    } else if volume(&o) == 1 {
+                                                    } else if o.kind == KIND_BOX
+                                                        && volume(&o) == 1
+                                                    {
                                                         line_from_cells(cx, cy, cz, o.x0, o.y0, o.z0, r.blk)
                                                     } else {
                                                         None
@@ -1284,9 +1852,9 @@ impl Edits {
                             if let Some(pos) = self.find_box_idx(dim, nx, ny, nzc) {
                                 let o = self.get_rec(pos);
                                 if o.blk == b {
-                                    let cand = if o.line {
+                                    let cand = if o.kind == KIND_LINE {
                                         extend_line_with_cell(&o, x, y, z, b)
-                                    } else if volume(&o) == 1 {
+                                    } else if o.kind == KIND_BOX && volume(&o) == 1 {
                                         line_from_cells(x, y, z, o.x0, o.y0, o.z0, b)
                                     } else {
                                         None
@@ -1337,7 +1905,7 @@ impl Edits {
                 continue;
             };
             let r = self.get_rec(pos);
-            if r.line || r.blk != b {
+            if r.kind != KIND_BOX || r.blk != b {
                 continue;
             }
             let u = Rec {
@@ -1348,7 +1916,7 @@ impl Edits {
                 y0: r.y0.min(y),
                 y1: r.y1.max(y),
                 blk: b,
-                line: false,
+                kind: KIND_BOX,
             };
             if !encodable(&u) || volume(&u) != volume(&r) + 1 {
                 continue;
@@ -1383,7 +1951,7 @@ impl Edits {
             y0: y,
             y1: y,
             blk: r.blk,
-            line: false,
+            kind: 0,
         };
         let mut adds = [EMPTY_REC; 7];
         let mut i = 0;
@@ -1425,7 +1993,7 @@ impl Edits {
                 y0: y,
                 y1: y,
                 blk: b,
-                line: false,
+                kind: 0,
             };
             let mut adds = [EMPTY_REC; 7];
             let mut i = 0;
@@ -1461,7 +2029,7 @@ impl Edits {
             y0: y,
             y1: y,
             blk: b,
-            line: false,
+            kind: 0,
         };
         if !self.placement_fits(dim, None, &[cell]) {
             return false;
@@ -1474,6 +2042,7 @@ impl Edits {
 
     /// `split` is kept as a small compatibility helper: world cell -> chunk
     /// coords and the legacy local cell index.
+    #[optimize(size)]
     pub fn split(x: i32, y: i32, z: i32) -> (i32, i32, u16) {
         let (cx, cz) = (x >> 4, z >> 4);
         let (lx, lz) = ((x & 15) as u16, (z & 15) as u16);
@@ -1499,9 +2068,17 @@ impl Edits {
         mut keep: F,
     ) -> usize {
         let mut dropped = 0usize;
-        let mut i = self.dim_start(dim);
+        let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
+        let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
+        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
+        let mut hcx = lo_hcx;
+        while hcx <= cx {
+        let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
         while i < self.dim_end(dim) {
             let r = self.get_rec(i);
+            if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
+                break;
+            }
             if !overlaps_chunk(&r, cx, cz) {
                 i += 1;
                 continue;
@@ -1513,7 +2090,28 @@ impl Edits {
             let total = volume(&c);
             let mut matched = 0usize;
             let mut first: Option<(i32, i32, i32)> = None;
-            if c.line {
+            if c.kind >= 2 {
+                let n = line_len(&c) as i32;
+                let thick = c.kind as i32;
+                let mut t = 0;
+                while t < n {
+                    let mut k = 0;
+                    while k < thick {
+                        let (x, y, z) = ribbon_cell(&c, t, k);
+                        let lx = (x - cx * 16) as usize;
+                        let lz = (z - cz * 16) as usize;
+                        let idx = encode(lx, y as usize, lz);
+                        if !keep(idx, r.blk) {
+                            matched += 1;
+                            if first.is_none() {
+                                first = Some((x, y, z));
+                            }
+                        }
+                        k += 1;
+                    }
+                    t += 1;
+                }
+            } else if c.kind == KIND_LINE {
                 let n = line_len(&c) as i32;
                 let mut t = 0;
                 while t < n {
@@ -1587,12 +2185,15 @@ impl Edits {
             }
             dropped += 1;
         }
+        hcx += 1;
+        }
         if !self.chunk_has_edits(dim, cx, cz) {
             self.remove_protected(dim, cx, cz);
         }
         dropped
     }
 
+    #[optimize(size)]
     fn chunk_has_edits(&self, dim: u8, cx: i32, cz: i32) -> bool {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
@@ -1617,6 +2218,7 @@ impl Edits {
     }
 
     /// Edit records intersecting one chunk.
+    #[optimize(size)]
     pub fn count_chunk(&self, dim: u8, cx: i32, cz: i32) -> usize {
         let mut n = 0usize;
         let end = self.dim_end(dim);
@@ -1681,6 +2283,7 @@ impl Edits {
         self.add_protected_loaded(dim, cx, cz)
     }
 
+    #[optimize(size)]
     fn max_new_piece_homes() -> usize {
         24
     }
@@ -1797,7 +2400,25 @@ impl Edits {
                     break;
                 }
                 if let Some(c) = clipped_to_chunk(&r, cx, cz) {
-                    if c.line {
+                    if c.kind >= 2 {
+                        let n = line_len(&c) as i32;
+                        let thick = c.kind as i32;
+                        let mut t = 0;
+                        while t < n {
+                            let mut k = 0;
+                            while k < thick {
+                                let (x, y, z) = ribbon_cell(&c, t, k);
+                                f(
+                                    (x - cx * 16) as usize,
+                                    y as usize,
+                                    (z - cz * 16) as usize,
+                                    r.blk,
+                                );
+                                k += 1;
+                            }
+                            t += 1;
+                        }
+                    } else if c.kind == KIND_LINE {
                         let n = line_len(&c) as i32;
                         let mut t = 0;
                         while t < n {
@@ -1887,7 +2508,20 @@ impl Edits {
             let end = self.dim_end(dim);
             while i < end {
                 let r = self.get_rec(i);
-                if r.line {
+                if r.kind >= 2 {
+                    let n = line_len(&r) as i32;
+                    let thick = r.kind as i32;
+                    let mut t = 0;
+                    while t < n {
+                        let mut k = 0;
+                        while k < thick {
+                            let (x, y, z) = ribbon_cell(&r, t, k);
+                            f(dim, x, y, z, r.blk);
+                            k += 1;
+                        }
+                        t += 1;
+                    }
+                } else if r.kind == KIND_LINE {
                     let n = line_len(&r) as i32;
                     let mut t = 0;
                     while t < n {
@@ -1916,6 +2550,7 @@ impl Edits {
         }
     }
 
+    #[optimize(size)]
     fn cell_count(&self) -> usize {
         let mut n = 0usize;
         let mut i = 0;
@@ -1925,6 +2560,7 @@ impl Edits {
         }
         n
     }
+    #[optimize(size)]
     fn legacy_cell_count(&self) -> usize {
         let mut n = 0usize;
         let mut i = 0;
@@ -1939,6 +2575,7 @@ impl Edits {
     }
 
     /// Bytes the legacy flat card layout needs for the represented cells.
+    #[optimize(size)]
     pub fn card_bytes(&self) -> usize {
         2 + self.nck * CHUNK_REC + self.legacy_cell_count() * EDIT_REC
     }
@@ -1990,7 +2627,24 @@ impl Edits {
                 while j < i {
                     let rj = self.get_rec(j);
                     if let Some(c) = clipped_to_chunk(&rj, hcx, hcz) {
-                        if c.line {
+                        if c.kind >= 2 {
+                            let n = line_len(&c) as i32;
+                            let thick = c.kind as i32;
+                            let mut t = 0;
+                            while t < n {
+                                let mut k = 0;
+                                while k < thick {
+                                    let (x, y, z) = ribbon_cell(&c, t, k);
+                                    let lx = (x - hcx * 16) as usize;
+                                    let lz = (z - hcz * 16) as usize;
+                                    put16(out, dst, encode(lx, y as usize, lz));
+                                    out[dst + 2] = rj.blk;
+                                    dst += EDIT_REC;
+                                    k += 1;
+                                }
+                                t += 1;
+                            }
+                        } else if c.kind == KIND_LINE {
                             let n = line_len(&c) as i32;
                             let mut t = 0;
                             while t < n {
@@ -2034,6 +2688,7 @@ impl Edits {
 
     /// Check the bytes of the legacy flat cell layout without keeping
     /// anything. Their length if they are whole and fit `CAP`, else None.
+    #[optimize(size)]
     pub fn validate_card(src: &[u8]) -> Option<usize> {
         let get16 = |at: usize| -> Option<usize> {
             Some(*src.get(at)? as usize | (*src.get(at + 1)? as usize) << 8)
@@ -2068,6 +2723,7 @@ impl Edits {
     /// Read what `write_card` wrote (an old v13-14 save), adding to this
     /// store (blocks go through `fix`). None if it is short, out of range or
     /// does not fit.
+    #[optimize(size)]
     pub fn read_card<F: Fn(u8) -> u8>(&mut self, src: &[u8], fix: F) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -2108,6 +2764,7 @@ impl Edits {
     }
 
     /// Does `r` overlap any stored shape in `dim`?
+    #[optimize(size)]
     fn overlaps_any(&self, dim: u8, r: &Rec) -> bool {
         let (minx, maxx, minz, maxz) = bbox(r);
         let end = self.dim_end(dim);
@@ -2133,17 +2790,11 @@ impl Edits {
         false
     }
 
-    /// Fill the 16x16x16 bitset `scratch` from all AIR box/line records of
-    /// this home chunk lying inside the chunk and the y window at `wy`.
+    /// Fill the 16x16x16 bitset `scratch` from all box/line records of `kind`
+    /// in this home chunk lying inside the chunk and the y window at `wy`.
     #[inline(never)]
     #[optimize(size)]
-    fn fill_air_region(
-        &mut self,
-        dim: u8,
-        hcx: i32,
-        hcz: i32,
-        wy: i32,
-    ) -> usize {
+    fn fill_region(&mut self, dim: u8, hcx: i32, hcz: i32, wy: i32, kind: u8) -> usize {
         self.scratch = [0; 512];
         let rx = hcx * 16;
         let rz = hcz * 16;
@@ -2155,9 +2806,22 @@ impl Edits {
             if (r.x0 >> 4) != hcx || (r.z0 >> 4) != hcz {
                 break;
             }
-            if air_in_region(&r, rx, wy, rz) {
+            if in_region(&r, rx, wy, rz, kind) {
                 count += 1;
-                if r.line {
+                if r.kind >= 2 {
+                    let n = line_len(&r) as i32;
+                    let thick = r.kind as i32;
+                    let mut t = 0;
+                    while t < n {
+                        let mut kc = 0;
+                        while kc < thick {
+                            let (x, y, z) = ribbon_cell(&r, t, kc);
+                            air_bit_set(&mut self.scratch, x - rx, y - wy, z - rz);
+                            kc += 1;
+                        }
+                        t += 1;
+                    }
+                } else if r.kind == KIND_LINE {
                     let n = line_len(&r) as i32;
                     let mut t = 0;
                     while t < n {
@@ -2190,7 +2854,7 @@ impl Edits {
     /// consumes and returns how many boxes the filled volume needs.
     #[inline(never)]
     #[optimize(size)]
-    fn air_grid_count(&mut self) -> usize {
+    fn grid_count(&mut self) -> usize {
         let mut count = 0usize;
         let mut y = 0i32;
         while y < 16 {
@@ -2256,7 +2920,7 @@ impl Edits {
     /// Emit the same greedy boxes from the bitset back into the sorted table.
     #[inline(never)]
     #[optimize(size)]
-    fn air_grid_emit(&mut self, dim: u8, hcx: i32, hcz: i32, wy: i32) {
+    fn grid_emit(&mut self, dim: u8, hcx: i32, hcz: i32, wy: i32, kind: u8) {
         let rx = hcx * 16;
         let rz = hcz * 16;
         let mut y = 0i32;
@@ -2316,8 +2980,8 @@ impl Edits {
                             z1: rz + z1,
                             y0: wy + y,
                             y1: wy + y1,
-                            blk: 0,
-                            line: false,
+                            blk: kind,
+                            kind: 0,
                         };
                         let _ = self.insert_sorted(dim, &rec);
                     }
@@ -2329,28 +2993,29 @@ impl Edits {
         }
     }
 
-    /// Coalesce AIR overrides in one 16x16x16 chunk window when that strictly
+    /// Coalesce `kind` records in one 16x16x16 chunk window when that strictly
     /// reduces the record count. Returns records saved.
     #[inline(never)]
     #[optimize(size)]
-    fn compact_air_region(
+    fn compact_region(
         &mut self,
         dim: u8,
         hcx: i32,
         hcz: i32,
         wy: i32,
+        kind: u8,
     ) -> usize {
         let rx = hcx * 16;
         let rz = hcz * 16;
-        let old = self.fill_air_region(dim, hcx, hcz, wy);
+        let old = self.fill_region(dim, hcx, hcz, wy, kind);
         if old < 2 {
             return 0;
         }
-        let new = self.air_grid_count();
+        let new = self.grid_count();
         if new >= old {
             return 0;
         }
-        let again = self.fill_air_region(dim, hcx, hcz, wy);
+        let again = self.fill_region(dim, hcx, hcz, wy, kind);
         if again != old {
             return 0;
         }
@@ -2360,24 +3025,25 @@ impl Edits {
             if (r.x0 >> 4) != hcx || (r.z0 >> 4) != hcz {
                 break;
             }
-            if air_in_region(&r, rx, wy, rz) {
+            if in_region(&r, rx, wy, rz, kind) {
                 self.remove_raw(dim, i);
             } else {
                 i += 1;
             }
         }
-        self.air_grid_emit(dim, hcx, hcz, wy);
+        self.grid_emit(dim, hcx, hcz, wy, kind);
         old - new
     }
 
-    /// Coalesce fragmented AIR edits into maximal boxes in overlapping
-    /// 16x16x16 home-chunk windows (x/z = chunk, y windows stepped by 8).
-    /// Random leaf decay can leave dozens of AIR boxes where a few cover the
-    /// same cells; this pass is meant for the quiet save/load paths, and never
-    /// increases the record count.
+    /// Coalesce fragmented edits of every block kind into maximal boxes in
+    /// overlapping 16x16x16 home-chunk windows (x/z = chunk, y windows stepped
+    /// by 8). AIR leaf decay and remodel splits can leave dozens of pieces
+    /// where a few boxes cover the same cells; this pass is meant for the quiet
+    /// save/load paths, never increases the record count, and skips a non-AIR
+    /// kind with fewer than three fully-contained records in a window.
     #[inline(never)]
     #[optimize(size)]
-    pub fn compact_air(&mut self) -> usize {
+    pub fn compact_blocks(&mut self) -> usize {
         let mut saved = 0usize;
         let mut dim = 0u8;
         while dim < 3 {
@@ -2394,40 +3060,54 @@ impl Edits {
                     }
                     j += 1;
                 }
-                // Which overlapping y windows (0,8,..,48) fully contain an
-                // AIR record of this chunk?
-                let mut mask = 0u8;
-                let mut k = i;
-                while k < j {
-                    let rr = self.get_rec(k);
-                    if rr.blk == 0 {
-                        let xa = rr.x0.min(rr.x1);
-                        let xb = rr.x0.max(rr.x1);
-                        let ya = rr.y0.min(rr.y1);
-                        let yb = rr.y0.max(rr.y1);
-                        let za = rr.z0.min(rr.z1);
-                        let zb = rr.z0.max(rr.z1);
-                        if xa >= hcx * 16 && xb < hcx * 16 + 16
-                            && za >= hcz * 16 && zb < hcz * 16 + 16
-                        {
-                            let mut w = 0i32;
-                            while w <= 6 {
-                                let wy = w * 8;
-                                if ya >= wy && yb < wy + 16 {
-                                    mask |= 1u8 << w;
+                if j - i >= 2 {
+                    let rx = hcx * 16;
+                    let rz = hcz * 16;
+                    // Which kinds have at least 2 (AIR) / 3 (other) records
+                    // wholly in one overlapping y window (0,8,..,48)?
+                    let mut w = 0i32;
+                    while w <= 6 {
+                        let wy = w * 8;
+                        let mut seen = [0u8; 32];
+                        let mut twice = [0u8; 32];
+                        let mut many = [0u8; 32];
+                        let mut k = i;
+                        while k < j {
+                            let rr = self.get_rec(k);
+                            if in_region(&rr, rx, wy, rz, rr.blk) {
+                                let b = rr.blk as usize;
+                                let bit = 1u8 << (b & 7);
+                                if seen[b >> 3] & bit == 0 {
+                                    seen[b >> 3] |= bit;
+                                } else if twice[b >> 3] & bit == 0 {
+                                    twice[b >> 3] |= bit;
+                                } else {
+                                    many[b >> 3] |= bit;
                                 }
-                                w += 1;
                             }
+                            k += 1;
                         }
+                        let mut b = 0usize;
+                        while b < 256 {
+                            let bit = 1u8 << (b & 7);
+                            let ready = if b == 0 {
+                                twice[b >> 3] & bit != 0
+                            } else {
+                                many[b >> 3] & bit != 0
+                            };
+                            if ready {
+                                saved += self.compact_region(
+                                    dim,
+                                    hcx,
+                                    hcz,
+                                    wy,
+                                    b as u8,
+                                );
+                            }
+                            b += 1;
+                        }
+                        w += 1;
                     }
-                    k += 1;
-                }
-                let mut w = 0u8;
-                while w <= 6 {
-                    if mask & (1u8 << w) != 0 {
-                        saved += self.compact_air_region(dim, hcx, hcz, w as i32 * 8);
-                    }
-                    w += 1;
                 }
                 let end2 = self.dim_end(dim);
                 let mut next = i + 1;
@@ -2439,6 +3119,28 @@ impl Edits {
                     next += 1;
                 }
                 i = next;
+            }
+            dim += 1;
+        }
+        // Join column-built thickness runs (and existing parallel lines) into
+        // ribbons after the greedy box pass. Normal boxes are skipped quickly;
+        // only runs, lines and ribbons pay for the merge scan.
+        let mut dim = 0u8;
+        while dim < 3 {
+            let mut i = self.dim_start(dim);
+            while i < self.dim_end(dim) {
+                let r = self.get_rec(i);
+                let try_it = r.kind != KIND_BOX || box_run(&r).is_some();
+                if try_it {
+                    let before = self.n;
+                    let at = self.merge_at(dim, i);
+                    if self.n < before {
+                        saved += before - self.n;
+                        i = at;
+                        continue;
+                    }
+                }
+                i += 1;
             }
             dim += 1;
         }
@@ -2463,6 +3165,7 @@ impl Edits {
     /// Insert a box or line read from a card. Disjoint shapes go in as one
     /// record and merge with neighbours; overlapping shapes fall back to
     /// cell-by-cell last-write-wins, matching the old reader.
+    #[optimize(size)]
     fn load_shape(&mut self, dim: u8, r: Rec) -> bool {
         if !encodable(&r) {
             return false;
@@ -2472,7 +3175,24 @@ impl Edits {
             let _ = self.merge_at(dim, at);
             return true;
         }
-        if r.line {
+        if r.kind >= 2 {
+            let n = line_len(&r) as i32;
+            let thick = r.kind as i32;
+            let mut t = 0;
+            while t < n {
+                let mut k = 0;
+                while k < thick {
+                    let (x, y, z) = ribbon_cell(&r, t, k);
+                    if !self.record(dim, x, y, z, r.blk) {
+                        return false;
+                    }
+                    k += 1;
+                }
+                t += 1;
+            }
+            return true;
+        }
+        if r.kind == KIND_LINE {
             let n = line_len(&r) as i32;
             let mut t = 0;
             while t < n {
@@ -2502,16 +3222,24 @@ impl Edits {
         true
     }
 
+    #[optimize(size)]
     fn load_box(&mut self, dim: u8, r: Rec) -> bool {
         self.load_shape(dim, r)
     }
 
+    #[optimize(size)]
     fn load_line(&mut self, dim: u8, r: Rec) -> bool {
+        self.load_shape(dim, r)
+    }
+
+    #[optimize(size)]
+    fn load_ribbon(&mut self, dim: u8, r: Rec) -> bool {
         self.load_shape(dim, r)
     }
 
     /// Fast path for tools and generators: insert one disjoint box. Overlapping
     /// or adjacent inputs fall back to the normal last-write / merge rules.
+    #[optimize(size)]
     pub fn record_box(
         &mut self,
         dim: u8,
@@ -2536,7 +3264,7 @@ impl Edits {
                 y0,
                 y1,
                 blk,
-                line: false,
+                kind: 0,
             },
         )
     }
@@ -2584,9 +3312,16 @@ impl Edits {
                     let idx = encode(lx, r.y0 as usize, lz);
                     let same_cx = (r.x0.max(r.x1) >> 4) == hcx;
                     let same_cz = (r.z0.max(r.z1) >> 4) == hcz;
-                    if r.line {
+                    if r.kind != 0 {
                         let (dir, len) = line_dir_len(&r);
-                        let v = (LINE_MARK << 20)
+                        let mark = if r.kind >= 2 { RIBBON_MARK } else { LINE_MARK };
+                        let thick = if r.kind >= 2 {
+                            ((r.kind as u32 - 1) & 0xF) << 7
+                        } else {
+                            0
+                        };
+                        let v = (mark << 20)
+                            | thick
                             | ((dir as u32 & 0xF) << 16)
                             | ((len - 2) as u32 & 0x7F);
                         put16(out, dst, idx | WBOX);
@@ -2672,6 +3407,7 @@ impl Edits {
         }
         let mut at = 2;
         let mut c = 0;
+        let mut last_key: Option<(u8, i32, i32, i32, i32, i32)> = None;
         while c < chunks {
             let dim = *src.get(at)?;
             let cx = get16(at + 1)? as i16 as i32;
@@ -2706,13 +3442,26 @@ impl Edits {
                     let x0 = cx * 16 + lx;
                     let z0 = cz * 16 + lz;
                     let marker = v >> 20;
-                    if marker == LINE_MARK {
-                        if (v & 0x0F80) != 0 {
-                            return None;
-                        }
+                    if marker == LINE_MARK || marker == RIBBON_MARK {
+                        let ribbon = marker == RIBBON_MARK;
+                        let kind = if ribbon {
+                            if (v & 0x00F800) != 0 {
+                                return None;
+                            }
+                            let t = (((v >> 7) & 0xF) as u8) + 1;
+                            if t < 2 {
+                                return None;
+                            }
+                            t
+                        } else {
+                            if (v & 0x00FF80) != 0 {
+                                return None;
+                            }
+                            KIND_LINE
+                        };
                         let dir = ((v >> 16) & 0xF) as usize;
                         let len = ((v & 0x7F) as i32) + 2;
-                        if dir >= LINE_DIRS.len() {
+                        if dir >= LINE_DIRS.len() || (ribbon && !ribbon_dir_ok(dir)) {
                             return None;
                         }
                         let (sx, sy, sz) = LINE_DIRS[dir];
@@ -2724,7 +3473,7 @@ impl Edits {
                             y0,
                             y1: y0 + sy * (len - 1),
                             blk: b,
-                            line: true,
+                            kind,
                         };
                         if !encodable(&rec) {
                             return None;
@@ -2734,8 +3483,13 @@ impl Edits {
                                 blk: fix(rec.blk),
                                 ..rec
                             };
+                            if direct && !direct_order_ok(&mut last_key, dim, &rec) {
+                                return None;
+                            }
                             let ok = if direct {
                                 e.load_direct(dim, &rec)
+                            } else if ribbon {
+                                e.load_ribbon(dim, rec)
                             } else {
                                 e.load_line(dim, rec)
                             };
@@ -2761,7 +3515,7 @@ impl Edits {
                             y0,
                             y1,
                             blk: b,
-                            line: false,
+                            kind: 0,
                         };
                         if !encodable(&rec) {
                             return None;
@@ -2771,6 +3525,9 @@ impl Edits {
                                 blk: fix(rec.blk),
                                 ..rec
                             };
+                            if direct && !direct_order_ok(&mut last_key, dim, &rec) {
+                                return None;
+                            }
                             let ok = if direct {
                                 e.load_direct(dim, &rec)
                             } else {
@@ -2800,13 +3557,15 @@ impl Edits {
                             y0,
                             y1: y0,
                             blk: fix(b),
-                            line: false,
+                            kind: 0,
                         };
                         if x0 > WORLD_MAX || x0 + len as i32 - 1 < WORLD_MIN {
                             return None;
                         }
                         if let Some(e) = edits.as_deref_mut() {
-                            if !e.load_direct(dim, &rec) {
+                            if !direct_order_ok(&mut last_key, dim, &rec)
+                                || !e.load_direct(dim, &rec)
+                            {
                                 return None;
                             }
                         }
@@ -2847,7 +3606,7 @@ impl Edits {
                         y0: y0 as i32,
                         y1: y1 as i32,
                         blk: b,
-                        line: false,
+                        kind: 0,
                     };
                     if !encodable(&rec) {
                         return None;
@@ -2857,6 +3616,9 @@ impl Edits {
                             blk: fix(rec.blk),
                             ..rec
                         };
+                        if direct && !direct_order_ok(&mut last_key, dim, &rec) {
+                            return None;
+                        }
                         let ok = if direct {
                             e.load_direct(dim, &rec)
                         } else {
@@ -2883,9 +3645,10 @@ impl Edits {
                             let y = (idx >> 8) as i32;
                             let rec = Rec {
                                 x0: x, z0: z, x1: x, z1: z,
-                                y0: y, y1: y, blk: b, line: false,
+                                y0: y, y1: y, blk: b, kind: 0,
                             };
-                            e.load_direct(dim, &rec)
+                            direct_order_ok(&mut last_key, dim, &rec)
+                                && e.load_direct(dim, &rec)
                         } else {
                             e.record(dim, x, (idx >> 8) as i32, z, b)
                         };
@@ -3506,7 +4269,7 @@ mod tests {
         }
         assert_eq!(e.get(0, 10, 5, 10), None);
         let rec = e.get_rec(e.dim_start(0));
-        assert!(rec.line && volume(&rec) == 10);
+        assert!(rec.kind != 0 && volume(&rec) == 10);
 
         // Horizontal diagonal with opposite z slope, placed in reverse.
         let mut e = Box::new(Edits::new());
@@ -3517,7 +4280,7 @@ mod tests {
         for i in 0..9 {
             assert_eq!(e.get(0, i, 7, 12 - i), Some(4));
         }
-        assert!(e.get_rec(0).line);
+        assert!(e.get_rec(0).kind != 0);
 
         // 3D diagonal (x+, y+, z-).
         let mut e = Box::new(Edits::new());
@@ -3545,7 +4308,7 @@ mod tests {
             assert!(e.record(0, i, 5, 5, 2));
         }
         assert_eq!(e.len(), 1);
-        assert!(!e.get_rec(0).line);
+        assert_eq!(e.get_rec(0).kind, 0);
     }
 
     #[test]
@@ -3564,7 +4327,7 @@ mod tests {
         // Restore the middle cell: collapses back to one line.
         assert!(e.record(0, 4, 10, 4, 3));
         assert_eq!(e.len(), 1);
-        assert!(e.get_rec(0).line);
+        assert!(e.get_rec(0).kind != 0);
         // Same block is a no-op; overwriting the endpoint trims one piece.
         assert!(e.record(0, 0, 10, 0, 3));
         assert_eq!(e.len(), 1);
@@ -3603,7 +4366,220 @@ mod tests {
     }
 
     #[test]
-    fn compact_air_reboxes_random_leaf_air_into_one_box() {
+    fn parallel_diagonal_lines_merge_into_one_ribbon() {
+        let mut e = Box::new(Edits::new());
+        for y in 10..13 {
+            for i in 0..16 {
+                assert!(e.record(0, i, y, i, 3));
+            }
+        }
+        assert_eq!(e.len(), 1, "three parallel lines should be one ribbon");
+        let r = e.get_rec(0);
+        assert_eq!(r.kind, 3);
+        assert_eq!(volume(&r), 48);
+        let mut n = 0usize;
+        e.for_each(|d, x, y, z, b| {
+            assert_eq!((d, b), (0, 3));
+            assert_eq!((x, z), (x, x));
+            assert!((10..13).contains(&y));
+            n += 1;
+        });
+        assert_eq!(n, 48);
+        assert_eq!(e.get(0, 5, 12, 5), Some(3));
+        assert_eq!(e.get(0, 5, 13, 5), None);
+        let mut buf = vec![0u8; CARD_MAX];
+        let len = e.write_packed(&mut buf);
+        assert_eq!(len, 2 + CHUNK_REC + WORLD_BOX_REC);
+        let at = 2 + CHUNK_REC;
+        let v = buf[at + 3] as u32
+            | ((buf[at + 4] as u32) << 8)
+            | ((buf[at + 5] as u32) << 16);
+        assert_eq!(v >> 20, RIBBON_MARK);
+        assert_eq!((v >> 7) & 0xF, 2);
+        assert_eq!(Edits::validate_packed(&buf[..len]), Some(len));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed_direct(&buf[..len], |b| b), Some(len));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.get_rec(0).kind, 3);
+        assert_eq!(back.get_rec(0).kind, r.kind);
+        let mut cells = 0usize;
+        back.for_each(|_, _, _, _, _| cells += 1);
+        assert_eq!(cells, 48);
+    }
+
+    #[test]
+    fn overwriting_and_clearing_clip_ribbons_without_losing_cells() {
+        let mut e = Box::new(Edits::new());
+        for y in 20..22 {
+            for i in -20..21 {
+                assert!(e.record(0, i, y, i, 5));
+            }
+        }
+        assert_eq!(e.len(), 1);
+        assert_eq!(e.get_rec(0).kind, 2);
+        let before = e.cell_count();
+        assert_eq!(before, 82);
+        // Overwrite an interior cell: bounded pieces, exact remaining map.
+        assert!(e.record(0, 0, 21, 0, 4));
+        assert_eq!(e.get(0, 0, 21, 0), Some(4));
+        assert!(e.len() <= 6, "ribbon split made {} records", e.len());
+        assert_eq!(e.cell_count(), before);
+        let mut n3 = 0usize;
+        e.for_each(|_, _, _, _, b| {
+            if b == 5 {
+                n3 += 1;
+            }
+        });
+        assert_eq!(n3, before - 1);
+        // Clear chunk (-2,-2) (x/z -32..-17): only the ribbon's chunk part goes.
+        let mut e2 = Box::new(Edits::new());
+        for y in 20..22 {
+            for i in -20..21 {
+                assert!(e2.record(0, i, y, i, 5));
+            }
+        }
+        let removed = e2.clear_chunk(0, -2, -2);
+        assert_eq!(removed, 8);
+        assert_eq!(e2.get(0, -20, 20, -20), None);
+        assert_eq!(e2.get(0, -16, 20, -16), Some(5));
+        assert_eq!(e2.get(0, 20, 21, 20), Some(5));
+        let mut left = 0usize;
+        e2.for_each(|_, _, _, _, b| {
+            assert_eq!(b, 5);
+            left += 1;
+        });
+        assert_eq!(left, 74);
+        // Sync in chunk (0,0): drop every 3rd matching cell and keep the rest.
+        let mut e3 = Box::new(Edits::new());
+        for y in 20..22 {
+            for i in -20..21 {
+                assert!(e3.record(0, i, y, i, 5));
+            }
+        }
+        let dropped = e3.sync_chunk(0, 0, 0, |cell, _| cell % 3 != 0);
+        assert!(dropped > 0);
+        let mut after = 0usize;
+        e3.for_each(|_, _, _, _, b| {
+            assert_eq!(b, 5);
+            after += 1;
+        });
+        assert_eq!(after, before - dropped);
+        let mut buf = vec![0u8; CARD_MAX];
+        let len = e3.write_packed(&mut buf);
+        assert_eq!(Edits::validate_packed(&buf[..len]), Some(len));
+    }
+
+    #[test]
+    fn ribbon_card_validation_rejects_bad_thickness_and_directions() {
+        let mut e = Box::new(Edits::new());
+        for y in 10..12 {
+            for i in 0..8 {
+                assert!(e.record(0, i, y, i, 3));
+            }
+        }
+        assert_eq!(e.len(), 1);
+        let mut buf = vec![0u8; CARD_MAX];
+        let len = e.write_packed(&mut buf);
+        assert_eq!(len, 2 + CHUNK_REC + WORLD_BOX_REC);
+        let at = 2 + CHUNK_REC;
+        // Spare bits 11..15 must be zero.
+        let mut bit = 11u32;
+        while bit <= 15 {
+            let mut bad = buf.clone();
+            let mut v = bad[at + 3] as u32
+                | ((bad[at + 4] as u32) << 8)
+                | ((bad[at + 5] as u32) << 16);
+            v |= 1 << bit;
+            bad[at + 3] = v as u8;
+            bad[at + 4] = (v >> 8) as u8;
+            bad[at + 5] = (v >> 16) as u8;
+            assert_eq!(Edits::validate_packed(&bad[..len]), None, "bit {bit}");
+            bit += 1;
+        }
+        // Thickness 1 is canonicalized to a plain line, not marker 0x1.
+        let mut bad = buf.clone();
+        let mut v = bad[at + 3] as u32
+            | ((bad[at + 4] as u32) << 8)
+            | ((bad[at + 5] as u32) << 16);
+        v &= !(0xF << 7);
+        bad[at + 3] = v as u8;
+        bad[at + 4] = (v >> 8) as u8;
+        bad[at + 5] = (v >> 16) as u8;
+        assert_eq!(Edits::validate_packed(&bad[..len]), None);
+        // 3-D direction (1,1,1) has no perpendicular thickness axis.
+        let mut bad = buf.clone();
+        let mut v = bad[at + 3] as u32
+            | ((bad[at + 4] as u32) << 8)
+            | ((bad[at + 5] as u32) << 16);
+        v = (v & !(0xF << 16)) | (4 << 16);
+        bad[at + 3] = v as u8;
+        bad[at + 4] = (v >> 8) as u8;
+        bad[at + 5] = (v >> 16) as u8;
+        assert_eq!(Edits::validate_packed(&bad[..len]), None);
+    }
+
+    #[test]
+    fn column_built_diagonal_walls_merge_into_ribbons() {
+        // Build each thickness run column by column (not row by row).
+        let mut e = Box::new(Edits::new());
+        for i in 0..8 {
+            for z in 0..3 {
+                assert!(e.record(0, i, 10 + i, z, 3));
+            }
+        }
+        assert_eq!(e.len(), 1, "column-first wall should be one ribbon");
+        let r = e.get_rec(0);
+        assert_eq!(r.kind, 3);
+        assert_eq!(volume(&r), 24);
+        assert_eq!(e.get(0, 4, 14, 2), Some(3));
+        assert_eq!(e.get(0, 4, 14, 3), None);
+        // The same for a y-thickness ramp deck (columns along x/z).
+        let mut e = Box::new(Edits::new());
+        for i in 0..8 {
+            for y in 20..23 {
+                assert!(e.record(0, i, y, i, 5));
+            }
+        }
+        assert_eq!(e.len(), 1);
+        assert_eq!(e.get_rec(0).kind, 3);
+        assert_eq!(volume(&e.get_rec(0)), 24);
+        assert_eq!(e.get(0, 4, 22, 4), Some(5));
+        assert_eq!(e.get(0, 4, 23, 4), None);
+    }
+
+    #[test]
+    fn compaction_recognizes_existing_box_strips_as_ribbons() {
+        // Craft a v24 card with five separate local boxes forming a diagonal
+        // thickness-3 wall (what an old save or column-built wall looks like).
+        let mut bytes = vec![0u8; 2 + CHUNK_REC + 5 * BOX_REC];
+        bytes[0] = 1;
+        bytes[2] = 0;
+        bytes[3..5].copy_from_slice(&0i16.to_le_bytes());
+        bytes[5..7].copy_from_slice(&0i16.to_le_bytes());
+        bytes[7..9].copy_from_slice(&5u16.to_le_bytes());
+        let mut at = 2 + CHUNK_REC;
+        for i in 0..5usize {
+            let lo = encode(i, 10 + i, 0);
+            let hi = encode(i, 10 + i, 2);
+            bytes[at..at + 2].copy_from_slice(&(lo | BOX).to_le_bytes());
+            bytes[at + 2] = 3;
+            bytes[at + 3..at + 5].copy_from_slice(&hi.to_le_bytes());
+            at += BOX_REC;
+        }
+        assert_eq!(Edits::validate_packed(&bytes), Some(bytes.len()));
+        let mut e = Box::new(Edits::new());
+        assert_eq!(e.read_packed_direct(&bytes, |b| b), Some(bytes.len()));
+        assert_eq!(e.len(), 5);
+        assert_eq!(e.compact_blocks(), 4);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e.get_rec(0).kind, 3);
+        assert_eq!(volume(&e.get_rec(0)), 15);
+        assert_eq!(e.get(0, 2, 12, 1), Some(3));
+        assert_eq!(e.get(0, 2, 12, 3), None);
+    }
+
+    #[test]
+    fn compact_blocks_reboxes_random_leaf_air_into_one_box() {
         let mut cells = Vec::new();
         for y in 10..14 {
             for z in 2..7 {
@@ -3634,7 +4610,7 @@ mod tests {
         assert!(e.record(0, 11, 31, 11, 4));
         let protected_before = e.set_protected(0, 0, 0, true);
         assert!(protected_before);
-        let saved = e.compact_air();
+        let saved = e.compact_blocks();
         assert!(saved >= before - 1);
         assert_eq!(e.len(), 2 + 1); // one AIR box, one stone slab, one wood line
         for &(x, y, z) in &cells {
@@ -3646,17 +4622,105 @@ mod tests {
     }
 
     #[test]
-    fn compact_air_is_a_no_op_when_nothing_improves() {
+    fn compact_blocks_is_a_no_op_when_nothing_improves() {
         let mut e = Box::new(Edits::new());
         assert!(e.record(0, 1, 5, 1, 0));
         assert!(e.record(0, 10, 5, 1, 0));
         assert!(e.record(0, 1, 5, 10, 0));
         let before = e.len();
-        assert_eq!(e.compact_air(), 0);
+        assert_eq!(e.compact_blocks(), 0);
         assert_eq!(e.len(), before);
         assert_eq!(e.get(0, 1, 5, 1), Some(0));
         assert_eq!(e.get(0, 10, 5, 1), Some(0));
         assert_eq!(e.get(0, 1, 5, 10), Some(0));
+    }
+
+    #[test]
+    fn compact_blocks_merges_fragmented_non_air_too() {
+        let mut cells = Vec::new();
+        for y in 10..14 {
+            for z in 2..7 {
+                for x in 2..7 {
+                    cells.push((x, y, z));
+                }
+            }
+        }
+        let mut seed = 54321u32;
+        let mut i = cells.len() - 1;
+        while i > 0 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let j = seed as usize % (i + 1);
+            cells.swap(i, j);
+            i -= 1;
+        }
+        let mut e = Box::new(Edits::new());
+        for &(x, y, z) in &cells {
+            assert!(e.record(0, x, y, z, 14));
+        }
+        let before = e.len();
+        assert!(before > 10, "expected fragmented random fill, got {before}");
+        // An untouched stone box must survive alongside the merged glass box.
+        for x in 10..15 {
+            assert!(e.record(0, x, 20, 10, 3));
+        }
+        let saved = e.compact_blocks();
+        assert!(saved >= before - 1);
+        assert_eq!(e.len(), 2);
+        for &(x, y, z) in &cells {
+            assert_eq!(e.get(0, x, y, z), Some(14));
+        }
+        assert_eq!(e.get(0, 14, 20, 10), Some(3));
+    }
+
+    #[test]
+    fn packed_line_spare_bits_are_rejected() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..5 {
+            assert!(e.record(0, i, 10 + i, 20 + i, 3));
+        }
+        assert_eq!(e.len(), 1);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(n, 2 + CHUNK_REC + WORLD_BOX_REC);
+        let payload = 2 + CHUNK_REC + 3;
+        assert_eq!(buf[payload - 1], 3);
+        assert_eq!(buf[payload + 2] >> 4, LINE_MARK as u8);
+        let mut bit = 7u32;
+        while bit <= 15 {
+            let mut bad = buf[..n].to_vec();
+            bad[payload + (bit / 8) as usize] |= 1u8 << (bit % 8);
+            assert_eq!(Edits::validate_packed(&bad), None, "bit {bit}");
+            let mut r = Box::new(Edits::new());
+            assert_eq!(r.read_packed(&bad, |b| b), None, "bit {bit}");
+            assert_eq!(r.read_packed_direct(&bad, |b| b), None, "bit {bit}");
+            bit += 1;
+        }
+    }
+
+    #[test]
+    fn direct_reader_rejects_out_of_order_records() {
+        let mut e = Box::new(Edits::new());
+        assert!(e.record(0, 1, 1, 1, 3));
+        assert!(e.record(0, 2, 1, 2, 4));
+        assert_eq!(e.len(), 2);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(n, 2 + CHUNK_REC + 2 * EDIT_REC);
+        let first = 2 + CHUNK_REC;
+        let second = first + EDIT_REC;
+        // Swap the two single-cell records; the packed bytes stay well-formed
+        // and mergeable, but are no longer in canonical key order.
+        let a = buf[first..first + EDIT_REC].to_vec();
+        let b = buf[second..second + EDIT_REC].to_vec();
+        buf[first..first + EDIT_REC].copy_from_slice(&b);
+        buf[second..second + EDIT_REC].copy_from_slice(&a);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        let mut full = Box::new(Edits::new());
+        assert_eq!(full.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(full.get(0, 1, 1, 1), Some(3));
+        assert_eq!(full.get(0, 2, 1, 2), Some(4));
+        let mut direct = Box::new(Edits::new());
+        assert_eq!(direct.read_packed_direct(&buf[..n], |b| b), None);
     }
 
     #[test]
@@ -3708,7 +4772,7 @@ mod tests {
         let mut back = Box::new(Edits::new());
         assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
         assert_eq!(back.len(), 1);
-        assert!(back.get_rec(0).line);
+        assert!(back.get_rec(0).kind != 0);
         for i in 0..20 {
             assert_eq!(back.get(0, i - 4, 12, i - 4), Some(3));
         }
@@ -3729,7 +4793,7 @@ mod tests {
         let mut loaded = Box::new(Edits::new());
         assert_eq!(loaded.read_packed(&old, |b| b), Some(old.len()));
         assert_eq!(loaded.len(), 1);
-        assert!(loaded.get_rec(0).line);
+        assert!(loaded.get_rec(0).kind != 0);
         for i in 0..8 {
             assert_eq!(loaded.get(0, i, 5, i), Some(3));
         }
