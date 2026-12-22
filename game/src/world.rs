@@ -2109,15 +2109,25 @@ const GRASS_CELLS_PER_TICK: u32 = 114;
 const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
 static mut GRASS_CURSOR: u32 = 0;
 
-#[inline]
+#[inline(never)]
+#[optimize(size)]
 fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
-    let mut i = 0;
-    while i < 6 {
-        let (dx, dy, dz) = DIRS[i];
-        if get(wx + dx, wy + dy, wz + dz) == GRASS {
-            return true;
+    let mut dy = -1;
+    while dy <= 1 {
+        let mut dz = -1;
+        while dz <= 1 {
+            let mut dx = -1;
+            while dx <= 1 {
+                if (dx != 0 || dy != 0 || dz != 0)
+                    && get(wx + dx, wy + dy, wz + dz) == GRASS
+                {
+                    return true;
+                }
+                dx += 1;
+            }
+            dz += 1;
         }
-        i += 1;
+        dy += 1;
     }
     false
 }
