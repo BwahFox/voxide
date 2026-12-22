@@ -1679,10 +1679,10 @@ pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut prog
     sync_init(bx, bz, &mut progress);
 }
 
-/// Synchronous gen + spawn pocket + mesh of the whole ring, behind a progress
-/// bar. Only DIMENSION TRAVEL uses this now (a loading screen there is what
-/// Minecraft does too); boot goes through boot_prepare + the menu's amortized
-/// pump instead.
+/// Synchronous gen + mesh of the whole ring, behind a progress bar. Only
+/// DIMENSION TRAVEL uses this now (a loading screen there is what Minecraft
+/// does too); boot goes through boot_prepare + the menu's amortized pump
+/// instead.
 ///
 /// The progress callback is `dyn` so every caller shares one copy of the
 /// generator: a generic parameter linked a copy per closure type.
@@ -1709,21 +1709,6 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
             i += 1;
         }
         j += 1;
-    }
-    // Clear the arrival pocket before the mesh pass picks it up.
-    let sy = surface_y(wx, wz);
-    let mut dz = -2;
-    while dz <= 2 {
-        let mut dx = -2;
-        while dx <= 2 {
-            let mut y = sy;
-            while y < sy + 6 {
-                raw_set(wx + dx, y, wz + dz, AIR);
-                y += 1;
-            }
-            dx += 1;
-        }
-        dz += 1;
     }
     let mut s = 0;
     while s < NCHUNKS {
@@ -5364,42 +5349,6 @@ pub fn boot_prepare(wx: i32, wz: i32) {
         }
         PLAYER_CX = floor_div(wx, CW);
         PLAYER_CZ = floor_div(wz, CW);
-    }
-}
-
-/// Clear the 5x5x6 spawn pocket so the player never starts inside a tree.
-/// Called by the menu the moment the spawn chunk publishes; raw writes, then
-/// re-dirty the touched chunks (aborting any in-flight mesh of them) so the
-/// pocket is in their first visible mesh.
-#[inline(never)]
-pub fn carve_spawn_pocket(wx: i32, wz: i32) {
-    let sy = surface_y(wx, wz);
-    let mut dz = -2;
-    while dz <= 2 {
-        let mut dx = -2;
-        while dx <= 2 {
-            let mut y = sy;
-            while y < sy + 6 {
-                raw_set(wx + dx, y, wz + dz, AIR);
-                y += 1;
-            }
-            dx += 1;
-        }
-        dz += 1;
-    }
-    unsafe {
-        if MESH_S != usize::MAX {
-            abort_stream_mesh(); // re-dirties whatever was building; cheap to redo
-        }
-    }
-    let mut dz = -2;
-    while dz <= 2 {
-        let mut dx = -2;
-        while dx <= 2 {
-            set_dirty(floor_div(wx + dx, CW), floor_div(wz + dz, CW));
-            dx += 4;
-        }
-        dz += 4;
     }
 }
 
