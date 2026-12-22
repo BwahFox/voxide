@@ -842,7 +842,7 @@ impl Sim {
     }
 
     fn grow_tree(&mut self, wx: i32, wy: i32, wz: i32) -> bool {
-        const TREE_EDIT_RESERVE: usize = 128;
+        const TREE_EDIT_RESERVE: usize = 40;
         if shim::edit_room() < TREE_EDIT_RESERVE {
             return false;
         }

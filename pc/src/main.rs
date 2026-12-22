@@ -205,11 +205,21 @@ fn run_game(
             break;
         }
         if !headless {
-            // PRESENTVSYNC usually paces the loop; a tiny sleep yields the CPU
-            // to the compositor on software renderers.
-            let frame_ms = last.elapsed().as_millis() as u64;
-            if frame_ms < 8 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            if game.fps_cap_30() {
+                // 30 FPS cap: sleep until the frame slot is over, keeping the
+                // simulation's accumulator at two 60 Hz ticks per rendered frame.
+                let target = std::time::Duration::from_micros(33_334);
+                let elapsed = last.elapsed();
+                if elapsed < target {
+                    std::thread::sleep(target - elapsed);
+                }
+            } else {
+                // PRESENTVSYNC usually paces the loop; a tiny sleep yields the
+                // CPU to the compositor on software renderers.
+                let frame_ms = last.elapsed().as_millis() as u64;
+                if frame_ms < 8 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
         }
     }

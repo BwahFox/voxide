@@ -78,8 +78,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - World list shows mode, world type, difficulty, day, edits, dimension, health
   and version for the highlighted save, and opens on the last world used
 - Loading a world with unsaved changes (or quitting to desktop) asks for a
-  second Enter; options add LOOK SPEED Y and TOGGLE SPRINT/SNEAK. Fresh
-  profiles default UI SAFE AREA to 90%.
+  second Enter; options add LOOK SPEED Y, TOGGLE SPRINT/SNEAK and a 30 FPS CAP
+  for smoother chunk streaming on slower machines. Fresh profiles default UI
+  SAFE AREA to 90%.
 
 Implemented on the PC port:
 
@@ -102,8 +103,9 @@ Implemented on the PC port:
   wood trunk remains nearby and roll the same 1-in-20 sapling drop as manually
   broken leaves.
 - Fences block jumps for players, mobs and drops (two-block collision column).
-- Diagonal stair-step lines of one block (horizontal and 3D) are one edit
-  record, saved in VOXS v23; adjacent same-wall doors share their facing and
+- Diagonal stair-step lines of one block (horizontal and 3D), and thickness
+  2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
+  saved in VOXS v24; adjacent same-wall doors share their facing and
   get mirrored hinge sides so they form real double doors (each leaf opens
   independently).
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
@@ -137,7 +139,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v23 edit list as the game, so saved maps load directly on PS1 or
+the same VOXS v24 edit list as the game, so saved maps load directly on PS1 or
 PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
 seed + edits, exactly like a normal save.
 

@@ -200,6 +200,9 @@ impl Game {
             // (level 1), matching the PS1 default.
             settings.game_bytes[0] = 1;
         }
+        if settings.game_bytes[2] > 1 {
+            settings.game_bytes[2] = 0;
+        }
         let mut audio = crate::audio::Audio::new();
         let mut music = crate::music::Music::new();
         music.set_volume(&mut audio, settings.music_volume as i32, 0);
@@ -301,6 +304,10 @@ impl Game {
     }
     pub fn brightness(&self) -> i8 {
         self.settings.brightness.level()
+    }
+    /// PC-only option: render and present at 30 FPS instead of display refresh.
+    pub fn fps_cap_30(&self) -> bool {
+        self.settings.game_bytes[2] == 1
     }
     pub fn ui_scale(&self) -> f32 {
         match self.ui_scale_level {
@@ -1007,7 +1014,7 @@ impl Game {
     // --------------------------------------------------------------------
     // Settings keys
     // --------------------------------------------------------------------
-    const SETTINGS_ROWS: usize = 12;
+    const SETTINGS_ROWS: usize = 13;
     fn key_settings(&mut self, sc: i32, from_title: bool) {
         let n = Self::SETTINGS_ROWS;
         if sc == SC_UP || sc == SC_W {
@@ -1022,11 +1029,11 @@ impl Game {
             self.audio.play(self.audio.click());
         } else if sc == SC_RETURN || sc == SC_SPACE {
             match self.settings_sel {
-                10 => {
+                11 => {
                     self.save_settings(false);
                     self.audio.play(self.audio.confirm());
                 }
-                11 => {
+                12 => {
                     self.audio.play(self.audio.click());
                     self.screen = if from_title {
                         Screen::Title
@@ -1101,6 +1108,9 @@ impl Game {
             9 => {
                 let on = self.settings.game_flags() & (1 << 6) != 0;
                 self.settings.set_game_flag(1 << 6, !on);
+            }
+            10 => {
+                self.settings.game_bytes[2] = if self.settings.game_bytes[2] == 1 { 0 } else { 1 };
             }
             _ => {}
         }
@@ -4223,6 +4233,10 @@ impl Game {
             format!(
                 "TOGGLE SNEAK: {}",
                 if self.settings.game_flags() & (1 << 6) != 0 { "ON" } else { "OFF" }
+            ),
+            format!(
+                "30 FPS CAP: {}",
+                if self.fps_cap_30() { "ON" } else { "OFF" }
             ),
             "SAVE SETTINGS".to_string(),
             "BACK".to_string(),
