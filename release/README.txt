@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.7.1
+VoXide Deluxe (PSX)  -  v0.7.2
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,20 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.7.1:
+New in v0.7.2:
+- AIR edit coalescing on save/load: leaf decay and breaking placed leaves in
+  random order left dozens of fragmented AIR boxes; saving or loading now
+  re-boxes AIR overrides into maximal cuboids (never increasing the record
+  count). One standard tree settles to its optimal 8 AIR edits instead of
+  around 17 fragmented ones.
+- The WORLDS menu shows READING THE MEMORY CARD IN SLOT 1... before scanning
+  the card (and when refreshing after a delete), instead of looking frozen.
+- Fresh settings default to TUTORIAL OFF and UI SAFE AREA 90% for TV overscan;
+  existing saved settings keep their values. The PC port's fresh UI safe area
+  default is also 90%.
+- Refreshed PGO layout leaves 9,144 B free in the shipping PS1 link.
+
+Includes the v0.7.1 additions:
 - Diagonal lines of one block (horizontal and 3D stair-step runs) are now one
   edit record, just like a box, within the fixed 4,096-record limit.
 - Saves use VOXS v23: diagonal lines share the 6-byte world record with a 0xF
