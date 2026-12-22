@@ -193,11 +193,20 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
             // Laid out for facing 0, the placer looking along +Z: the closed
             // panel on the near (-Z) edge, the open one on the hinge side
             // (the placer's left, +X).
-            let p = if bstate::door_open(b) {
+            let mut p = if bstate::door_open(b) {
                 part([13, 0, 0, 16, 16, 16], [tile, tile, edge, edge, edge, edge])
             } else {
                 part([0, 0, 0, 16, 16, 3], [edge, edge, edge, edge, tile, tile])
             };
+            if bstate::door_hinge(b) {
+                // Mirror across the facing-0 plane so the leaf opens from the
+                // opposite jamb; the closed panel (full width) stays coplanar.
+                let [x0, y0, z0, x1, y1, z1] = p.b;
+                p.b = [16 - x1, y0, z0, 16 - x0, y1, z1];
+                let tx = p.tile[0];
+                p.tile[0] = p.tile[1];
+                p.tile[1] = tx;
+            }
             push(out, &mut n, turned(p, f));
         }
         BED => {
@@ -580,6 +589,21 @@ mod tests {
         assert_eq!(turned(p, 2).tile[5], 14);
         assert_eq!(turned(p, 3).tile[1], 14);
         assert_eq!(turned(p, 1).tile[2], 12);
+    }
+
+    #[test]
+    fn door_hinge_mirrors_open_leaf_and_keeps_closed_coplanar() {
+        let mut a = [EMPTY; MAX_PARTS];
+        let mut b = [EMPTY; MAX_PARTS];
+        let c0 = bstate::door(false, 0, false);
+        let c1 = bstate::door_hinged(false, 0, false, true);
+        assert_eq!(parts(c0, &mut a), parts(c1, &mut b));
+        assert_eq!(a[0].b, b[0].b);
+        let o0 = bstate::door_hinged(false, 0, true, false);
+        let o1 = bstate::door_hinged(false, 0, true, true);
+        assert_eq!(parts(o0, &mut a), parts(o1, &mut b));
+        assert_eq!(a[0].b, [13, 0, 0, 16, 16, 16]);
+        assert_eq!(b[0].b, [0, 0, 0, 3, 16, 16]);
     }
 
     #[test]

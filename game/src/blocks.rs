@@ -98,9 +98,16 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             {
                 return None;
             }
-            let df = double_door_facing(px, py, pz, facing);
-            second = Some((px, py + 1, pz, bstate::door(true, df, false)));
-            bstate::door(false, df, false)
+            let plan = double_door_plan(px, py, pz, facing);
+            let df = plan & 3;
+            let hinge = plan & 4 != 0;
+            second = Some((
+                px,
+                py + 1,
+                pz,
+                bstate::door_hinged(true, df, false, hinge),
+            ));
+            bstate::door_hinged(false, df, false, hinge)
         }
         BED => {
             // Foot where you aim, head one cell on the way you face.
@@ -220,8 +227,14 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
         unsafe { LAST_SECOND = b };
     }
     if item == DOOR_C {
-        let f = bstate::door_facing(get_block_i32(px, py, pz));
-        mirror_double_door_partner(px, py, pz, f);
+        let b = get_block_i32(px, py, pz);
+        mirror_double_door_partner(
+            px,
+            py,
+            pz,
+            bstate::door_facing(b),
+            bstate::door_hinge(b),
+        );
     }
     // A door, piston or block of TNT set down beside power reacts at once.
     crate::redstone::poke(px, py, pz);
@@ -230,10 +243,18 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
 
 // ---- Doors.
 
-/// Mirror one existing door column to `facing_new`, keeping its open state.
+/// Mirror one existing door column to `facing_new` and `hinge_new`, keeping
+/// its open state.
 #[inline(never)]
 #[optimize(size)]
-fn mirror_door_column(x: i32, y: i32, z: i32, b: u8, facing_new: u8) {
+fn mirror_door_column(
+    x: i32,
+    y: i32,
+    z: i32,
+    b: u8,
+    facing_new: u8,
+    hinge_new: bool,
+) {
     let open = bstate::door_open(b);
     let low = if bstate::door_upper(b) { y - 1 } else { y };
     let mut half = 0;
@@ -245,19 +266,20 @@ fn mirror_door_column(x: i32, y: i32, z: i32, b: u8, facing_new: u8) {
                 x,
                 cy,
                 z,
-                bstate::door(half == 1, facing_new, open),
+                bstate::door_hinged(half == 1, facing_new, open, hinge_new),
             );
         }
         half += 1;
     }
 }
 
-/// Choose the facing for a new door so a same-wall neighbour forms a double
-/// door: the leaves open outward on opposite sides. Pure (no world writes);
-/// call `mirror_double_door_partner` after the new door is placed.
+/// Plan a new door beside an existing same-wall door as a double-door leaf:
+/// same facing (closed panels stay coplanar), hinge chosen so both leaves
+/// open outward, and the existing partner mirrored later if needed. Returns
+/// `facing | (hinge << 2)`; pure (no world writes).
 #[inline(never)]
 #[optimize(size)]
-pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
+pub fn double_door_plan(x: i32, y: i32, z: i32, facing: u8) -> u8 {
     let f = facing & 3;
     let sx = bstate::FDZ[f as usize];
     let sz = -bstate::FDX[f as usize];
@@ -269,7 +291,13 @@ pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
         if bstate::is_door(n) {
             let g = bstate::door_facing(n);
             if g == f || g == ((f + 2) & 3) {
-                return if side < 0 { f } else { (f + 2) & 3 };
+                // New cell relative to neighbour along e(g): higher side gets
+                // hinge 0 (opens +e), lower side hinge 1 (opens -e).
+                let ex = bstate::FDZ[g as usize];
+                let ez = -bstate::FDX[g as usize];
+                let dot = (x - nx) * ex + (z - nz) * ez;
+                let hinge = if dot > 0 { 0u8 } else { 4u8 };
+                return g | hinge;
             }
         }
         side += 2;
@@ -277,21 +305,27 @@ pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
     f
 }
 
-/// After a door is placed facing `facing`, mirror the lower-side neighbour of
-/// its double-door pair if that neighbour faces the wrong way. Existing door
-/// cells are already edits, so this only changes their state.
+/// After a new door is placed at `facing`/`hinge`, mirror the partner leaf on
+/// the other side of its double-door pair if its hinge/facing is wrong.
+/// Existing door cells are already edits, so this only changes their state.
 #[inline(never)]
 #[optimize(size)]
-pub fn mirror_double_door_partner(x: i32, y: i32, z: i32, facing: u8) {
+pub fn mirror_double_door_partner(x: i32, y: i32, z: i32, facing: u8, hinge: bool) {
     let f = facing & 3;
     let ex = bstate::FDZ[f as usize];
     let ez = -bstate::FDX[f as usize];
-    let nx = x - ex;
-    let nz = z - ez;
+    // hinge 0 opens toward +e and belongs on the higher side, so its partner
+    // is at -e; hinge 1's partner is at +e.
+    let (nx, nz) = if hinge {
+        (x + ex, z + ez)
+    } else {
+        (x - ex, z - ez)
+    };
     let n = get_block_i32(nx, y, nz);
-    let want = (f + 2) & 3;
-    if bstate::is_door(n) && bstate::door_facing(n) != want {
-        mirror_door_column(nx, y, nz, n, want);
+    if bstate::is_door(n)
+        && (bstate::door_facing(n) != f || bstate::door_hinge(n) != !hinge)
+    {
+        mirror_door_column(nx, y, nz, n, f, !hinge);
     }
 }
 
@@ -311,7 +345,12 @@ pub fn set_door(x: i32, y: i32, z: i32, open: bool) {
                 x,
                 cy,
                 z,
-                bstate::door(half == 1, bstate::door_facing(c), open),
+                bstate::door_hinged(
+                    half == 1,
+                    bstate::door_facing(c),
+                    open,
+                    bstate::door_hinge(c),
+                ),
             );
         }
         half += 1;
