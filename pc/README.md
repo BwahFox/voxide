@@ -85,6 +85,8 @@ Implemented on the PC port:
 - Redstone dust, torches, levers, doors, pistons and TNT signals.
 - Crops, saplings/trees, bone meal, fishing and bed sleeping with monster and
   day/night checks.
+- Grass spreads to open dirt touching grass (including diagonals across slopes
+  and steps), matching the PS1 grass growth rule.
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
   mob/wolf/dragon save state and day/night clock.
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
