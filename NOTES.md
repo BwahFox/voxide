@@ -105,6 +105,10 @@ direction was dropped.
   loads), and double-door placement with a hinge bit (extra door states
   16..31 stored after all original ext ids, so old saves keep decoding
   unchanged; each leaf opens outward from its own hinge). The refreshed 0.7.1
-  link has 28,680 B free.
+  link has 14,376 B free. Also in 0.7.1: v22+ packed saves load
+  through a direct canonical append (avoiding the quadratic overlap/merge
+  scans that froze the loading screen on a full town save), the duplicate
+  edit re-apply/remesh after a reload was removed, and leaves no longer decay
+  at loaded-chunk edges because their trunk's neighbor chunk is unloaded.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.

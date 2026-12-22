@@ -6471,7 +6471,9 @@ fn reset_chunks_now(
     });
     finish_loading(fb, font);
     unsafe { redstone::reset() };
-    save::apply_edits();
+    // world::reload replays the edit log into every generated chunk already
+    // (publish_chunk -> replay_edits); applying it again here just re-ran the
+    // raw sets and remeshed the whole loading ring a second time.
     regrow_from_edits();
     torch_forget();
     unsafe {
@@ -6545,7 +6547,9 @@ fn load_game(
     }
     *day = meta.day;
     weather::restore(meta.weather);
-    save::apply_edits();
+    // The reload already stamped every loaded chunk from EDITS; re-running
+    // save::apply_edits() here remeshed the whole ring a second time and was
+    // the long freeze after the loading bar finished.
     regrow_from_edits();
     world::recenter(bx, bz);
     // Set the Void up as a portal arrival does: its return portal on the
