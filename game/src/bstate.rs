@@ -37,9 +37,10 @@ pub struct Family {
 
 pub const FAMILIES: [Family; 9] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
+    // bits 0..2 open/facing, bit 3 upper, bit 4 hinge side (0 legacy/default)
     Family {
         kind: DOOR_C,
-        states: 16,
+        states: 32,
     },
     // bits 0..1 facing (the way from the foot to the head), bit 2 head
     Family {
@@ -84,16 +85,29 @@ pub const FAMILIES: [Family; 9] = [
 
 const NFAM: usize = FAMILIES.len();
 
-/// Number of ext ids in use.
-pub const EXT_USED: usize = {
+/// Number of ext ids in the original contiguous family runs (door states
+/// 0..15 + every other family). Kept stable so old save ids never move.
+const EXT_BASE_USED: usize = {
     let mut n = 0;
     let mut i = 0;
     while i < NFAM {
-        n += FAMILIES[i].states as usize - 1;
+        let f = FAMILIES[i];
+        let s = if f.kind == DOOR_C {
+            16
+        } else {
+            f.states as usize
+        };
+        n += s - 1;
         i += 1;
     }
     n
 };
+/// Extra door states 16..31 (the mirrored-hinge half) live after every
+/// original ext id, so existing saves keep decoding every cell unchanged.
+const DOOR_HINGE_EXTRA: usize = 16;
+const DOOR_EXTRA_FIRST: u8 = (EXT0 as usize + EXT_BASE_USED) as u8;
+/// Number of ext ids in use.
+pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA;
 const _: () = assert!(
     EXT0 as usize + EXT_USED <= 256,
     "the palette outgrew a byte"
@@ -120,16 +134,28 @@ const fn build() -> Tables {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
+        let base_states = if f.kind == DOOR_C {
+            16
+        } else {
+            f.states as usize
+        };
         t.fam_of[f.kind as usize] = i as u8;
         t.first[i] = next as u8;
         let mut s = 1;
-        while s < f.states as usize {
+        while s < base_states {
             t.kind[next - EXT0 as usize] = f.kind;
             t.state[next - EXT0 as usize] = s as u8;
             next += 1;
             s += 1;
         }
         i += 1;
+    }
+    let mut s = 16u8;
+    while s < 32 {
+        t.kind[next - EXT0 as usize] = DOOR_C;
+        t.state[next - EXT0 as usize] = s;
+        next += 1;
+        s += 1;
     }
     t
 }
@@ -175,6 +201,13 @@ pub fn state_of(b: u8) -> u8 {
 pub fn make(kind: u8, state: u8) -> u8 {
     if state == 0 || kind >= EXT0 {
         return kind;
+    }
+    if kind == DOOR_C && state >= 16 {
+        return if state < 32 {
+            DOOR_EXTRA_FIRST + (state - 16)
+        } else {
+            kind
+        };
     }
     let f = FAM_OF[kind as usize];
     if f == NONE || state >= FAMILIES[f as usize].states {
@@ -242,9 +275,23 @@ pub fn facing_of_step(dx: i32, dz: i32) -> Option<u8> {
 // on, opposite the facing) and swings to the hinge's edge, the placer's left,
 // when open.
 
+/// Door cell state: bit 0 open, bits 1..2 facing, bit 3 upper half.
+/// `door` keeps the legacy/default hinge side (0), so old saves and single
+/// doors look and behave as before; `door_hinged` adds bit 4 for the
+/// mirrored hinge of a double-door leaf.
+#[inline]
+pub fn door_hinged(upper: bool, facing: u8, open: bool, hinge: bool) -> u8 {
+    make(
+        DOOR_C,
+        open as u8
+            | (facing & 3) << 1
+            | (upper as u8) << 3
+            | (hinge as u8) << 4,
+    )
+}
 #[inline]
 pub fn door(upper: bool, facing: u8, open: bool) -> u8 {
-    make(DOOR_C, open as u8 | (facing & 3) << 1 | (upper as u8) << 3)
+    door_hinged(upper, facing, open, false)
 }
 #[inline]
 pub fn is_door(b: u8) -> bool {
@@ -261,6 +308,10 @@ pub fn door_facing(b: u8) -> u8 {
 #[inline]
 pub fn door_upper(b: u8) -> bool {
     state_of(b) & 8 != 0
+}
+#[inline]
+pub fn door_hinge(b: u8) -> bool {
+    state_of(b) & 16 != 0
 }
 
 // ---- Bed.
@@ -396,6 +447,42 @@ mod tests {
             }
         }
         assert_eq!(door(false, 0, false), DOOR_C);
+        for upper in [false, true] {
+            for f in 0..4 {
+                for open in [false, true] {
+                    let b = door_hinged(upper, f, open, true);
+                    assert!(is_door(b));
+                    assert!(door_hinge(b));
+                    assert_eq!(
+                        (door_upper(b), door_facing(b), door_open(b)),
+                        (upper, f, open)
+                    );
+                }
+            }
+        }
+        assert!(!door_hinge(door(false, 0, false)));
+    }
+
+    #[test]
+    fn original_ext_ids_do_not_move_for_hinged_doors() {
+        // New hinge ids live past every original family; old ids keep their
+        // exact bytes so v1-v22 saves decode unchanged.
+        for i in 0..128u16 {
+            let b = EXT0 + i as u8;
+            if !valid(b) {
+                continue;
+            }
+            let k = kind_of(b);
+            let s = state_of(b);
+            if k == DOOR_C && s >= 16 {
+                assert_eq!(make(k, s), b);
+            }
+        }
+        // Old first ext ids are unchanged: door state 1 = 128, bed state 1 = 143.
+        assert_eq!(make(DOOR_C, 1), EXT0);
+        assert_eq!(kind_of(EXT0), DOOR_C);
+        assert_eq!(make(BED, 1), 143);
+        assert_eq!(kind_of(143), BED);
     }
 
     #[test]
