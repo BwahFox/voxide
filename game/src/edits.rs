@@ -110,8 +110,8 @@ pub struct Edits {
     pn: usize,
     /// Distinct home chunks (dim + chunk coords) currently holding boxes.
     nck: usize,
-    /// Scratch 8x8x8 grid (x fastest, then z, then y) for the save/load AIR
-    /// coalescing pass; only live while `compact_air` runs.
+    /// Scratch 16x16x16 bit grid (x fastest, then z, then y) for the save/load
+    /// AIR coalescing pass; only live while `compact_air` runs.
     scratch: [u8; 512],
 }
 
@@ -245,11 +245,29 @@ fn encodable(r: &Rec) -> bool {
 }
 
 #[inline]
-fn air_scratch_idx(x: i32, y: i32, z: i32) -> usize {
-    (y as usize) * 64 + (z as usize) * 8 + x as usize
+fn air_bit_idx(x: i32, y: i32, z: i32) -> usize {
+    ((y as usize) * 256 + (z as usize) * 16 + x as usize) as usize
 }
 
-/// Is record `r` an AIR override wholly inside the 8x8x8 region at (rx,ry,rz)?
+#[inline]
+fn air_bit(g: &[u8; 512], x: i32, y: i32, z: i32) -> bool {
+    let i = air_bit_idx(x, y, z);
+    g[i >> 3] & (1u8 << (i & 7)) != 0
+}
+
+#[inline]
+fn air_bit_set(g: &mut [u8; 512], x: i32, y: i32, z: i32) {
+    let i = air_bit_idx(x, y, z);
+    g[i >> 3] |= 1u8 << (i & 7);
+}
+
+#[inline]
+fn air_bit_clear(g: &mut [u8; 512], x: i32, y: i32, z: i32) {
+    let i = air_bit_idx(x, y, z);
+    g[i >> 3] &= !(1u8 << (i & 7));
+}
+
+/// Is record `r` an AIR override wholly inside the 16x16x16 region at (rx,ry,rz)?
 #[inline]
 fn air_in_region(r: &Rec, rx: i32, ry: i32, rz: i32) -> bool {
     if r.blk != 0 {
@@ -261,7 +279,7 @@ fn air_in_region(r: &Rec, rx: i32, ry: i32, rz: i32) -> bool {
     let yb = r.y0.max(r.y1);
     let za = r.z0.min(r.z1);
     let zb = r.z0.max(r.z1);
-    xa >= rx && xb < rx + 8 && ya >= ry && yb < ry + 8 && za >= rz && zb < rz + 8
+    xa >= rx && xb < rx + 16 && ya >= ry && yb < ry + 16 && za >= rz && zb < rz + 16
 }
 
 #[inline]
@@ -2115,8 +2133,8 @@ impl Edits {
         false
     }
 
-    /// Fill `scratch` from all AIR box/line records of this home chunk that
-    /// lie wholly inside the 8x8x8 region; returns how many records were seen.
+    /// Fill the 16x16x16 bitset `scratch` from all AIR box/line records of
+    /// this home chunk lying inside the chunk and the y window at `wy`.
     #[inline(never)]
     #[optimize(size)]
     fn fill_air_region(
@@ -2124,11 +2142,11 @@ impl Edits {
         dim: u8,
         hcx: i32,
         hcz: i32,
-        rx: i32,
-        ry: i32,
-        rz: i32,
+        wy: i32,
     ) -> usize {
         self.scratch = [0; 512];
+        let rx = hcx * 16;
+        let rz = hcz * 16;
         let mut count = 0usize;
         let end = self.dim_end(dim);
         let mut i = self.lower_bound_home(dim, hcx, hcz);
@@ -2137,14 +2155,14 @@ impl Edits {
             if (r.x0 >> 4) != hcx || (r.z0 >> 4) != hcz {
                 break;
             }
-            if air_in_region(&r, rx, ry, rz) {
+            if air_in_region(&r, rx, wy, rz) {
                 count += 1;
                 if r.line {
                     let n = line_len(&r) as i32;
                     let mut t = 0;
                     while t < n {
                         let (x, y, z) = line_cell(&r, t);
-                        self.scratch[air_scratch_idx(x - rx, y - ry, z - rz)] = 1;
+                        air_bit_set(&mut self.scratch, x - rx, y - wy, z - rz);
                         t += 1;
                     }
                 } else {
@@ -2154,7 +2172,7 @@ impl Edits {
                         while z <= r.z1 {
                             let mut x = r.x0;
                             while x <= r.x1 {
-                                self.scratch[air_scratch_idx(x - rx, y - ry, z - rz)] = 1;
+                                air_bit_set(&mut self.scratch, x - rx, y - wy, z - rz);
                                 x += 1;
                             }
                             z += 1;
@@ -2168,28 +2186,28 @@ impl Edits {
         count
     }
 
-    /// Greedy maximal-box pass over `scratch`; clears the cells it consumes
-    /// and returns how many boxes the filled volume needs.
+    /// Greedy maximal-box pass over the 16x16x16 bitset; clears the cells it
+    /// consumes and returns how many boxes the filled volume needs.
     #[inline(never)]
     #[optimize(size)]
     fn air_grid_count(&mut self) -> usize {
         let mut count = 0usize;
         let mut y = 0i32;
-        while y < 8 {
+        while y < 16 {
             let mut z = 0i32;
-            while z < 8 {
+            while z < 16 {
                 let mut x = 0i32;
-                while x < 8 {
-                    if self.scratch[air_scratch_idx(x, y, z)] != 0 {
+                while x < 16 {
+                    if air_bit(&self.scratch, x, y, z) {
                         let mut x1 = x;
-                        while x1 + 1 < 8 && self.scratch[air_scratch_idx(x1 + 1, y, z)] != 0 {
+                        while x1 + 1 < 16 && air_bit(&self.scratch, x1 + 1, y, z) {
                             x1 += 1;
                         }
                         let mut z1 = z;
-                        'z: while z1 + 1 < 8 {
+                        'z: while z1 + 1 < 16 {
                             let mut xx = x;
                             while xx <= x1 {
-                                if self.scratch[air_scratch_idx(xx, y, z1 + 1)] == 0 {
+                                if !air_bit(&self.scratch, xx, y, z1 + 1) {
                                     break 'z;
                                 }
                                 xx += 1;
@@ -2197,12 +2215,12 @@ impl Edits {
                             z1 += 1;
                         }
                         let mut y1 = y;
-                        'y: while y1 + 1 < 8 {
+                        'y: while y1 + 1 < 16 {
                             let mut zz = z;
                             while zz <= z1 {
                                 let mut xx = x;
                                 while xx <= x1 {
-                                    if self.scratch[air_scratch_idx(xx, y1 + 1, zz)] == 0 {
+                                    if !air_bit(&self.scratch, xx, y1 + 1, zz) {
                                         break 'y;
                                     }
                                     xx += 1;
@@ -2217,7 +2235,7 @@ impl Edits {
                             while zz <= z1 {
                                 let mut xx = x;
                                 while xx <= x1 {
-                                    self.scratch[air_scratch_idx(xx, yy, zz)] = 0;
+                                    air_bit_clear(&mut self.scratch, xx, yy, zz);
                                     xx += 1;
                                 }
                                 zz += 1;
@@ -2235,26 +2253,28 @@ impl Edits {
         count
     }
 
-    /// Emit the same greedy boxes from `scratch` back into the sorted table.
+    /// Emit the same greedy boxes from the bitset back into the sorted table.
     #[inline(never)]
     #[optimize(size)]
-    fn air_grid_emit(&mut self, dim: u8, rx: i32, ry: i32, rz: i32) {
+    fn air_grid_emit(&mut self, dim: u8, hcx: i32, hcz: i32, wy: i32) {
+        let rx = hcx * 16;
+        let rz = hcz * 16;
         let mut y = 0i32;
-        while y < 8 {
+        while y < 16 {
             let mut z = 0i32;
-            while z < 8 {
+            while z < 16 {
                 let mut x = 0i32;
-                while x < 8 {
-                    if self.scratch[air_scratch_idx(x, y, z)] != 0 {
+                while x < 16 {
+                    if air_bit(&self.scratch, x, y, z) {
                         let mut x1 = x;
-                        while x1 + 1 < 8 && self.scratch[air_scratch_idx(x1 + 1, y, z)] != 0 {
+                        while x1 + 1 < 16 && air_bit(&self.scratch, x1 + 1, y, z) {
                             x1 += 1;
                         }
                         let mut z1 = z;
-                        'z: while z1 + 1 < 8 {
+                        'z: while z1 + 1 < 16 {
                             let mut xx = x;
                             while xx <= x1 {
-                                if self.scratch[air_scratch_idx(xx, y, z1 + 1)] == 0 {
+                                if !air_bit(&self.scratch, xx, y, z1 + 1) {
                                     break 'z;
                                 }
                                 xx += 1;
@@ -2262,12 +2282,12 @@ impl Edits {
                             z1 += 1;
                         }
                         let mut y1 = y;
-                        'y: while y1 + 1 < 8 {
+                        'y: while y1 + 1 < 16 {
                             let mut zz = z;
                             while zz <= z1 {
                                 let mut xx = x;
                                 while xx <= x1 {
-                                    if self.scratch[air_scratch_idx(xx, y1 + 1, zz)] == 0 {
+                                    if !air_bit(&self.scratch, xx, y1 + 1, zz) {
                                         break 'y;
                                     }
                                     xx += 1;
@@ -2282,7 +2302,7 @@ impl Edits {
                             while zz <= z1 {
                                 let mut xx = x;
                                 while xx <= x1 {
-                                    self.scratch[air_scratch_idx(xx, yy, zz)] = 0;
+                                    air_bit_clear(&mut self.scratch, xx, yy, zz);
                                     xx += 1;
                                 }
                                 zz += 1;
@@ -2294,8 +2314,8 @@ impl Edits {
                             z0: rz + z,
                             x1: rx + x1,
                             z1: rz + z1,
-                            y0: ry + y,
-                            y1: ry + y1,
+                            y0: wy + y,
+                            y1: wy + y1,
                             blk: 0,
                             line: false,
                         };
@@ -2309,8 +2329,8 @@ impl Edits {
         }
     }
 
-    /// Coalesce AIR overrides in one 8x8x8 region of a home chunk when that
-    /// strictly reduces the record count. Returns records saved.
+    /// Coalesce AIR overrides in one 16x16x16 chunk window when that strictly
+    /// reduces the record count. Returns records saved.
     #[inline(never)]
     #[optimize(size)]
     fn compact_air_region(
@@ -2318,11 +2338,11 @@ impl Edits {
         dim: u8,
         hcx: i32,
         hcz: i32,
-        rx: i32,
-        ry: i32,
-        rz: i32,
+        wy: i32,
     ) -> usize {
-        let old = self.fill_air_region(dim, hcx, hcz, rx, ry, rz);
+        let rx = hcx * 16;
+        let rz = hcz * 16;
+        let old = self.fill_air_region(dim, hcx, hcz, wy);
         if old < 2 {
             return 0;
         }
@@ -2330,7 +2350,7 @@ impl Edits {
         if new >= old {
             return 0;
         }
-        let again = self.fill_air_region(dim, hcx, hcz, rx, ry, rz);
+        let again = self.fill_air_region(dim, hcx, hcz, wy);
         if again != old {
             return 0;
         }
@@ -2340,20 +2360,21 @@ impl Edits {
             if (r.x0 >> 4) != hcx || (r.z0 >> 4) != hcz {
                 break;
             }
-            if air_in_region(&r, rx, ry, rz) {
+            if air_in_region(&r, rx, wy, rz) {
                 self.remove_raw(dim, i);
             } else {
                 i += 1;
             }
         }
-        self.air_grid_emit(dim, rx, ry, rz);
+        self.air_grid_emit(dim, hcx, hcz, wy);
         old - new
     }
 
-    /// Coalesce fragmented AIR edits into maximal boxes in 8x8x8 home-chunk
-    /// regions. Random leaf decay can leave dozens of AIR boxes where a few
-    /// (or one) boxes cover the same cells; this pass is meant for the quiet
-    /// save/load paths, and never increases the record count.
+    /// Coalesce fragmented AIR edits into maximal boxes in overlapping
+    /// 16x16x16 home-chunk windows (x/z = chunk, y windows stepped by 8).
+    /// Random leaf decay can leave dozens of AIR boxes where a few cover the
+    /// same cells; this pass is meant for the quiet save/load paths, and never
+    /// increases the record count.
     #[inline(never)]
     #[optimize(size)]
     pub fn compact_air(&mut self) -> usize {
@@ -2373,7 +2394,9 @@ impl Edits {
                     }
                     j += 1;
                 }
-                let mut mask = 0u32;
+                // Which overlapping y windows (0,8,..,48) fully contain an
+                // AIR record of this chunk?
+                let mut mask = 0u8;
                 let mut k = i;
                 while k < j {
                     let rr = self.get_rec(k);
@@ -2384,30 +2407,28 @@ impl Edits {
                         let yb = rr.y0.max(rr.y1);
                         let za = rr.z0.min(rr.z1);
                         let zb = rr.z0.max(rr.z1);
-                        let rx = xa & !7;
-                        let ry = ya & !7;
-                        let rz = za & !7;
-                        if xb < rx + 8 && yb < ry + 8 && zb < rz + 8 {
-                            let bit = (((rx - hcx * 16) >> 3) & 1)
-                                | ((((rz - hcz * 16) >> 3) & 1) << 1)
-                                | (((ry >> 3) & 7) << 2);
-                            mask |= 1u32 << bit;
+                        if xa >= hcx * 16 && xb < hcx * 16 + 16
+                            && za >= hcz * 16 && zb < hcz * 16 + 16
+                        {
+                            let mut w = 0i32;
+                            while w <= 6 {
+                                let wy = w * 8;
+                                if ya >= wy && yb < wy + 16 {
+                                    mask |= 1u8 << w;
+                                }
+                                w += 1;
+                            }
                         }
                     }
                     k += 1;
                 }
-                let mut b = 0u32;
-                while b < 32 {
-                    if mask & (1u32 << b) != 0 {
-                        let rx = hcx * 16 + if b & 1 != 0 { 8 } else { 0 };
-                        let rz = hcz * 16 + if b & 2 != 0 { 8 } else { 0 };
-                        let ry = ((b >> 2) as i32) * 8;
-                        saved += self.compact_air_region(dim, hcx, hcz, rx, ry, rz);
+                let mut w = 0u8;
+                while w <= 6 {
+                    if mask & (1u8 << w) != 0 {
+                        saved += self.compact_air_region(dim, hcx, hcz, w as i32 * 8);
                     }
-                    b += 1;
+                    w += 1;
                 }
-                // Skip this home chunk; compaction only shrinks it and never
-                // moves records out of this home chunk.
                 let end2 = self.dim_end(dim);
                 let mut next = i + 1;
                 while next < end2 {

@@ -29,7 +29,7 @@ keeps its original sea-floor headroom.
 
 The 0.6.1 edit store is 8 B per world box plus a small protected-chunk list, and the
 6 B world-box card record grows `CARD_MAX` (and `BUF`/`JOB`) by about 8.6 KB; the AO trim
-above offsets that. 0.7.2 adds a 512 B 8x8x8 AIR-coalescing scratch grid to the edit store
+above offsets that. 0.7.2 adds a 512 B bit-packed 16x16x16 AIR-coalescing scratch grid to the edit store
 and the save/load reboxing pass (about 4.6 KB code), leaving 9,048 B free. 0.6.2 adds the amortized grass sweep and removes the spawn/arrival
 pocket carve, leaving 19,752 B free. The lab discs (block-lab and friends) overflow `.bss`
 with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
