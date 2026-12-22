@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 (unreleased)
+
+- First-class diagonal line edits: a straight stair-step line of one block (horizontal or 3D) is now one edit record, like an axis-aligned box, with the same fixed 4,096-record limit. Overwrites split lines, chunk sync/reset clip them to line pieces, and lookups/merges handle both shapes.
+- Save format is now VOXS v23: diagonal lines use the same 6-byte world record as a box (payload top nibble 0xF marks direction/length); v15-v22 saves still load and old diagonal single-cell saves compress into lines on load. `CARD_MAX` is unchanged.
+- Double doors: placing a door beside an existing door along the same wall gives it the opposite facing so the pair forms a proper double door.
+- PC port and PS1 stay byte-compatible on VOXS v23.
+
 ## 0.7.0 | 2026-12-21
 
 - Pick-block on R3 (PS1) / middle click (PC): selects the aimed block if it is already on the hotbar, otherwise puts it in the current slot (survival requires owning it; creative stocks it).

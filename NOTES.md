@@ -99,5 +99,10 @@ direction was dropped.
   warnings, furnace status, leaf decay and 2-block fence collision. The PGO
   profile was refreshed with `make pgo-collect` (the unprofiled collect twin
   must fit the boot stack gap) and the layout with `make pgo-order`.
+- 0.7.1 unreleased: first-class diagonal line edit records (8-byte record plus
+  a 4 KiB line-flag array, canonical 10 directions, length 2..128), VOXS v23
+  (line in the 6-byte world record with payload top nibble 0xF; v22 still
+  loads), and opposite-facing placement for adjacent doors (double doors).
+  The refreshed 0.7.1 link has 30,760 B free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.

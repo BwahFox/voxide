@@ -1,11 +1,12 @@
 # Edit boxes
 
-VoXide keeps the player's edits as disjoint axis-aligned boxes of one block
-each. A single cell is a 1-cell box; a wall, floor, roof, line, pillar, fence
-run or filled cuboid of one block grows into one box. The edit limit is fixed
-at `CAP = 4096` records. The external API still iterates the cells a box
-covers, so replay, lighting, containers, crops and saves see ordinary cell
-edits.
+VoXide keeps the player's edits as disjoint axis-aligned boxes and straight
+diagonal line runs of one block each. A single cell is a 1-cell box; a wall,
+floor, roof, line, pillar, fence run or filled cuboid of one block grows into
+one box. A straight stair-step diagonal (horizontal or 3D, one cell per step)
+is one line record. The edit limit is fixed at `CAP = 4096` records. The
+external API still iterates the cells a shape covers, so replay, lighting,
+containers, crops and saves see ordinary cell edits.
 
 ## World-coordinate boxes (0.6.1 / VOXS v22)
 
@@ -46,28 +47,45 @@ Limits:
   pieces); an edit that would need more room is refused with the usual
   `WORLD EDIT LIMIT` toast.
 
-## Save format (VOXS v22)
+## Diagonal lines (0.7.1 / VOXS v23)
 
-The packed edit section keeps the v21 chunk-grouped layout:
+A straight diagonal line of one block is one record, like a box: it has a
+start cell, one of ten canonical steps `(dx,dy,dz)` with at least two non-zero
+components (each -1, 0 or 1), a length of 2..128 cells, and the block. The
+canonical start is the smaller x endpoint (or smaller z when x is fixed), so
+lookups can search home chunks in the right range. Overwriting a cell splits a
+line into up to two line pieces plus the new cell; chunk sync/reset clip it to
+line pieces; merging joins collinear adjacent lines and lone diagonal
+neighbours. Line and box records share the 4,096-record table and an 8-byte
+RAM record; the line flag is a separate 4 KiB byte array.
+
+The packed edit section keeps the chunk-grouped layout:
 
 - chunk header: dim u8, chunk x/z i16, record count u16 (protected in top bit)
 - single cell: 3 B
 - x-run: 4 B
 - chunk-local box: 5 B
 - world box: 6 B (tag top bits `11`, block u8, 3 bytes of x/z extent and y1)
+- diagonal line: 6 B, same world-record tag and size, with the top nibble of
+  the 24-bit payload set to `0xF`, then direction (4 bits), length-2 (7 bits),
+  and zeroed spare bits. Box payloads always have a zero top nibble.
 
-v15-v21 packed saves and older cell/run saves still load. The v22 reader
-rejects coordinate ranges a world box cannot encode. Old 0.6.0 readers refuse
-v22 saves at the version field.
+v15-v22 packed saves and older cell/run saves still load; loading old
+single-cell diagonal saves merges them into line records. The v23 reader
+rejects coordinate ranges or directions a line cannot encode. Old 0.7.0
+readers refuse v23 saves at the version field. `CARD_MAX` does not grow
+because a line record is the same 6 bytes as a world box.
 
 ## RAM and rendering trade-off
 
 The 8-byte world-box table costs about 10 KB more RAM than the 5-byte
 chunk-local table, and the 6-byte card record grows `BUF`/`JOB` by about 8.6 KB
 in the worst case. To fit the PS1 image, `MAX_AO_QUADS` was trimmed from 640 to
-384, recovering 28,672 B (2 arenas x 256 quads x 56 B). The shipping 0.6.1
-link leaves 17,960 B free. Faces past the 384-quad AO budget draw flat, so
-dense lit scenes lose more per-vertex AO than with 640; `MAX_FACES` stays 3000.
+384, recovering 28,672 B (2 arenas x 256 quads x 56 B). The 0.7.1 line flag
+adds 4 KiB; with the refreshed PGO profile/layout the 0.7.1 shipping link
+leaves 30,760 B free. Faces past the 384-quad AO budget draw
+flat, so dense lit scenes lose more per-vertex AO than with 640; `MAX_FACES`
+stays 3000.
 
 `Edits::record_box` is a fast box-insert helper used by tools and generators;
 gameplay still edits cell by cell.
