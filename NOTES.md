@@ -125,5 +125,6 @@ direction was dropped.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 
-- Future idea (0.8.0): Sky Islands terrain generation type, inspired by the
-  example saves' floating-island build.
+- Future ideas (0.8.0): Sky Islands terrain generation type, inspired by the
+  example saves' floating-island build; and a cheat/option to lock the current
+  time of day (useful for creative builds).
