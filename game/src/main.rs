@@ -3158,7 +3158,7 @@ fn badge_tint(key: &str) -> (u8, u8, u8) {
     match key.as_bytes() {
         b"X" => PS_CROSS,
         b"O" => PS_CIRCLE,
-        b"T" => PS_TRIANGLE,
+        b"/\\" => PS_TRIANGLE,
         b"[]" => PS_SQUARE,
         _ => PS_KEY,
     }
@@ -6389,7 +6389,7 @@ fn reset_chunk_select(
             } else if n > ROWS {
                 immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
             }
-            immediate_text(font, 204, "SQUARE:MARK X:RESET TRI:PROTECT O:BACK", white);
+            immediate_text(font, 204, "SQUARE:MARK X:RESET /\\:PROTECT O:BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();

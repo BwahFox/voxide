@@ -3735,7 +3735,7 @@ pub fn world_stats(wx: i32, wz: i32) -> (u16, u16, u16) {
 /// save/reload instead of coming back as a stump. False (nothing changed) when
 /// the edit store cannot hold the tree.
 pub fn grow_tree(wx: i32, wy: i32, wz: i32) -> bool {
-    const TREE_EDIT_RESERVE: usize = 128;
+    const TREE_EDIT_RESERVE: usize = 40;
     if crate::edit_room() < TREE_EDIT_RESERVE {
         return false;
     }

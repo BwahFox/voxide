@@ -76,6 +76,27 @@ rejects coordinate ranges or directions a line cannot encode. Old 0.7.0
 readers refuse v23 saves at the version field. `CARD_MAX` does not grow
 because a line record is the same 6 bytes as a world box.
 
+## Diagonal ribbons (0.8.0 / VOXS v24)
+
+A ribbon is one straight diagonal line (one of the 8 two-axis directions: the
+four 3-D directions have no perpendicular axis) swept across 2..=16 cells along
+the line's zero-step axis, one-sided in the positive axis direction. It covers
+staircase walls, ramps, sloped roads and bridge decks in one record instead of
+one per step row. Thickness 1 is canonicalised to a plain line. The RAM record
+keeps the same 8-byte layout (spare line bits 15..18 hold thickness-1; the
+per-record kind byte is 0 box / 1 line / 2..16 ribbon thickness, same 4 KiB
+array). The card uses a 6-byte world record with marker nibble `0x1`,
+thickness-1 in payload bits 7..10 (bits 11..15 zero), direction 4 bits and
+length-2 7 bits.
+
+Overwriting a cell splits a ribbon into at most four pieces (two line-index
+ribbons plus up to two thickness pieces); chunk clipping yields one ribbon and
+chunk subtraction at most four; `sync_chunk` drops matching cells and clips
+the rest. Live edits merge parallel diagonal line layers and column-built
+thickness runs into ribbons, and the save/load compaction pass recognises
+existing box strips as ribbons. v1-v23 saves still load; old v23 readers reject
+v24 at the version field. `CARD_MAX` does not grow.
+
 ## RAM and rendering trade-off
 
 The 8-byte world-box table costs about 10 KB more RAM than the 5-byte

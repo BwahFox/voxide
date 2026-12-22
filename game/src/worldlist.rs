@@ -18,6 +18,7 @@ pub enum Action {
 /// Last world loaded or saved this session, so the list opens on it.
 static mut LAST_SLOT: i16 = -1;
 
+#[optimize(size)]
 pub fn note_world(slot: u8) {
     unsafe { LAST_SLOT = slot as i16 };
 }
@@ -34,6 +35,7 @@ const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
 const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
 const WORLD_TYPES: [&str; 2] = ["NORMAL", "FLAT"];
 
+#[optimize(size)]
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
     crate::text_now(font, x, y, line, color);
@@ -52,6 +54,7 @@ fn show_card_reading(font: &FontAtlas, fb: &mut screen::Screen) {
     fb.swap();
 }
 
+#[optimize(size)]
 fn put_dec(buf: &mut [u8], at: &mut usize, v: usize) {
     let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
     let s = psx_math::fmt::i32_dec(&mut digits, v as i32).as_bytes();
@@ -63,6 +66,7 @@ fn put_dec(buf: &mut [u8], at: &mut usize, v: usize) {
     }
 }
 
+#[optimize(size)]
 fn put_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
     let mut i = 0;
     while i < bytes.len() {
@@ -72,6 +76,7 @@ fn put_bytes(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
     }
 }
 
+#[optimize(size)]
 fn name_str(name: &[u8; NAME_BYTES]) -> &str {
     let mut n = NAME_BYTES;
     while n > 0 && (name[n - 1] == b' ' || name[n - 1] == 0) {
@@ -83,14 +88,17 @@ fn name_str(name: &[u8; NAME_BYTES]) -> &str {
     unsafe { core::str::from_utf8_unchecked(&name[..n]) }
 }
 
+#[optimize(size)]
 fn allowed_name(c: u8) -> bool {
     (0x20..=0x7E).contains(&c)
 }
 
+#[optimize(size)]
 fn allowed_seed(c: u8) -> bool {
     c == b'-' || c.is_ascii_digit()
 }
 
+#[optimize(size)]
 fn seed_value(bytes: &[u8], entropy: i32) -> Result<i32, ()> {
     if bytes.is_empty() {
         return Ok(entropy);
@@ -122,6 +130,7 @@ fn seed_value(bytes: &[u8], entropy: i32) -> Result<i32, ()> {
 }
 
 /// Edit one text field with the on-screen keyboard; returns None on cancel.
+#[optimize(size)]
 fn edit_field(
     font: &FontAtlas,
     fb: &mut screen::Screen,
@@ -572,6 +581,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
 }
 
 /// Pick a saved world to load, or None to back out (the in-game menu path).
+#[optimize(size)]
 pub fn pick_load(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
     match menu(font, fb, 0, false) {
         Action::Load(slot) => Some(slot),

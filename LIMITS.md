@@ -21,6 +21,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.1 (diagonal line edits, v23; direct packed load) | 14,376 B |
 | 0.7.2 (AIR coalescing on save/load, card-reading notice, new defaults) | 9,144 B |
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
+| wip/edit-efficiency (v24 ribbons, all-kind coalescing, size pass) | 10,952 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -30,8 +31,9 @@ keeps its original sea-floor headroom.
 
 The 0.6.1 edit store is 8 B per world box plus a small protected-chunk list, and the
 6 B world-box card record grows `CARD_MAX` (and `BUF`/`JOB`) by about 8.6 KB; the AO trim
-above offsets that. 0.7.2 adds a 512 B bit-packed 16x16x16 AIR-coalescing scratch grid to the edit store
-and the save/load reboxing pass (about 4.6 KB code), leaving 9,144 B free. 0.6.2 adds the amortized grass sweep and removes the spawn/arrival
+above offsets that. 0.7.2 adds a 512 B bit-packed 16x16x16 edit-coalescing scratch grid to the edit store
+and the save/load reboxing pass (about 4.6 KB code; generalized to every block kind on the experimental
+wip/edit-efficiency branch with 0 B extra store RAM), leaving 9,144 B free. 0.6.2 adds the amortized grass sweep and removes the spawn/arrival
 pocket carve, leaving 19,752 B free. The lab discs (block-lab and friends) overflow `.bss`
 with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
 shipped.
@@ -43,9 +45,9 @@ coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 1
 offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
 cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
 chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v22) writes packed records:
-single cell 3 B, x-run 4 B, chunk-local box 5 B, world box 6 B. Older saves (v1-v21)
-still load; adjacent same-block v21 boxes merge into one world box on load. When the store
+Overwriting a cell splits its box around it. A save (VOXS v24) writes packed records:
+single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon 6 B. Older
+saves (v1-v23) still load; adjacent same-block v21 boxes merge into one world box on load. When the store
 is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
 shows; a blast logs its craters only if all of them fit, so a crater never comes back half
 filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping

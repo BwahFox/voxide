@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (experimental wip/edit-efficiency)
+
+- Save/load edit coalescing now re-boxes fragmented records of every block kind, not just AIR (glass/window bands, stone/plank remodels and backfilled holes), still bounded to overlapping 16x16x16 chunk windows and still only when it strictly reduces the record count. AIR keeps its 2-record gate; other kinds need at least 3 wholly-contained records in a window. VOXS v24 adds diagonal ribbon records (see below).
+- Packed-save validation now rejects line payload bits 7..15 (previously only 7..11 were checked), and the direct v22+ reader refuses records that are not in canonical key order instead of trusting a crafted/out-of-order card.
+- Sapling tree growth now reserves 40 edit slots instead of 128 (worst-case grown tree is ~12 records), so forests can grow in nearly-full worlds.
+- Diagonal ribbon edit records (VOXS v24): two parallel diagonal lines, or column-built thickness runs (2..16 cells along the zero-step axis), merge into one record holding a line × thickness strip. Stair walls, ramps, sloped roads and bridges that used to take one record per step row are one record; overwrites split to at most four records, chunk sync/clear clip cleanly, save/load compaction recognises existing box strips as ribbons, and v1..v23 saves keep loading. Packed card marker `0x1` plus thickness-1 in payload bits 7..10 (bits 11..15 zero); `CARD_MAX` unchanged.
+- Triangle-button UI badges now show `/\` instead of `T`/`TRI` (controls card, inventory/craft prompts, reset-chunks footer).
+- Edit helpers, save helpers and cold menu/UI modules were marked `#[optimize(size)]`; the shipping link now has about 10.9 KB free (and ~4.3 KB boot-overlay headroom), refreshed PGO layout included.
+- PC port: Options adds a persistent 30 FPS CAP (off by default, stored in settings game byte 2); when on, the render/present loop sleeps to a 33.3 ms frame slot while the 60 Hz simulation accumulator catches up two ticks per frame.
+- Streaming chunk edit sync now scans only the chunk's 9×9 home-chunk window rather than every record in the dimension. (A trial of batching the edit apply over several frames was reverted: holding the generation slot open delayed dense chunks and lowered streaming throughput.)
+- Added host-side `save-inspect` and `save-vacuum` tools in `tools/voxide-tools` over raw `.mcd`/`.mcr` images: the inspector reports per-world record/cell/header/block stats, and the vacuum globally greedy-packs box cells while preserving lines/ribbons and protected chunks, keeping the stored bytes unless the repack is strictly smaller. Handles split-world `VOXR` region files and v24 ribbons too.
+
 ## 0.7.3 | 2026-12-22
 
 - Tamed wolves can sit. Using L2 (PS1) / right-click (PC) on a tamed wolf with a non-food item toggles sit/stand; holding raw meat or cooked meat still heals a hurt wolf instead. A sitting wolf stays put (no following, teleporting, chasing or biting), renders as a low legless loaf, and plays nicely with the existing pack AI once told to follow again. Wild wolves are still tamed by using a bone on them, and both tame and sit/stand now show a brief message on PS1 and PC.

@@ -43,11 +43,13 @@ static mut NOTICE_LEFT: u32 = 0;
 /// The last refused edit was past the region's edge, not a full store.
 static mut OUTSIDE: bool = false;
 
+#[optimize(size)]
 fn split() -> bool {
     save::world_regions() != 0 && world::dimension() == world::DIM_OVERWORLD
 }
 
 /// Where region `r` sits, in regions east and north of region 0.
+#[optimize(size)]
 fn place(r: u8) -> (i32, i32) {
     if save::world_regions() == 4 {
         ((r & 1) as i32, (r >> 1) as i32)
@@ -57,6 +59,7 @@ fn place(r: u8) -> (i32, i32) {
 }
 
 /// The first block column of region `r`, x and z.
+#[optimize(size)]
 fn origin_of(r: u8) -> (i32, i32) {
     let (bx, bz) = unsafe { (WORLD_BX, WORLD_BZ) };
     let (east, north) = place(r);
@@ -67,12 +70,14 @@ fn origin_of(r: u8) -> (i32, i32) {
     )
 }
 
+#[optimize(size)]
 fn origin() -> (i32, i32) {
     origin_of(save::region())
 }
 
 /// The nearest column of the current region to (x, z): where a portal home
 /// comes out.
+#[optimize(size)]
 pub fn keep_inside(x: i32, z: i32) -> (i32, i32) {
     if save::world_regions() == 0 {
         return (x, z);
@@ -85,17 +90,20 @@ pub fn keep_inside(x: i32, z: i32) -> (i32, i32) {
 }
 
 /// Is chunk (cx, cz) part of what may be drawn? Nothing past the region is.
+#[optimize(size)]
 pub fn chunk_shown(cx: i32, cz: i32) -> bool {
     column_shown(cx * 16, cz * 16)
 }
 
 /// The same for one block column.
+#[optimize(size)]
 pub fn column_shown(x: i32, z: i32) -> bool {
     let (ox, oz) = origin();
     !split() || ((ox..ox + 2 * HALF).contains(&x) && (oz..oz + 2 * HALF).contains(&z))
 }
 
 /// May the block column (x, z) be edited from here?
+#[optimize(size)]
 pub fn inside(x: i32, z: i32) -> bool {
     let (ox, oz) = origin();
     let ok = !split() || ((ox..ox + 2 * HALF).contains(&x) && (oz..oz + 2 * HALF).contains(&z));
@@ -104,10 +112,12 @@ pub fn inside(x: i32, z: i32) -> bool {
 }
 
 /// The message for an edit just refused, if the edge was the reason.
+#[optimize(size)]
 pub fn refusal() -> Option<&'static str> {
     unsafe { OUTSIDE.then_some("REGION EDGE") }
 }
 
+#[optimize(size)]
 fn notice(lines: [&'static str; 3]) {
     unsafe {
         NOTICE = lines;
@@ -117,6 +127,7 @@ fn notice(lines: [&'static str; 3]) {
 }
 
 /// Over the HUD; the game carries on under it.
+#[optimize(size)]
 pub fn draw_notice(font: &FontAtlas) {
     unsafe {
         if NOTICE_LEFT == 0 {
@@ -133,6 +144,7 @@ pub fn draw_notice(font: &FontAtlas) {
 /// Once a frame in the world: hold the player inside the region, and at the
 /// shared edge offer the crossing.
 #[inline(never)]
+#[optimize(size)]
 pub fn step(
     player: &mut Player,
     cross_pressed: bool,
@@ -187,6 +199,7 @@ pub fn step(
     }
 }
 
+#[optimize(size)]
 fn screen_frame(fb: &mut screen::Screen, font: &FontAtlas, done: usize) {
     loading::draw(
         font,
@@ -202,6 +215,7 @@ fn screen_frame(fb: &mut screen::Screen, font: &FontAtlas, done: usize) {
 }
 
 /// Run the card job just begun to its end behind the save screen.
+#[optimize(size)]
 fn write_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> save::Outcome {
     loading::set_kind(loading::Kind::Save);
     loop {
@@ -212,6 +226,7 @@ fn write_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> save::Outco
     }
 }
 
+#[optimize(size)]
 fn why(o: &save::Outcome) -> [&'static str; 3] {
     match o {
         save::Outcome::Full => FULL,

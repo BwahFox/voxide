@@ -82,6 +82,7 @@ impl Keyboard {
         }
     }
 
+    #[optimize(size)]
     fn row_len(&self, r: usize) -> usize {
         if r == 4 {
             FROW.len()
@@ -90,6 +91,7 @@ impl Keyboard {
         }
     }
 
+    #[optimize(size)]
     fn span(&self, r: usize, c: usize) -> (i16, i16) {
         if r == 4 {
             let (_, s, w) = FROW[c];
@@ -99,6 +101,7 @@ impl Keyboard {
         }
     }
 
+    #[optimize(size)]
     fn centre2(&self, r: usize, c: usize) -> i16 {
         let (s, w) = self.span(r, c);
         2 * s + w
@@ -114,6 +117,7 @@ impl Keyboard {
         }
     }
 
+    #[optimize(size)]
     fn cased(&self, c: u8) -> u8 {
         if !self.shift && c.is_ascii_uppercase() {
             c + 32
@@ -230,6 +234,7 @@ impl Keyboard {
 }
 
 impl Default for Keyboard {
+    #[optimize(size)]
     fn default() -> Self {
         Self::new()
     }

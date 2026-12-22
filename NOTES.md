@@ -125,6 +125,22 @@ direction was dropped.
   128 free edit slots), fixing reloads that left only a stump, and decorating
   leaves decaying roll the same 1-in-20 sapling drop as manually broken leaves.
   Refreshed link has 8,248 B free.
+- wip/edit-efficiency (pre-0.8.0, experimental): D+E+B+C+A from
+  docs/EDIT-EFFICIENCY-BRIEF.md — line spare-bit validation covers bits 7..15 and
+  the direct v22+ reader checks canonical record order; tree growth reserve is 40
+  slots; `Edits::compact_blocks()` generalizes save/load coalescing to every block
+  kind (AIR gate 2, other kinds gate 3, same 16x16x16 windows); diagonal ribbon
+  records (line × thickness 2..16, marker 0x1) are VOXS v24, with old v1..v23
+  loading, parallel diagonal lines and column-built thickness runs merging live,
+  and compaction recognising existing box strips as ribbons; host tools
+  `save-inspect` and `save-vacuum` operate on raw card images (incl. ribbons and
+  VOXR regions). Edit/save helpers and cold UI modules were size-optimized
+  (+~4.3 KB boot margin, ~10.9 KB heap free). F is held for after the rest of
+  0.8.0. H (amortized replay): tried batching the
+  edit apply in 512-cell per-frame batches, but holding the gen slot and
+  chunk-unloaded state longer delayed dense chunks and reduced throughput, so
+  the batching was reverted. Kept the safe part: sync_chunk scans only the 9x9
+  home-chunk window instead of the whole dimension.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 

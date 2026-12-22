@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 23;
+const VERSION: u16 = 24;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -41,6 +41,7 @@ static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   ";
 /// A/B pair, and both still read as ordinary worlds. Each world is replaced
 /// in place, so there is no second copy.
 const MAX_WORLD_SLOTS: usize = 99;
+#[optimize(size)]
 fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
     let mut out = *b"BESLES-00000VOXIDE00";
     let n = slot as usize + 1;
@@ -48,6 +49,7 @@ fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
     out[19] = b'0' + (n % 10) as u8;
     out
 }
+#[optimize(size)]
 fn world_slot_of(name: &str) -> Option<u8> {
     let b = name.as_bytes();
     if b.len() != psx_mc::MAX_NAME_LEN || &b[..18] != b"BESLES-00000VOXIDE" {
@@ -65,6 +67,7 @@ fn world_slot_of(name: &str) -> Option<u8> {
         Some((n - 1) as u8)
     }
 }
+#[optimize(size)]
 fn world_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
     // SAFETY: world_name writes ASCII digits into an ASCII template.
     unsafe { core::str::from_utf8_unchecked(buf) }
@@ -145,7 +148,10 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // still load, and old versions are rejected by their version field.
 // Version 23 adds diagonal line records in the same 6-byte world record (a
 // payload top nibble of 0xF marks start/direction/length; boxes stay as v22).
-// Older versions 1..22 (except 14/15) still load.
+// Version 24 adds diagonal ribbon records in the same 6-byte world record (a
+// payload top nibble of 0x1, length 2..128, direction in one of the 8 two-axis
+// diagonals, and thickness 2..16 in payload bits 7..10). Older versions
+// 1..23 (except 14/15) still load.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -188,12 +194,15 @@ static mut REGION_LEN: usize = 0;
 /// The plan refused: the card lacks regions this world has saved.
 static mut WRONG_CARD: bool = false;
 
+#[optimize(size)]
 pub fn world_regions() -> u8 {
     unsafe { REGIONS }
 }
+#[optimize(size)]
 pub fn region() -> u8 {
     unsafe { REGION }
 }
+#[optimize(size)]
 pub fn set_world(regions: u8) {
     unsafe {
         REGIONS = regions;
@@ -208,6 +217,7 @@ pub fn set_world(regions: u8) {
     }
 }
 /// The edit file that holds `dim`'s edits while the player is in this region.
+#[optimize(size)]
 fn file_of(dim: u8) -> usize {
     if dim == crate::world::DIM_OVERWORLD {
         unsafe { REGION as usize }
@@ -217,6 +227,7 @@ fn file_of(dim: u8) -> usize {
 }
 
 /// Limit the store to what `file` may hold, before it is filled.
+#[optimize(size)]
 fn limit_store(regions: u8, file: usize) {
     let other = regions > 1 && file >= FILE_INFERNO;
     unsafe {
@@ -228,6 +239,7 @@ fn limit_store(regions: u8, file: usize) {
     }
 }
 
+#[optimize(size)]
 pub fn set_region(region: u8) {
     unsafe { REGION = region };
 }
@@ -245,6 +257,7 @@ pub struct Space {
     pub world: usize,
 }
 
+#[optimize(size)]
 fn is_world_file(name: &[u8]) -> bool {
     (name.len() == psx_mc::MAX_NAME_LEN
         && &name[..18] == b"BESLES-00000VOXIDE"
@@ -270,10 +283,12 @@ pub struct WorldEntry {
     pub dim: u8,
 }
 
+#[optimize(size)]
 pub fn current_slot() -> Option<u8> {
     unsafe { CUR_SLOT }
 }
 
+#[optimize(size)]
 fn default_world_name(slot: u8) -> [u8; NAME_BYTES] {
     let n = slot as usize + 1;
     [
@@ -288,6 +303,7 @@ fn default_world_name(slot: u8) -> [u8; NAME_BYTES] {
     ]
 }
 
+#[optimize(size)]
 fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
     let mut i = 0;
     while i < NAME_BYTES {
@@ -299,6 +315,7 @@ fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
     name
 }
 
+#[optimize(size)]
 pub fn set_world_name(name: &[u8; NAME_BYTES]) {
     unsafe { CUR_NAME = clean_name(*name) };
 }
@@ -574,6 +591,7 @@ impl WorldMeta {
 /// An id read off the card, kept inside the item tables: a corrupt byte used
 /// to index INV out of range and hang the game.
 #[inline]
+#[optimize(size)]
 fn kind(b: u8) -> u8 {
     if (b as usize) < BLOCK_KINDS {
         b
@@ -631,14 +649,17 @@ pub(super) fn card() -> Card<HardwareCard> {
 }
 
 #[inline]
+#[optimize(size)]
 fn put_i32(b: &mut [u8], o: usize, v: i32) {
     b[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
 #[inline]
+#[optimize(size)]
 fn put_u16(b: &mut [u8], o: usize, v: u16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }
 #[inline]
+#[optimize(size)]
 fn put_i16(b: &mut [u8], o: usize, v: i16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }
@@ -690,9 +711,9 @@ pub fn probe() -> Probe {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize(p: &Player, day: u32) -> usize {
-    // Coalesce the fragmented AIR edits leaf decay leaves behind before the
-    // save snapshot packs the table.
-    unsafe { EDITS.compact_air() };
+    // Coalesce fragmented edits (AIR leaf decay and remodelled blocks) before
+    // the save snapshot packs the table.
+    unsafe { EDITS.compact_blocks() };
     let buf = unsafe { &mut BUF[..] };
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
@@ -918,12 +939,14 @@ pub enum Outcome {
 
 /// Start a save: lay the payload out now (it is a snapshot; the world may
 /// change while it is written) and begin reading the card's directory.
+#[optimize(size)]
 pub fn begin(p: &Player, day: u32) {
     start(p, day, true);
 }
 
 /// Save the player, chests and furnaces alone: on arriving in a region, whose
 /// file on the card is already what is in memory.
+#[optimize(size)]
 pub fn begin_arrival(p: &Player, day: u32) {
     start(p, day, false);
 }
@@ -973,7 +996,7 @@ fn read_region(buf: &[u8]) {
         if EDITS.read_packed_direct(&buf[REGION_HDR..], bstate::migrate).is_none() {
             EDITS.clear();
         } else {
-            EDITS.compact_air();
+            EDITS.compact_blocks();
         }
     }
     note_torches();
@@ -1009,11 +1032,13 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
     true
 }
 
+#[optimize(size)]
 pub fn busy() -> bool {
     unsafe { JOB.is_busy() }
 }
 
 /// Progress of the save in progress, 0..=256.
+#[optimize(size)]
 pub fn progress() -> i32 {
     unsafe { JOB.progress_q8() as i32 }
 }
@@ -1075,6 +1100,7 @@ pub fn pump() -> Option<Outcome> {
     }
 }
 
+#[optimize(size)]
 fn listed_blocks(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, name: &str) -> usize {
     let mut i = 0;
     while i < n {
@@ -1086,11 +1112,13 @@ fn listed_blocks(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, name: &s
     0
 }
 
+#[optimize(size)]
 fn listed_name(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, slot: u8) -> bool {
     let name = world_name(slot);
     listed_blocks(list, n, world_name_str(&name)) != 0
 }
 
+#[optimize(size)]
 fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: usize, s: usize) -> bool {
     listed_blocks(list, n, REGION_NAMES[file][s]) != 0
 }
@@ -1663,7 +1691,7 @@ fn read_contents(buf: &[u8], l: Layout) {
                 if l.signs {
                     crate::sign::load(&buf[off + n..]);
                 }
-                EDITS.compact_air();
+                EDITS.compact_blocks();
             } else {
                 EDITS.clear();
             }

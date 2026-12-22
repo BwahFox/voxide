@@ -706,7 +706,7 @@ fn prompt(font: &FontAtlas, x: i16, y: i16, s: Spot, b: Btn) -> i16 {
     let (key, tint) = match b {
         Btn::Cross => ("X", PS_CROSS),
         Btn::Square => ("[]", PS_SQUARE),
-        Btn::Triangle => ("T", PS_TRIANGLE),
+        Btn::Triangle => ("/\\", PS_TRIANGLE),
         Btn::Circle => ("O", PS_CIRCLE),
     };
     hint_item(font, x, y, key, tint, hand::label(a))

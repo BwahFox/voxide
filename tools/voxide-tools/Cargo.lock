@@ -3,5 +3,19 @@
 version = 4
 
 [[package]]
+name = "psx-math"
+version = "0.1.0"
+
+[[package]]
+name = "psx-mc"
+version = "0.1.0"
+dependencies = [
+ "psx-math",
+]
+
+[[package]]
 name = "voxide-tools"
 version = "0.1.0"
+dependencies = [
+ "psx-mc",
+]

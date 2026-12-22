@@ -5,6 +5,7 @@ use psx_settings::{CardError, Profile};
 /// appeared since the prompt means the player needs to start a fresh save.
 /// Both settings and staged world saves discard the prompt on this error.
 #[inline]
+#[optimize(size)]
 pub fn prepare_card<B: Block>(card: &mut Card<B>, format_ok: bool) -> psx_mc::Result<()> {
     match (card.is_formatted()?, format_ok) {
         (true, false) => Ok(()),
@@ -48,6 +49,7 @@ fn write_profile<B: Block, const ACTIONS: usize, const SCORES: usize>(
 /// Keep the rare confirmation path separate so both paths share the profile
 /// writer and card probe in the size-optimized guest.
 #[inline(never)]
+#[optimize(size)]
 fn save_confirmed<B: Block, const ACTIONS: usize, const SCORES: usize>(
     card: &mut Card<B>,
     name: &str,
@@ -61,6 +63,7 @@ fn save_confirmed<B: Block, const ACTIONS: usize, const SCORES: usize>(
 /// Write the profile to the card. A blank card is refused and left alone
 /// until `format_ok`, so the first press asks and the second formats, the
 /// same two-step the world's SAVE TO CARD uses.
+#[optimize(size)]
 pub fn save_to_card<B: Block, const ACTIONS: usize, const SCORES: usize>(
     card: &mut Card<B>,
     name: &str,
