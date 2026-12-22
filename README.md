@@ -347,6 +347,11 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**Unreleased 0.7.2**: fragmented AIR edits (such as random leaf decay after
+chopping a tree) are re-boxed into maximal cuboids on save/load, and the WORLDS
+menu shows a card-reading notice instead of freezing while it scans slot 1. See
+the changelog for details.
+
 **0.7.1**: diagonal lines of one block are one edit record (horizontal and 3D),
 saved in VOXS v23 with older saves still loading; adjacent doors pair as real
 double doors (coplanar closed, outward-opening mirrored leaves); large saves

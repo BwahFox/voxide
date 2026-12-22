@@ -690,6 +690,9 @@ pub fn probe() -> Probe {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize(p: &Player, day: u32) -> usize {
+    // Coalesce the fragmented AIR edits leaf decay leaves behind before the
+    // save snapshot packs the table.
+    unsafe { EDITS.compact_air() };
     let buf = unsafe { &mut BUF[..] };
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
@@ -969,6 +972,8 @@ fn read_region(buf: &[u8]) {
         EDITS.clear();
         if EDITS.read_packed_direct(&buf[REGION_HDR..], bstate::migrate).is_none() {
             EDITS.clear();
+        } else {
+            EDITS.compact_air();
         }
     }
     note_torches();
@@ -1657,6 +1662,7 @@ fn read_contents(buf: &[u8], l: Layout) {
                 if l.signs {
                     crate::sign::load(&buf[off + n..]);
                 }
+                EDITS.compact_air();
             } else {
                 EDITS.clear();
             }
