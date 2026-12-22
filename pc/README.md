@@ -78,7 +78,8 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - World list shows mode, world type, difficulty, day, edits, dimension, health
   and version for the highlighted save, and opens on the last world used
 - Loading a world with unsaved changes (or quitting to desktop) asks for a
-  second Enter; options add LOOK SPEED Y and TOGGLE SPRINT/SNEAK
+  second Enter; options add LOOK SPEED Y and TOGGLE SPRINT/SNEAK. Fresh
+  profiles default UI SAFE AREA to 90%.
 
 Implemented on the PC port:
 
@@ -94,10 +95,12 @@ Implemented on the PC port:
   burn-out, flint and steel, TNT fuses and ray-traced blast craters.
 - Redstone dust, torches, levers, doors, pistons and TNT signals.
 - Crops, saplings/trees, bone meal, fishing and bed sleeping with monster and
-  day/night checks.
+  day/night checks. Grown saplings record the whole trunk and canopy as edits
+  so full trees survive save/load.
 - Grass spreads to open dirt touching grass (including diagonals across slopes
   and steps), matching the PS1 grass growth rule; leaves decay slowly when no
-  wood trunk remains nearby.
+  wood trunk remains nearby and roll the same 1-in-20 sapling drop as manually
+  broken leaves.
 - Fences block jumps for players, mobs and drops (two-block collision column).
 - Diagonal stair-step lines of one block (horizontal and 3D) are one edit
   record, saved in VOXS v23; adjacent same-wall doors share their facing and
