@@ -60,6 +60,7 @@ fn mount_for(nx: i32, ny: i32, nz: i32) -> Option<u8> {
 /// door's or a bed's first) when something was placed, and one was taken from
 /// the pack.
 #[inline(never)]
+#[optimize(size)]
 pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
     let item = player.selected;
     let hit = get_block_i32(pick.bx, pick.by, pick.bz);
@@ -315,6 +316,7 @@ fn pop(x: i32, y: i32, z: i32, drop_item: bool) {
 /// Called after the block at (x, y, z) was broken (it held `was`): take the
 /// other half of a door or a bed with it, and pop whatever hung on it.
 #[inline(never)]
+#[optimize(size)]
 pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
     if bstate::is_door(was) {
         let oy = if bstate::door_upper(was) {
@@ -399,6 +401,7 @@ fn gives_way(b: u8) -> bool {
 }
 
 /// A powered piston pushes (or lets go).
+#[optimize(size)]
 pub fn drive_piston(x: i32, y: i32, z: i32, on: bool) {
     let b = get_block_i32(x, y, z);
     if crate::kind_of(b) != PISTON {

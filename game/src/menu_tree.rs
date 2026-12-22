@@ -84,6 +84,14 @@ pub const S_SAVE: usize = 9;
 pub const S_BOBBING: usize = 10;
 /// UI SAFE AREA: shrink the HUD and menus toward the centre for TV overscan.
 pub const S_UI_SAFE: usize = 11;
+/// Always show the XYZ + FPS readout (a normal option, not a cheat).
+pub const S_COORDS: usize = 12;
+/// Separate vertical look speed, percent.
+pub const S_LOOK_SPEED_Y: usize = 13;
+/// Toggle sprint: L3 flips sprint on/off instead of ending when forward stops.
+pub const S_SPRINT_TOGGLE: usize = 14;
+/// Toggle sneak: Circle flips sneak on/off instead of holding it.
+pub const S_SNEAK_TOGGLE: usize = 15;
 
 const PAUSE: [Row; 7] = [
     row("BACK TO GAME", Kind::Resume),
@@ -102,12 +110,13 @@ const OPTIONS: [Row; 6] = [
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];
-const VIDEO: [Row; 6] = [
+const VIDEO: [Row; 7] = [
     row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
     row("SCREEN X", Kind::Set(S_SCREEN_X)),
     row("SCREEN Y", Kind::Set(S_SCREEN_Y)),
     row("UI SAFE AREA", Kind::Set(S_UI_SAFE)),
     row("VIEW BOBBING", Kind::Set(S_BOBBING)),
+    row("SHOW COORDINATES", Kind::Set(S_COORDS)),
     apart("DONE", Kind::Done),
 ];
 const SOUND: [Row; 3] = [
@@ -115,22 +124,30 @@ const SOUND: [Row; 3] = [
     row("SFX VOLUME", Kind::Set(S_SFX)),
     apart("DONE", Kind::Done),
 ];
-const STICKS: [Row; 5] = [
-    row("LOOK SPEED", Kind::Set(S_LOOK_SPEED)),
+const STICKS: [Row; 6] = [
+    row("LOOK SPEED X", Kind::Set(S_LOOK_SPEED)),
+    row("LOOK SPEED Y", Kind::Set(S_LOOK_SPEED_Y)),
     row("INVERT LOOK Y", Kind::Set(S_INVERT_Y)),
     row("LOOK DEADZONE", Kind::Set(S_LOOK_DEADZONE)),
     row("MOVE DEADZONE", Kind::Set(S_MOVE_DEADZONE)),
     apart("DONE", Kind::Done),
 ];
-const GAMEPLAY: [Row; 4] = [
+const GAMEPLAY: [Row; 6] = [
     row("TUTORIAL", Kind::Tutorial),
+    row("TOGGLE SPRINT", Kind::Set(S_SPRINT_TOGGLE)),
+    row("TOGGLE SNEAK", Kind::Set(S_SNEAK_TOGGLE)),
     row("CHEATS...", Kind::Cheats),
     row("RESET CHUNK...", Kind::ResetChunk),
     apart("DONE", Kind::Done),
 ];
 /// The same page from the title screen: cheats act on a world that is not
 /// there yet.
-const GAMEPLAY_TITLE: [Row; 2] = [row("TUTORIAL", Kind::Tutorial), apart("DONE", Kind::Done)];
+const GAMEPLAY_TITLE: [Row; 4] = [
+    row("TUTORIAL", Kind::Tutorial),
+    row("TOGGLE SPRINT", Kind::Set(S_SPRINT_TOGGLE)),
+    row("TOGGLE SNEAK", Kind::Set(S_SNEAK_TOGGLE)),
+    apart("DONE", Kind::Done),
+];
 
 pub fn rows(page: Page, at_title: bool) -> &'static [Row] {
     match page {

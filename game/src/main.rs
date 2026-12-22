@@ -418,6 +418,7 @@ fn light_frame(bx: i32, by: i32, bz: i32, sheet: u8) -> bool {
 
 /// A 2x3 interior of air, ringed by obsidian on the frame's own plane.
 #[inline(never)]
+#[optimize(size)]
 fn portal_frame_ok(ix: i32, iy: i32, iz: i32, ax: i32, az: i32) -> bool {
     // Interior must be clear.
     let mut w = 0;
@@ -771,10 +772,12 @@ fn wear_tool(p: &mut Player, class: u8, uses: u16) {
     if tier == 0 || class == TOOL_NONE {
         return;
     }
+    let max = TOOL_DUR[tier as usize];
     let d = &mut p.tool_dur[tool_slot(class)];
-    if *d == 0 || *d > TOOL_DUR[tier as usize] {
-        *d = TOOL_DUR[tier as usize];
+    if *d == 0 || *d > max {
+        *d = max;
     }
+    let before = *d;
     *d = d.saturating_sub(uses);
     if *d == 0 {
         match class {
@@ -787,6 +790,14 @@ fn wear_tool(p: &mut Player, class: u8, uses: u16) {
         unsafe {
             EQUIP_MSG = "TOOL BROKE";
             EQUIP_T = 100;
+        }
+    } else {
+        let warn = (max / 10).max(4);
+        if before > warn && *d <= warn {
+            unsafe {
+                EQUIP_MSG = "TOOL ALMOST BROKEN";
+                EQUIP_T = 100;
+            }
         }
     }
 }
@@ -810,6 +821,11 @@ fn wear_item(p: &mut Player, item: u8) {
                 inv_take(item);
                 *d = max;
                 sfx::break_block();
+            } else if *d <= 2 {
+                unsafe {
+                    EQUIP_MSG = "ITEM ALMOST BROKEN";
+                    EQUIP_T = 100;
+                }
             }
             return;
         }
@@ -1013,9 +1029,15 @@ const LOOK_DEADZONE: i16 = 12;
 // own normal memory-card file (separate from the world save).
 static mut SET_MOVE_DZ: i16 = MOVE_DEADZONE;
 static mut SET_LOOK_DZ: i16 = LOOK_DEADZONE;
-static mut SET_LOOK_PCT: i32 = 100; // look-speed scale, percent
+static mut SET_LOOK_PCT: i32 = 100; // horizontal look-speed scale, percent
+static mut SET_LOOK_PCT_Y: i32 = 100; // vertical look-speed scale, percent
 static mut SET_INVERT_Y: bool = false;
 static mut SET_BOBBING: bool = false; // walk camera sway/roll, off by default
+static mut SET_COORDS: bool = false; // always show the XYZ/FPS readout
+static mut SET_SPRINT_TOGGLE: bool = false; // L3 toggles sprint instead of auto-clearing
+static mut SET_SNEAK_TOGGLE: bool = false; // Circle toggles sneak instead of holding it
+/// Latched sneak state for the toggle option (session only).
+static mut SNEAK_LATCH: bool = false;
 const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
 const SETTINGS_TITLE: &str = "Voxide Deluxe";
 const ACT_FORWARD: usize = 0;
@@ -1038,6 +1060,12 @@ const TUTORIAL_OFF: u8 = 1 << 2;
 /// Game flag: walk view-bobbing is enabled. Clear means off, so older records
 /// default to level camera.
 const BOBBING_ON: u8 = 1 << 3;
+/// Game flag: the normal XYZ + FPS readout is shown.
+const COORDS_ON: u8 = 1 << 4;
+/// Game flag: L3 toggles sprint.
+const SPRINT_TOGGLE_ON: u8 = 1 << 5;
+/// Game flag: Circle toggles sneak.
+const SNEAK_TOGGLE_ON: u8 = 1 << 6;
 static mut SETTINGS_SAVE_STATUS: &str = "";
 /// The player has been told the card is blank and pressed SAVE SETTINGS again.
 static mut SETTINGS_FORMAT_OK: bool = false;
@@ -2017,6 +2045,9 @@ fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
         torch_note(wx, wy, wz, d);
     }
     redstone::note(wx, wy, wz, b);
+    if ok {
+        mark_world_dirty();
+    }
     ok
 }
 // RECIP[z] = (PROJ_H << 16) / z, so projection multiplies by 1/z instead of
@@ -2900,6 +2931,9 @@ static mut NAV_DOWN_T: u16 = 0;
 /// every 4 game ticks (rightClickDelay), which is what builds a row or a
 /// pillar with the button held.
 static mut USE_HELD_T: u32 = 0;
+/// Hold SELECT to drop the whole held stack after a short deliberate hold.
+static mut SELECT_HOLD_T: u8 = 0;
+static mut SELECT_DROPPED: bool = false;
 /// Sim ticks until a held jump may hop again.
 static mut JUMP_DELAY: u32 = 0;
 const JUMP_REPEAT: u32 = units::java_ticks(10) as u32;
@@ -2937,6 +2971,88 @@ fn nav_repeat(held: bool, t: &mut u16) -> bool {
 // One-shot golden toast over the hotbar: what a craft just equipped.
 static mut EQUIP_MSG: &str = "";
 static mut EQUIP_T: u16 = 0;
+
+/// Last death point (block coordinates and dimension), in this session.
+static mut LAST_DEATH: [i32; 3] = [0; 3];
+static mut LAST_DEATH_DIM: u8 = 0;
+static mut HAS_DEATH: bool = false;
+static mut DEATH_TOAST_T: u16 = 0;
+/// The world has changes not yet written to the memory card.
+static mut WORLD_DIRTY: bool = false;
+
+pub(crate) fn coords_enabled() -> bool {
+    unsafe { SET_COORDS }
+}
+
+/// Format "<prefix>x y z" into `buf`, returning the byte length.
+#[inline(never)]
+#[optimize(size)]
+fn death_line(buf: &mut [u8], prefix: &[u8]) -> usize {
+    let mut n = 0usize;
+    push_bytes(buf, &mut n, prefix);
+    unsafe {
+        if HAS_DEATH {
+            push_i32(buf, &mut n, LAST_DEATH[0]);
+            push_bytes(buf, &mut n, b" ");
+            push_i32(buf, &mut n, LAST_DEATH[1]);
+            push_bytes(buf, &mut n, b" ");
+            push_i32(buf, &mut n, LAST_DEATH[2]);
+        }
+    }
+    n
+}
+
+pub(crate) fn last_death() -> Option<(u8, i32, i32, i32)> {
+    unsafe {
+        if HAS_DEATH {
+            Some((LAST_DEATH_DIM, LAST_DEATH[0], LAST_DEATH[1], LAST_DEATH[2]))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn world_dirty() -> bool {
+    unsafe { WORLD_DIRTY }
+}
+
+pub(crate) fn mark_world_dirty() {
+    unsafe { WORLD_DIRTY = true };
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn note_death(x: i32, y: i32, z: i32, dim: u8) {
+    unsafe {
+        LAST_DEATH = [x, y, z];
+        LAST_DEATH_DIM = dim;
+        HAS_DEATH = true;
+        DEATH_TOAST_T = 0;
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn clear_last_death() {
+    unsafe {
+        HAS_DEATH = false;
+        DEATH_TOAST_T = 0;
+    }
+}
+
+/// After a load, arrival or respawn: if the feet are inside solid blocks, lift
+/// the player one block at a time to the first free two-block space.
+pub(crate) fn unstuck_player(player: &mut Player) {
+    let mut guard = 0;
+    while aabb_collides(player.x, player.y, player.z) && player.y < world::CH * BLOCK && guard < world::CH {
+        player.y += BLOCK;
+        guard += 1;
+    }
+    if guard > 0 {
+        player.vy = 0;
+        player.fall_peak = player.y;
+    }
+}
 
 /// Recipes the 2x2 pocket grid cannot make -- everything beyond planks,
 /// sticks, torches and the table itself wants the 3x3 bench, as in Java.
@@ -3135,6 +3251,7 @@ fn craft(i: usize, player: &mut Player) {
     if !can_craft(i) {
         return;
     }
+    mark_world_dirty();
     let r = &RECIPES[i];
     let mut k = 0;
     while k < r.n_in as usize {
@@ -3500,6 +3617,13 @@ fn main() {
                         let off = player.offhand;
                         player = spawn_player();
                         player.offhand = off;
+                        unstuck_player(&mut player);
+                        unsafe {
+                            SNEAK_LATCH = false;
+                            if HAS_DEATH {
+                                DEATH_TOAST_T = 160;
+                            }
+                        }
                         if away {
                             regions::arrived(&player, day, &mut fb, &font);
                         }
@@ -3574,11 +3698,39 @@ fn main() {
                             player.x = sp.x;
                             player.y = sp.y;
                             player.z = sp.z;
+                            unstuck_player(&mut player);
                             player.vy = 0;
                             player.fall_peak = player.y;
                             world::recenter(world_to_block_x(player.x), world_to_block_z(player.z));
                             portal_dwell = PORTAL_IMMUNE;
                             menu = 0;
+                        }
+                        cheat::Act::Death => {
+                            if let Some((dim, dx, dy, dz)) = last_death() {
+                                if regions::leave_for(
+                                    &player,
+                                    dim,
+                                    false,
+                                    day,
+                                    &mut fb,
+                                    &font,
+                                ) {
+                                    mob::leave_dimension();
+                                    clear_world_entities();
+                                    enter_dimension(dim, dx, dz, &mut fb, &font);
+                                    save::apply_edits();
+                                    player.x = block_to_world_x(dx) + BLOCK / 2;
+                                    player.z = block_to_world_z(dz) + BLOCK / 2;
+                                    player.y = dy * BLOCK;
+                                    unstuck_player(&mut player);
+                                    player.vy = 0;
+                                    player.fall_peak = player.y;
+                                    world::recenter(dx, dz);
+                                    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+                                    portal_dwell = PORTAL_IMMUNE;
+                                    menu = 0;
+                                }
+                            }
                         }
                     }
                 } else if menu == 1 {
@@ -3689,6 +3841,12 @@ fn main() {
                     if player.health <= 0 {
                         // Death: hold on the YOU DIED screen; CROSS respawns.
                         // Inventory and hotbar are statics, so they persist.
+                        note_death(
+                            world_to_block_x(player.x),
+                            world_to_block_y(player.y),
+                            world_to_block_z(player.z),
+                            world::dimension(),
+                        );
                         menu = MENU_DEAD;
                         menu_sel = 0;
                         break;
@@ -3819,8 +3977,27 @@ fn main() {
                     feature = "block-lab",
                     feature = "torch-lab"
                 )))]
-                if pad.pressed_since(previous, button::SELECT) {
-                    drop_held(&mut player, frame);
+                unsafe {
+                    if pad.pressed_since(previous, button::SELECT) {
+                        SELECT_HOLD_T = 0;
+                        SELECT_DROPPED = false;
+                        drop_held(&mut player, frame);
+                    } else if pad.is_held(button::SELECT) {
+                        if !SELECT_DROPPED {
+                            SELECT_HOLD_T = SELECT_HOLD_T.saturating_add(1);
+                            if SELECT_HOLD_T >= 24 {
+                                drop_held_stack(&mut player, frame);
+                                SELECT_DROPPED = true;
+                            }
+                        }
+                    } else {
+                        SELECT_HOLD_T = 0;
+                        SELECT_DROPPED = false;
+                    }
+                }
+                // R3 picks the block under the crosshair onto the hotbar.
+                if pad.pressed_since(previous, button::R3) && pick.hit {
+                    pick_block_action(get_block_i32(pick.bx, pick.by, pick.bz), &mut player);
                 }
                 let use_pressed = pad.pressed_since(previous, button::L2);
                 // Held L2 repeats a block placement every USE_REPEAT sim ticks.
@@ -4541,6 +4718,7 @@ fn reset_session() {
         DROP_AGE = [0; MAX_DROPS];
         DROP_DELAY = [0; MAX_DROPS];
         DROP_REST = [false; MAX_DROPS];
+        DROP_N = [0; MAX_DROPS];
         XP_PENDING = 0;
         FURN_XP_FRAC = [0; MAX_FURNACES];
         CRAFT_TAB = 0;
@@ -4549,6 +4727,8 @@ fn reset_session() {
         NAV_UP_T = 0;
         NAV_DOWN_T = 0;
         USE_HELD_T = 0;
+        SELECT_HOLD_T = 0;
+        SELECT_DROPPED = false;
         JUMP_DELAY = 0;
         EQUIP_MSG = "";
         EQUIP_T = 0;
@@ -5019,9 +5199,17 @@ fn load_shared_settings() {
         SET_MOVE_DZ = SETTINGS_PROFILE.move_deadzone as i16;
         SET_LOOK_DZ = SETTINGS_PROFILE.look_deadzone as i16;
         SET_LOOK_PCT = SETTINGS_PROFILE.look_speed_percent as i32;
+        SET_LOOK_PCT_Y = if SETTINGS_PROFILE.game_bytes[1] == 0 {
+            100
+        } else {
+            SETTINGS_PROFILE.game_bytes[1] as i32
+        };
         SET_INVERT_Y = SETTINGS_PROFILE.invert_y();
         TUT_ENABLED = SETTINGS_PROFILE.game_flags() & TUTORIAL_OFF == 0;
         SET_BOBBING = SETTINGS_PROFILE.game_flags() & BOBBING_ON != 0;
+        SET_COORDS = SETTINGS_PROFILE.game_flags() & COORDS_ON != 0;
+        SET_SPRINT_TOGGLE = SETTINGS_PROFILE.game_flags() & SPRINT_TOGGLE_ON != 0;
+        SET_SNEAK_TOGGLE = SETTINGS_PROFILE.game_flags() & SNEAK_TOGGLE_ON != 0;
         sfx::set_volume_pct(SETTINGS_PROFILE.sfx_volume as i32);
         music::set_volume_pct(SETTINGS_PROFILE.music_volume as i32);
     }
@@ -5036,8 +5224,12 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.move_deadzone = SET_MOVE_DZ as u8;
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
         SETTINGS_PROFILE.look_speed_percent = SET_LOOK_PCT as u8;
+        SETTINGS_PROFILE.game_bytes[1] = SET_LOOK_PCT_Y as u8;
         SETTINGS_PROFILE.set_invert_y(SET_INVERT_Y);
         SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
+        SETTINGS_PROFILE.set_game_flag(COORDS_ON, SET_COORDS);
+        SETTINGS_PROFILE.set_game_flag(SPRINT_TOGGLE_ON, SET_SPRINT_TOGGLE);
+        SETTINGS_PROFILE.set_game_flag(SNEAK_TOGGLE_ON, SET_SNEAK_TOGGLE);
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
         SETTINGS_PROFILE.music_volume = music::volume_pct() as u8;
         let mut card = save::card();
@@ -5108,8 +5300,12 @@ fn setting_adjust(row: usize, dir: i32) {
             S_MOVE_DEADZONE => SET_MOVE_DZ = (SET_MOVE_DZ + dir as i16 * 2).clamp(4, 60),
             S_LOOK_DEADZONE => SET_LOOK_DZ = (SET_LOOK_DZ + dir as i16 * 2).clamp(4, 60),
             S_LOOK_SPEED => SET_LOOK_PCT = (SET_LOOK_PCT + dir * 20).clamp(60, 160),
+            S_LOOK_SPEED_Y => SET_LOOK_PCT_Y = (SET_LOOK_PCT_Y + dir * 20).clamp(60, 160),
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
+            S_COORDS => SET_COORDS = !SET_COORDS,
+            S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
+            S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
             S_MUSIC => music::set_volume_pct(music::volume_pct() + dir * 25),
             S_BRIGHTNESS => {
@@ -5165,11 +5361,14 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_MOVE_DEADZONE => (SET_MOVE_DZ as i32, false),
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
-            S_INVERT_Y | S_BOBBING => {
-                let on = if row == S_INVERT_Y {
-                    SET_INVERT_Y
-                } else {
-                    SET_BOBBING
+            S_LOOK_SPEED_Y => (SET_LOOK_PCT_Y, true),
+            S_INVERT_Y | S_BOBBING | S_COORDS | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
+                let on = match row {
+                    S_INVERT_Y => SET_INVERT_Y,
+                    S_BOBBING => SET_BOBBING,
+                    S_COORDS => SET_COORDS,
+                    S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE,
+                    _ => SET_SNEAK_TOGGLE,
                 };
                 return if on {
                     buf[..2].copy_from_slice(b"ON");
@@ -5289,6 +5488,7 @@ fn draw_credits_now(font: &FontAtlas, page: u8) {
     text_now(font, 24, SCREEN_H as i16 - 20, hint, BODY);
 }
 
+#[optimize(size)]
 fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bool) {
     let (x, w, h) = (100i16, 120i16, 18i16);
     rect_now(x, y, w, h, 0, 0, 0);
@@ -5386,6 +5586,10 @@ fn reset_game_state() {
         }
         RESPAWN_BX = WORLD_BX;
         RESPAWN_BZ = WORLD_BZ;
+        SNEAK_LATCH = false;
+        WORLD_DIRTY = false;
+        HAS_DEATH = false;
+        DEATH_TOAST_T = 0;
     }
     mob::clear();
     cheat::reset();
@@ -5905,6 +6109,12 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
     if let Some(o) = save::pump() {
         unsafe {
             SAVING_SCREEN = false;
+            if matches!(o, save::Outcome::Saved) {
+                if let Some(slot) = save::current_slot() {
+                    worldlist::note_world(slot);
+                }
+                WORLD_DIRTY = false;
+            }
             OPT_MSG = match &o {
                 save::Outcome::Saved => "SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
@@ -6272,9 +6482,7 @@ fn reset_chunks_now(
         });
     }
     world::recenter(bx, bz);
-    while aabb_collides(player.x, player.y, player.z) && player.y < world::CH * BLOCK {
-        player.y += BLOCK;
-    }
+    unstuck_player(player);
     player.vy = 0;
     player.fall_peak = player.y;
     unsafe {
@@ -6355,6 +6563,13 @@ fn load_game(
         }
     }
     mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+    clear_last_death();
+    worldlist::note_world(slot);
+    unsafe {
+        SNEAK_LATCH = false;
+        WORLD_DIRTY = false;
+    }
+    unstuck_player(player);
     player.vy = 0;
     player.fall_peak = player.y;
     Ok(())
@@ -6628,8 +6843,10 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     player.x = block_to_world_x(nx) + BLOCK / 2;
     player.z = block_to_world_z(nz) + BLOCK / 2;
     player.y = sy * BLOCK;
+    unstuck_player(player);
     player.vy = 0;
     player.fall_peak = player.y;
+    unsafe { SNEAK_LATCH = false };
     mob::settle_dragon(to == world::DIM_VOID, player.x, player.z);
     sfx::splash();
     regions::arrived(player, day, fb, font);
@@ -7067,9 +7284,10 @@ fn update_player(
     // Turning is EXCLUSIVELY on the right stick -- the left stick and d-pad only
     // ever move/strafe, never yaw.
     let lp = unsafe { SET_LOOK_PCT };
+    let lpy = unsafe { SET_LOOK_PCT_Y };
     let curve = |v: i32| v * (127 + v.abs()) / 254; // -127..127, same sign
     let yaw_q8 = LOOK_YAW_Q8 * curve(rx) / 127 * lp / 100;
-    let mut pitch_q8 = -(LOOK_PITCH_Q8 * curve(ry) / 127 * lp / 100);
+    let mut pitch_q8 = -(LOOK_PITCH_Q8 * curve(ry) / 127 * lpy / 100);
     if unsafe { SET_INVERT_Y } {
         pitch_q8 = -pitch_q8;
     }
@@ -7132,9 +7350,21 @@ fn update_player(
     }
 
     // Sneak: hold CIRCLE (the Bedrock PS4/PS5 default; it doubles as fly-down
-    // while flying, exactly as on console). Java walks you at ~30% speed and
-    // refuses to step off a ledge; it beats sprint, so you cannot sprint-sneak.
-    let sneaking = actions.is_held(ACT_SNEAK) && !player.fly;
+    // while flying, exactly as on console), or toggle it with the accessibility
+    // option. Java walks you at ~30% speed and refuses to step off a ledge; it
+    // beats sprint, so you cannot sprint-sneak.
+    let sneak_held = unsafe {
+        if SET_SNEAK_TOGGLE {
+            if pad.pressed_since(previous, button::CIRCLE) {
+                SNEAK_LATCH = !SNEAK_LATCH;
+            }
+            SNEAK_LATCH
+        } else {
+            SNEAK_LATCH = false;
+            actions.is_held(ACT_SNEAK)
+        }
+    };
+    let sneaking = sneak_held && !player.fly;
     player.sneaking = sneaking;
     // Sprint (Bedrock): press L3, or push the stick forward twice inside the
     // double-tap window. The latch drops the moment forward input stops, so a
@@ -7152,11 +7382,17 @@ fn update_player(
     }
     player.was_fwd = fwd_now;
     if pad.pressed_since(previous, button::L3) {
-        player.sprint_latch = true;
+        player.sprint_latch = if unsafe { SET_SPRINT_TOGGLE } {
+            !player.sprint_latch
+        } else {
+            true
+        };
     }
     // Java: no sprinting with 6 food or less, and a sprint ends there
     // (minecraft.wiki/w/Sprinting). Flight is creative's and needs no food.
-    if !fwd_now || (player.food <= 6 && !player.fly) {
+    // With toggle sprint on, stopping forward keeps the latch until L3 flips
+    // it off (food or sneak still ends it).
+    if (!fwd_now && !unsafe { SET_SPRINT_TOGGLE }) || (player.food <= 6 && !player.fly) {
         player.sprint_latch = false;
     }
     let sprinting = !sneaking && player.sprint_latch && fwd_now && !bow::drawing();
@@ -7590,26 +7826,35 @@ pub fn aabb_collides_dims(cx: i32, feet: i32, cz: i32, halfw: i32, height: i32) 
     let bz1 = world_to_block_z(cz + halfw);
     let mut bx = bx0;
     while bx <= bx1 {
-        let mut by = by0;
+        // One extra layer below: a fence's collision column is 1.5 blocks tall
+        // (here 2, so even the mobs' 1.5-block hop cannot clear it).
+        let mut by = by0 - 1;
         while by <= by1 {
             let mut bz = bz0;
             while bz <= bz1 {
                 let b = get_block_i32(bx, by, bz);
                 if b != AIR {
-                    match shape::solid(b) {
-                        shape::Solid::No => {}
-                        // Slabs, stairs, doors and beds collide with their boxes
-                        // only: you step onto a slab at half a block, walk under
-                        // one placed overhead, and through an open door.
-                        shape::Solid::Parts => {
-                            if shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height) {
-                                return true;
-                            }
+                    if kind_of(b) == FENCE {
+                        let top = (by + 2) * BLOCK;
+                        if feet < top && feet + height > by * BLOCK {
+                            return true;
                         }
-                        shape::Solid::Full => {
-                            // Fluids and cross plants are walk-through.
-                            if !is_water(b) && !is_lava(b) && !world::is_cross_plant(b) {
-                                return true;
+                    } else if by >= by0 {
+                        match shape::solid(b) {
+                            shape::Solid::No => {}
+                            // Slabs, stairs, doors and beds collide with their boxes
+                            // only: you step onto a slab at half a block, walk under
+                            // one placed overhead, and through an open door.
+                            shape::Solid::Parts => {
+                                if shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height) {
+                                    return true;
+                                }
+                            }
+                            shape::Solid::Full => {
+                                // Fluids and cross plants are walk-through.
+                                if !is_water(b) && !is_lava(b) && !world::is_cross_plant(b) {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -9380,6 +9625,7 @@ const DROP_PICKUP_DELAY: u8 = units::java_ticks(10) as u8;
 const DROP_GRAVITY: i32 = PART_GRAVITY;
 
 static mut DROP_ITEM: [u8; MAX_DROPS] = [AIR; MAX_DROPS]; // AIR = free slot
+static mut DROP_N: [u16; MAX_DROPS] = [0; MAX_DROPS]; // stack size carried by the drop
 static mut DROP_FLY: [u8; MAX_DROPS] = [0; MAX_DROPS]; // >0: cosmetic zoom, frames left
 static mut DROP_X: [i32; MAX_DROPS] = [0; MAX_DROPS];
 static mut DROP_Y: [i32; MAX_DROPS] = [0; MAX_DROPS];
@@ -9431,11 +9677,11 @@ fn spawn_drop(wx: i32, wy: i32, wz: i32, block: u8, seed: u32) {
 }
 
 /// Spawn an already-resolved item (mob loot, sapling rolls) rather than a block
-/// to run through `drop_of`.
-fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) {
+/// to run through `drop_of`. Returns the slot, or MAX_DROPS when the pool is full.
+fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) -> usize {
     let item = kind_of(item);
     if item as usize >= BLOCK_KINDS {
-        return;
+        return MAX_DROPS;
     }
     let mut i = 0usize;
     while i < MAX_DROPS {
@@ -9443,6 +9689,7 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) {
             let h = seed.wrapping_mul(2_654_435_761);
             unsafe {
                 DROP_ITEM[i] = item;
+                DROP_N[i] = 1;
                 DROP_X[i] = wx << 2;
                 DROP_Y[i] = wy << 2;
                 DROP_Z[i] = wz << 2;
@@ -9457,10 +9704,11 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) {
                 DROP_REST[i] = false;
                 DROP_FLY[i] = 0;
             }
-            return;
+            return i;
         }
         i += 1;
     }
+    MAX_DROPS
 }
 
 /// SELECT: toss one of the held stack forward as a drop. Creative keeps the
@@ -9485,21 +9733,63 @@ fn drop_held(player: &mut Player, seed: u32) {
     }
     if !creative {
         unsafe { INV[item as usize] -= 1 };
+        mark_world_dirty();
     }
     let sy = sincos::sin_q12(player.yaw) as i32;
     let cy = sincos::cos_q12(player.yaw) as i32;
     let wx = player.x + ((sy * 24) >> 12);
     let wz = player.z + ((cy * 24) >> 12);
     let wy = player.y + EYE_HEIGHT - 8;
-    give_drop(wx, wy, wz, item, seed);
-    unsafe {
-        DROP_VX[slot] = (sy * 40) >> 12;
-        DROP_VZ[slot] = (cy * 40) >> 12;
-        DROP_VY[slot] = 18;
+    let spawned = give_drop(wx, wy, wz, item, seed);
+    if spawned < MAX_DROPS {
+        unsafe {
+            DROP_VX[spawned] = (sy * 40) >> 12;
+            DROP_VZ[spawned] = (cy * 40) >> 12;
+            DROP_VY[spawned] = 18;
+        }
     }
     if !creative && unsafe { INV[item as usize] } == 0 {
         hotbar_sync(player);
     }
+    sfx::blip();
+}
+
+/// Hold SELECT: toss the rest of the held stack as one drop (survival only;
+/// creative keeps its infinite stack and treats this as a single-item drop).
+#[inline(never)]
+#[optimize(size)]
+fn drop_held_stack(player: &mut Player, seed: u32) {
+    let item = player.selected;
+    if item == AIR || crate::mode::creative() {
+        return;
+    }
+    let n = unsafe { INV[item as usize] };
+    if n == 0 {
+        return;
+    }
+    let mut slot = 0usize;
+    while slot < MAX_DROPS && unsafe { DROP_ITEM[slot] } != AIR {
+        slot += 1;
+    }
+    if slot >= MAX_DROPS {
+        return;
+    }
+    unsafe { INV[item as usize] = 0 };
+    let sy = sincos::sin_q12(player.yaw) as i32;
+    let cy = sincos::cos_q12(player.yaw) as i32;
+    let wx = player.x + ((sy * 24) >> 12);
+    let wz = player.z + ((cy * 24) >> 12);
+    let wy = player.y + EYE_HEIGHT - 8;
+    let spawned = give_drop(wx, wy, wz, item, seed);
+    if spawned < MAX_DROPS {
+        unsafe {
+            DROP_N[spawned] = n;
+            DROP_VX[spawned] = (sy * 40) >> 12;
+            DROP_VZ[spawned] = (cy * 40) >> 12;
+            DROP_VY[spawned] = 18;
+        }
+    }
+    hotbar_sync(player);
     sfx::blip();
 }
 
@@ -9607,7 +9897,8 @@ fn tick_drops(player: &Player) {
                     && dy > -BLOCK / 2 - DROP_H
                     && dy < PLAYER_HEIGHT + BLOCK / 2
                 {
-                    inv_give(item, 1);
+                    let n = unsafe { DROP_N[i] }.max(1);
+                    inv_give(item, n);
                     DROP_FLY[i] = DROP_FLY_FRAMES;
                     sfx::blip();
                 }
@@ -12138,6 +12429,7 @@ fn draw_pick_outline(cam: &Camera, pick: Pick) {
 }
 
 /// The twelve edges of a world-unit box, as thin lines.
+#[optimize(size)]
 fn draw_box_outline(cam: &Camera, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
     let pts = [
         (x0, y0, z0),
@@ -12550,9 +12842,15 @@ fn draw_death(font: &FontAtlas) {
         "YOU DIED",
         (0xFF, 0x58, 0x48),
     );
+    if last_death().is_some() {
+        let mut buf = [0u8; 40];
+        let n = death_line(&mut buf, b"DIED AT ");
+        let s = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+        draw_centered(font, 112, s, (0xF0, 0xD0, 0x90));
+    }
     let bx = (SCREEN_W as i16 - 92) / 2;
-    let nx = ui_badge(font, bx, 128, "X", PS_CROSS) + 3;
-    ui_text(font, nx, 128, "RESPAWN", (0xE0, 0xE0, 0xE0));
+    let nx = ui_badge(font, bx, 140, "X", PS_CROSS) + 3;
+    ui_text(font, nx, 140, "RESPAWN", (0xE0, 0xE0, 0xE0));
 }
 
 /// Scroll marker at the panel's right edge, level with the first row, when the
@@ -13332,6 +13630,49 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     }
 }
 
+/// What R3 pick-block should put on the hotbar for a targeted world block.
+#[optimize(size)]
+fn pick_block_item(block: u8) -> u8 {
+    match kind_of(block) {
+        WHEAT | WHEAT_RIPE | TALL_GRASS => SEEDS,
+        PISTON_HEAD => PISTON,
+        k => k,
+    }
+}
+
+/// Java's pick-block: R3 selects the block's item if it is already on the
+/// hotbar, or puts it into the current slot (survival only when owned; creative
+/// stocks a full stack). The old occupant stays in the pack.
+#[inline(never)]
+#[optimize(size)]
+fn pick_block_action(block: u8, player: &mut Player) {
+    let item = pick_block_item(block);
+    if item == AIR || !holdable(item) {
+        return;
+    }
+    let creative = crate::mode::creative();
+    if !creative && unsafe { INV[item as usize] } == 0 {
+        sfx::blip();
+        return;
+    }
+    if creative && unsafe { INV[item as usize] } == 0 {
+        unsafe { INV[item as usize] = 64 };
+    }
+    if let Some(j) = inv::hotbar_slot_of(item) {
+        unsafe {
+            HOTBAR_SEL = j;
+            player.selected = item;
+        }
+    } else {
+        unsafe {
+            HOTBAR[HOTBAR_SEL] = item;
+            player.selected = item;
+        }
+    }
+    player.attack_t = 0;
+    sfx::blip();
+}
+
 /// R3 on a mob: feed a wolf a bone to tame it, or trade 8 wheat with a villager
 /// for an iron ingot (this port's stand-in for emeralds).
 #[inline(never)]
@@ -13532,6 +13873,22 @@ fn draw_hud(font: &FontAtlas, player: Player) {
     // (6,6) for the whole session, which is the one bit of chrome that never
     // looked like the game.
     unsafe {
+        if DEATH_TOAST_T > 0 {
+            DEATH_TOAST_T -= 1;
+            if HAS_DEATH {
+                let mut buf = [0u8; 40];
+                let n = death_line(&mut buf, b"LAST DEATH ");
+                let s = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+                let x = (SCREEN_W as i16 - s.len() as i16 * 8) / 2;
+                let lit = if DEATH_TOAST_T >= 30 {
+                    255
+                } else {
+                    (DEATH_TOAST_T as u32 * 255 / 30) as u8
+                };
+                let g = |c: u8| ((c as u32 * lit as u32) >> 8) as u8;
+                ui_text(font, x, HUD_NAME_Y - 12, s, (g(0xFF), g(0xE0), g(0x60)));
+            }
+        }
         if EQUIP_T > 0 {
             EQUIP_T -= 1;
             let w = EQUIP_MSG.len() as i16 * 8;
@@ -13609,6 +13966,7 @@ fn draw_hud(font: &FontAtlas, player: Player) {
 /// L2 on a bed: the respawn point is set beside it, and at night, with no
 /// monster near, the player goes to sleep (sleep.rs).
 #[inline(never)]
+#[optimize(size)]
 fn use_bed(bx: i32, by: i32, bz: i32, day: u32) {
     let (rx, rz) = sleep::respawn_beside(bx, by, bz);
     unsafe {
@@ -14528,6 +14886,7 @@ fn inv_give(item: u8, n: u16) {
         }
         INV[item as usize] = INV[item as usize].saturating_add(n);
     }
+    mark_world_dirty();
 }
 
 fn in_placeable(item: u8) -> bool {
@@ -14599,6 +14958,7 @@ fn inv_take(block: u8) -> bool {
     unsafe {
         if INV[block as usize] > 0 {
             INV[block as usize] -= 1;
+            mark_world_dirty();
             true
         } else {
             false
@@ -14827,6 +15187,7 @@ fn furn_tick() {
                         if FURN_IN_N[i] == 0 {
                             FURN_IN[i] = AIR;
                         }
+                        mark_world_dirty();
                     }
                 } else {
                     FURN_PROG[i] = 0;

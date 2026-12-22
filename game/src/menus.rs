@@ -29,6 +29,8 @@ static mut CUR: [u8; PAGES] = [0; PAGES];
 static mut AT_TITLE: bool = false;
 /// The cheats screen's cursor (it draws and steers itself, see cheat.rs).
 static mut CHEAT_CUR: u8 = 0;
+/// LOAD WORLD was pressed over unsaved changes: ask for a second press.
+static mut LOAD_ARMED: bool = false;
 /// SAVE AND QUIT started the save that is in flight.
 static mut QUIT_PENDING: bool = false;
 /// That save finished (or was waived): leave for the title screen.
@@ -67,6 +69,7 @@ fn clear_msg() {
     unsafe {
         OPT_MSG = "";
         SETTINGS_FORMAT_OK = false;
+        LOAD_ARMED = false;
     }
     save::cancel_format();
 }
@@ -80,6 +83,7 @@ pub fn reset_session() {
         CUR = [0; PAGES];
         AT_TITLE = false;
         CHEAT_CUR = 0;
+        LOAD_ARMED = false;
         QUIT_PENDING = false;
         QUIT_READY = false;
     }
@@ -197,7 +201,16 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
     let cross = pad.pressed_since(prev, button::CROSS);
     match kind {
         Kind::Set(i)
-            if dir != 0 || (cross && matches!(i, tree::S_INVERT_Y | tree::S_BOBBING)) =>
+            if dir != 0
+                || (cross
+                    && matches!(
+                        i,
+                        tree::S_INVERT_Y
+                            | tree::S_BOBBING
+                            | tree::S_COORDS
+                            | tree::S_SPRINT_TOGGLE
+                            | tree::S_SNEAK_TOGGLE
+                    )) =>
         {
             setting_adjust(i, dir);
             clear_msg();
@@ -285,6 +298,15 @@ pub fn input(
             let Some((player, day)) = world else {
                 return Out::None;
             };
+            if !unsafe { LOAD_ARMED } && crate::world_dirty() {
+                unsafe {
+                    LOAD_ARMED = true;
+                    OPT_MSG = "UNSAVED CHANGES: X AGAIN TO LOAD";
+                }
+                sfx::blip();
+                return Out::None;
+            }
+            unsafe { LOAD_ARMED = false };
             let probe = save::probe();
             if !matches!(probe, save::Probe::Save) {
                 unsafe {

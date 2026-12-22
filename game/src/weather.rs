@@ -588,6 +588,7 @@ impl Shape {
 /// Draw every live bolt within view range into the world OT. Runs after the
 /// mobs (no UI packets pending), with the GTE translation already zero.
 #[inline(never)]
+#[optimize(size)]
 pub fn render_bolts(cam: &Camera) {
     let mut i = 0;
     while i < BOLT_CAP {

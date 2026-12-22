@@ -185,6 +185,7 @@ fn limb(i: usize, pull: i32) -> (i32, i32) {
 /// the sim clock for the idle bob.
 #[cfg(not(test))]
 #[inline(never)]
+#[optimize(size)]
 pub fn draw_held(light: u32, tick: u32, kick: i32) {
     let (held, drawing, since, from) = unsafe { (HELD, DRAWING, SINCE, FROM) };
     // 0 at rest, 4096 at full draw, for the pose.
