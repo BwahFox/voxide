@@ -74,9 +74,10 @@ direction was dropped.
   896 (overflow faces draw flat); the 2026-12-21 RAM trim took it to 768, then
   640 for the boxed edit store, then 384 for world-coordinate boxes (0.6.1),
   along with `ARENA_PER_SLOT` 1280 -> 1248, then 1224 for the gate/receipts
-  headroom. The 0.6.0 shipping map has 17,416 B free; 0.6.1 has 17,960 B free
-  (0.5.2 had 30,200 B; 0.5.1 10,856 B). `MAX_FACES` stays 3000 to keep the
-  per-chunk sea-floor headroom.
+  headroom. The 0.6.0 shipping map has 17,416 B free; 0.6.1 has 17,960 B free;
+  0.6.2 has 19,752 B free after removing the spawn/arrival pocket carve and
+  adding the grass sweep (0.5.2 had 30,200 B; 0.5.1 10,856 B). `MAX_FACES`
+  stays 3000 to keep the per-chunk sea-floor headroom.
 - 0.6.0 stores edits as disjoint 5 B axis-aligned boxes per chunk (4,096
   records; v21 card format 3/4/5 B records). A wall/floor/cuboid of one block
   is one record; overwrites split a box, `sync_chunk` splits base matches out
@@ -86,5 +87,10 @@ direction was dropped.
   adds a 6 B world-box record). Cross-chunk walls/floors/lines are one record,
   v21 chunk-local boxes merge on load, chunk clear/sync clip cross-chunk boxes,
   and `MAX_AO_QUADS` is 384 to fit. See `docs/EDIT-BOXES.md`.
+- 0.6.2 adds grass growth: open dirt touching grass anywhere in its 3x3x3
+  neighbourhood rolls 5/20 once per ~minute (a 114-cell/tick sweep of the load
+  ring); conversions are logged edits, skipped while full. Removes the legacy
+  5x5x6 spawn/arrival pocket carve so spawning/loading/travel no longer delete
+  nearby blocks; return portals only clear/log their own footprint and walk-in.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.

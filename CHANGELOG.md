@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 | 2026-12-21
+
+- Grass growth: open dirt touching grass on a face, edge or corner (full 3x3x3 neighbourhood, so slopes and steps work) has a 5/20 chance once per minute to turn into grass. No sunlight requirement; conversions are logged as normal edits and stop quietly when the edit store is full. Synced to the PC port.
+- Removed the legacy 5x5x6 spawn/arrival pocket carve that deleted blocks around the spawn point and load/dimension arrival positions. Spawning still searches for open ground, and return portals now only clear and log their own portal and walk-in cells.
+- PS1 RAM: removing the pocket carve and adding the grass sweep leaves 19,752 B free in the shipping link, with `MAX_AO_QUADS` still 384 and the v22 world-box store.
+
 ## 0.6.1 | 2026-12-21
 
 - PS1: edits are now stored as world-coordinate boxes instead of chunk-local ones. A wall, floor, roof, line or cuboid that crosses chunk borders stays one record: a line across 5 chunks is one edit, one box can cover up to 128 cells (8 chunks) per horizontal axis, and boxes merge across chunk borders when loaded from older saves. The fixed limit remains 4,096 records.
