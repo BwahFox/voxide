@@ -195,6 +195,10 @@ impl Game {
             psx_settings::load::<_, 5, 0>(&mut card_tmp.card(), save::SETTINGS_FILE)
         {
             settings = loaded;
+        } else {
+            // Fresh card / no settings record: UI safe area defaults to 90%
+            // (level 1), matching the PS1 default.
+            settings.game_bytes[0] = 1;
         }
         let mut audio = crate::audio::Audio::new();
         let mut music = crate::music::Music::new();
