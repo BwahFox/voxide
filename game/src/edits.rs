@@ -140,7 +140,6 @@ fn decode(c: u16) -> (usize, usize, usize) {
 }
 
 #[inline]
-#[optimize(size)]
 fn line_step(r: &Rec) -> (i32, i32, i32) {
     (
         (r.x1 - r.x0).signum(),
@@ -150,7 +149,6 @@ fn line_step(r: &Rec) -> (i32, i32, i32) {
 }
 
 #[inline]
-#[optimize(size)]
 fn line_len(r: &Rec) -> usize {
     let dx = (r.x1 - r.x0).abs();
     let dy = (r.y1 - r.y0).abs();
@@ -174,7 +172,6 @@ fn line_dir_len(r: &Rec) -> (usize, i32) {
 }
 
 #[inline]
-#[optimize(size)]
 fn is_ribbon(r: &Rec) -> bool {
     r.kind >= 2
 }
@@ -182,7 +179,6 @@ fn is_ribbon(r: &Rec) -> bool {
 /// The axis a ribbon thickens along: the zero-step axis of an 8 two-axis
 /// diagonal direction. (3-D directions have no zero step and are plain lines.)
 #[inline]
-#[optimize(size)]
 fn ribbon_axis(r: &Rec) -> usize {
     let (sx, sy, _) = line_step(r);
     if sx == 0 {
@@ -196,13 +192,11 @@ fn ribbon_axis(r: &Rec) -> usize {
 
 /// Is this line direction one of the 8 that has a perpendicular axis?
 #[inline]
-#[optimize(size)]
 fn ribbon_dir_ok(dir: usize) -> bool {
     dir <= 3 || dir >= 8
 }
 
 #[inline]
-#[optimize(size)]
 fn axis_value(x: i32, y: i32, z: i32, axis: usize) -> i32 {
     match axis {
         0 => x,
@@ -212,13 +206,11 @@ fn axis_value(x: i32, y: i32, z: i32, axis: usize) -> i32 {
 }
 
 #[inline]
-#[optimize(size)]
 fn ribbon_base(r: &Rec) -> i32 {
     axis_value(r.x0, r.y0, r.z0, ribbon_axis(r))
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn ribbon_cell(r: &Rec, t: i32, k: i32) -> (i32, i32, i32) {
     let (mut x, mut y, mut z) = line_cell(r, t);
     match ribbon_axis(r) {
@@ -230,7 +222,6 @@ fn ribbon_cell(r: &Rec, t: i32, k: i32) -> (i32, i32, i32) {
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn bbox(r: &Rec) -> (i32, i32, i32, i32) {
     let x0 = r.x0.min(r.x1);
     let mut x1 = r.x0.max(r.x1);
@@ -248,7 +239,6 @@ fn bbox(r: &Rec) -> (i32, i32, i32, i32) {
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn y_range(r: &Rec) -> (i32, i32) {
     let y0 = r.y0.min(r.y1);
     let mut y1 = r.y0.max(r.y1);
@@ -259,7 +249,6 @@ fn y_range(r: &Rec) -> (i32, i32) {
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn volume(r: &Rec) -> usize {
     if r.kind != 0 {
         let n = line_len(r);
@@ -277,7 +266,6 @@ fn volume(r: &Rec) -> usize {
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn encodable(r: &Rec) -> bool {
     if r.kind != 0 {
         if r.kind > 16 {
@@ -372,7 +360,6 @@ fn air_bit_clear(g: &mut [u8; 512], x: i32, y: i32, z: i32) {
 /// Is record `r` of block `kind` wholly inside the 16x16x16 region at
 /// (rx,ry,rz)?
 #[inline(never)]
-#[optimize(size)]
 fn in_region(r: &Rec, rx: i32, ry: i32, rz: i32, kind: u8) -> bool {
     if r.blk != kind {
         return false;
@@ -383,7 +370,6 @@ fn in_region(r: &Rec, rx: i32, ry: i32, rz: i32, kind: u8) -> bool {
 }
 
 #[inline]
-#[optimize(size)]
 fn key(r: &Rec) -> (i32, i32, i32, i32, i32) {
     (r.x0 >> 4, r.z0 >> 4, r.x0, r.z0, r.y0)
 }
@@ -392,7 +378,6 @@ fn key(r: &Rec) -> (i32, i32, i32, i32, i32) {
 /// increasing key order. The direct reader trusts that order and skips the
 /// merge/overlap scans, so refuse a card that breaks it.
 #[inline]
-#[optimize(size)]
 fn direct_order_ok(
     last: &mut Option<(u8, i32, i32, i32, i32, i32)>,
     dim: u8,
@@ -409,13 +394,11 @@ fn direct_order_ok(
 }
 
 #[inline]
-#[optimize(size)]
 fn same_home(r: &Rec, hcx: i32, hcz: i32) -> bool {
     (r.x0 >> 4) == hcx && (r.z0 >> 4) == hcz
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn contains(r: &Rec, x: i32, y: i32, z: i32) -> bool {
     if r.kind == KIND_BOX {
         return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 && z >= r.z0 && z <= r.z1;
@@ -463,7 +446,6 @@ fn contains(r: &Rec, x: i32, y: i32, z: i32) -> bool {
 
 /// A cell on a diagonal line at step index `t`, or on a box (unused).
 #[inline]
-#[optimize(size)]
 fn line_cell(r: &Rec, t: i32) -> (i32, i32, i32) {
     let (sx, sy, sz) = line_step(r);
     (r.x0 + sx * t, r.y0 + sy * t, r.z0 + sz * t)
@@ -874,7 +856,6 @@ fn push_ribbon_range(
 }
 
 #[inline(never)]
-#[optimize(size)]
 fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
     let x0 = cx * 16;
     let z0 = cz * 16;
@@ -902,7 +883,6 @@ fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
 
 /// Intersection of a shape with one chunk, or None.
 #[inline(never)]
-#[optimize(size)]
 fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
     if r.kind >= 2 {
         let (first, last, k0, k1) = ribbon_chunk_rect(r, cx, cz)?;
@@ -1283,7 +1263,6 @@ impl Edits {
     }
 
     #[inline]
-    #[optimize(size)]
     fn get_rec(&self, i: usize) -> Rec {
         let a = self.lo[i];
         let b = self.hi[i];
@@ -1328,7 +1307,6 @@ impl Edits {
     }
 
     #[inline]
-    #[optimize(size)]
     fn put_rec(&mut self, i: usize, r: &Rec) {
         let xoff = (r.x0 - WORLD_MIN) as u32;
         let zoff = (r.z0 - WORLD_MIN) as u32;
@@ -1362,7 +1340,6 @@ impl Edits {
     }
 
     /// First record in `dim` whose (home_cx, home_cz) is >= (hcx, hcz).
-    #[optimize(size)]
     fn lower_bound_home(&self, dim: u8, hcx: i32, hcz: i32) -> usize {
         let mut a = self.dim_start(dim);
         let mut b = self.dim_end(dim);
@@ -1379,7 +1356,6 @@ impl Edits {
         a
     }
 
-    #[optimize(size)]
     fn lower_bound_rec(&self, dim: u8, r: &Rec) -> usize {
         let mut a = self.dim_start(dim);
         let mut b = self.dim_end(dim);
@@ -1549,7 +1525,6 @@ impl Edits {
         nck_after + prot_only <= CHUNKS
     }
 
-    #[optimize(size)]
     fn insert_raw(&mut self, dim: u8, pos: usize, r: &Rec) {
         let start = self.dim_start(dim);
         let end = self.dim_end(dim);
@@ -1571,7 +1546,6 @@ impl Edits {
         self.dim_n[dim as usize] += 1;
     }
 
-    #[optimize(size)]
     fn remove_raw(&mut self, dim: u8, pos: usize) {
         let start = self.dim_start(dim);
         let end = self.dim_end(dim);
@@ -1594,7 +1568,6 @@ impl Edits {
         self.dim_n[dim as usize] -= 1;
     }
 
-    #[optimize(size)]
     fn insert_sorted(&mut self, dim: u8, r: &Rec) -> usize {
         let pos = self.lower_bound_rec(dim, r);
         self.insert_raw(dim, pos, r);
@@ -1603,7 +1576,6 @@ impl Edits {
 
     /// Find the box or line covering a cell. Home chunks are only searched
     /// where a shape of extent at most MAX_EXT could have its start corner.
-    #[optimize(size)]
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
         if !(0..64).contains(&y) || x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
             return None;
@@ -3088,21 +3060,21 @@ impl Edits {
                             k += 1;
                         }
                         let mut b = 0usize;
-                        while b < 256 {
-                            let bit = 1u8 << (b & 7);
-                            let ready = if b == 0 {
-                                twice[b >> 3] & bit != 0
-                            } else {
-                                many[b >> 3] & bit != 0
-                            };
-                            if ready {
+                        while b < 32 {
+                            let mut v = many[b];
+                            if b == 0 {
+                                v |= twice[0] & 1;
+                            }
+                            while v != 0 {
+                                let bit = v.trailing_zeros() as usize;
                                 saved += self.compact_region(
                                     dim,
                                     hcx,
                                     hcz,
                                     wy,
-                                    b as u8,
+                                    (b * 8 + bit) as u8,
                                 );
+                                v &= v - 1;
                             }
                             b += 1;
                         }
