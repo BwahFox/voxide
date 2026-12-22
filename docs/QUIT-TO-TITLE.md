@@ -42,6 +42,8 @@ nothing behind. Every static in the game was read; this is the list.
 | Particles | main.rs | `PART_LIFE` cleared |
 | Crafting tab and filter, at-bench flag, menu repeat timers, held-use and jump timers | main.rs | `reset_session` |
 | Equip toast, sleep prompt, footstep state, wet edge, HUD name popup, shown off hand and tool wear | main.rs | `reset_session` |
+| Last death point and toast, unsaved-change flag, latched sneak | main.rs | `reset_game_state` clears `HAS_DEATH`, `DEATH_TOAST_T`, `WORLD_DIRTY` and `SNEAK_LATCH` |
+| Load-world confirmation arm | menus.rs | `menus::reset_session` and `clear_msg` |
 | Sim tick (blast seeds, animation clock) | main.rs | `reset_session` sets 0, as at a cold boot |
 | The world clock, frame counter, game clock, player, hotbar timers, mining state, portal dwell | main() locals | declared inside the loop pass, so new each pass |
 | Pause-menu page, every cursor, the cheats cursor, quit flags, menu message | menus.rs | `menus::reset_session` |
@@ -59,6 +61,8 @@ nothing behind. Every static in the game was read; this is the list.
 - The settings and their save state (`SETTINGS_*`, the sliders, the profile): a
   player's, not a world's. SAVE SETTINGS still decides what reaches the card.
 - The tutorial switch: a preference like the settings.
+- The worlds list's last-selected slot (`worldlist::LAST_SLOT`): a session
+  preference so the list reopens on the last loaded/saved world.
 - `save.rs` card state (which of the two file names holds the newest save, the
   blank-card question): it describes the card, not the world. The job is idle
   when a quit starts (`save::busy`).

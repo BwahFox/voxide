@@ -126,18 +126,18 @@ const SOUND: [Row; 3] = [
 ];
 const STICKS: [Row; 6] = [
     row("LOOK SPEED X", Kind::Set(S_LOOK_SPEED)),
-    row("LOOK SPEED Y", Kind::Set(S_LOOK_SPEED_Y)),
     row("INVERT LOOK Y", Kind::Set(S_INVERT_Y)),
     row("LOOK DEADZONE", Kind::Set(S_LOOK_DEADZONE)),
     row("MOVE DEADZONE", Kind::Set(S_MOVE_DEADZONE)),
+    row("LOOK SPEED Y", Kind::Set(S_LOOK_SPEED_Y)),
     apart("DONE", Kind::Done),
 ];
 const GAMEPLAY: [Row; 6] = [
     row("TUTORIAL", Kind::Tutorial),
-    row("TOGGLE SPRINT", Kind::Set(S_SPRINT_TOGGLE)),
-    row("TOGGLE SNEAK", Kind::Set(S_SNEAK_TOGGLE)),
     row("CHEATS...", Kind::Cheats),
     row("RESET CHUNK...", Kind::ResetChunk),
+    row("TOGGLE SPRINT", Kind::Set(S_SPRINT_TOGGLE)),
+    row("TOGGLE SNEAK", Kind::Set(S_SNEAK_TOGGLE)),
     apart("DONE", Kind::Done),
 ];
 /// The same page from the title screen: cheats act on a world that is not

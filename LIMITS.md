@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.6.2 (2026-12-21).
+can fill up has a stated behaviour when it does. Numbers are as of 0.7.0 unreleased (2026-12-21).
 
 ## RAM
 
@@ -17,6 +17,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.6.0 (boxed edit store, AO pool 640) | 17,416 B |
 | 0.6.1 (world-coordinate edit boxes, AO pool 384) | 17,960 B |
 | 0.6.2 (grass growth, no spawn pocket carve) | 19,752 B |
+| 0.7.0 unreleased (QOL features, refreshed PGO) | 34,088 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
