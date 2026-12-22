@@ -1,11 +1,12 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 21, then the player, inventory, hotbar,
-//! containers, packed chunk-grouped edits and signs. Older versions 1..=20
+//! Payload: `VOXS` + u16 version 22, then the player, inventory, hotbar,
+//! containers, packed world-box edits and signs. Older versions 1..=21
 //! (except the unreleased 14/15) are read with the same layout rules as the
 //! PS1 build, so saves made by either version load on the other. Version 20's
 //! protected-chunk flag rides in the top bit of a packed chunk's record count;
-//! version 21 packs edit boxes in that same section.
+//! version 21 packs chunk-local edit boxes; version 22 adds world-coordinate
+//! boxes in that same section.
 
 use crate::card::CardFile;
 use crate::signs::Signs;
@@ -14,7 +15,7 @@ use crate::{bstate, edits::Edits, mode, AIR, ARMOR_KINDS, ARMOR_DUR, BLOCK_KINDS
 
 pub const MAGIC_V1: [u8; 4] = *b"MCPX";
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const FILE_TITLE: &str = "VOXIDE DELUXE";
@@ -577,7 +578,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 21), max capacity 32 KiB.
+/// Encode a save payload in the current format (version 22), max capacity 32 KiB.
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
     let mut buf = vec![0u8; MAX_PAYLOAD];
@@ -1345,7 +1346,7 @@ mod tests {
         let ws = sample();
         let b = serialize(&ws);
         assert_eq!(&b[..4], b"VOXS");
-        assert_eq!(get_u16(&b, 4), 21);
+        assert_eq!(get_u16(&b, 4), 22);
         assert_eq!(b[6], 1);
         assert_eq!(b[7], 1);
         assert_eq!(get_i32(&b, 8), ws.player.x);
