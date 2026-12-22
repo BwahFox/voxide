@@ -782,6 +782,19 @@ impl Sim {
                 {
                     if shim::record_edit(wx, ly, wz, crate::AIR) {
                         shim::set_block_i32(wx, ly, wz, crate::AIR);
+                        // Decorating leaves drop a sapling 1 in 20 when they
+                        // decay, like manually broken leaves (minecraft.wiki/w/Leaves).
+                        if self.rand() % 20 == 0 {
+                            let seed = self.rand();
+                            self.spawn_drop(
+                                wx * BLOCK + BLOCK / 2,
+                                ly * BLOCK + BLOCK / 4,
+                                wz * BLOCK + BLOCK / 2,
+                                crate::SAPLING,
+                                1,
+                                seed,
+                            );
+                        }
                     }
                 }
                 continue;
