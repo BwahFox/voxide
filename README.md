@@ -219,7 +219,11 @@ with it set or not load as before.
 
 A first run walks you through the basics with a chain of hint toasts: look,
 move, jump, chop a tree, craft planks, craft a table, place it, open it, then
-make a pickaxe. OPTIONS > GAMEPLAY > TUTORIAL turns it off.
+make a pickaxe. The tutorial starts off on a fresh settings record; OPTIONS >
+GAMEPLAY > TUTORIAL turns it on.
+
+Fresh settings also start UI SAFE AREA at 90% for TV overscan; existing saved
+settings keep their stored values.
 
 There are four tools, a pickaxe, axe, shovel and sword, each crafted per tier
 from wood up to diamond. They wear out at Java's rates, a better one
@@ -347,10 +351,11 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased 0.7.2**: fragmented AIR edits (such as random leaf decay after
-chopping a tree) are re-boxed into maximal cuboids on save/load, and the WORLDS
-menu shows a card-reading notice instead of freezing while it scans slot 1. See
-the changelog for details.
+**0.7.2**: fragmented AIR edits (such as random leaf decay after chopping a
+tree) are re-boxed into maximal cuboids on save/load; the WORLDS menu shows a
+card-reading notice instead of freezing while it scans slot 1; fresh settings
+start with the tutorial OFF and UI safe area at 90%. See the changelog for
+details.
 
 **0.7.1**: diagonal lines of one block are one edit record (horizontal and 3D),
 saved in VOXS v23 with older saves still loading; adjacent doors pair as real

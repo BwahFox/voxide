@@ -1057,6 +1057,8 @@ static mut SETTINGS_DIRTY: bool = false;
 /// Game flag: the tutorial is switched off. Clear means on, so older records
 /// keep it. Bit 1 is taken: earlier builds marked "controls seen" with it.
 const TUTORIAL_OFF: u8 = 1 << 2;
+/// Default UI SAFE AREA level for a fresh profile: 1 = 90%.
+const UI_SAFE_DEFAULT: u8 = 1;
 /// Game flag: walk view-bobbing is enabled. Clear means off, so older records
 /// default to level camera.
 const BOBBING_ON: u8 = 1 << 3;
@@ -3075,7 +3077,7 @@ fn craftable_here(i: usize) -> bool {
 // state the game already tracks. The box hides while a menu is open and the
 // chain retires for the session once it finishes (OPTIONS can turn it off).
 static mut TUT_STEP: usize = 0;
-static mut TUT_ENABLED: bool = true;
+static mut TUT_ENABLED: bool = false;
 static mut TUT_TIMER: u32 = 0; // frames on the current step (paces the box)
 static mut TUT_LOOK: i32 = 0;
 static mut TUT_WALK: i32 = 0;
@@ -5191,11 +5193,17 @@ fn ui_brightness() {
 }
 
 fn load_shared_settings() {
-    let Ok(mut profile) = psx_settings::load(&mut save::card(), SETTINGS_FILE) else {
-        return;
-    };
+    if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
+        unsafe { SETTINGS_PROFILE = loaded };
+    } else {
+        // Fresh card / no settings record: 0.7.2 defaults (tutorial off,
+        // 90% UI safe area). Existing saved profiles keep their own values.
+        unsafe {
+            SETTINGS_PROFILE.game_bytes[0] = UI_SAFE_DEFAULT;
+            SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, true);
+        }
+    }
     unsafe {
-        SETTINGS_PROFILE = profile;
         SET_MOVE_DZ = SETTINGS_PROFILE.move_deadzone as i16;
         SET_LOOK_DZ = SETTINGS_PROFILE.look_deadzone as i16;
         SET_LOOK_PCT = SETTINGS_PROFILE.look_speed_percent as i32;
@@ -5226,6 +5234,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.look_speed_percent = SET_LOOK_PCT as u8;
         SETTINGS_PROFILE.game_bytes[1] = SET_LOOK_PCT_Y as u8;
         SETTINGS_PROFILE.set_invert_y(SET_INVERT_Y);
+        SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, !TUT_ENABLED);
         SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
         SETTINGS_PROFILE.set_game_flag(COORDS_ON, SET_COORDS);
         SETTINGS_PROFILE.set_game_flag(SPRINT_TOGGLE_ON, SET_SPRINT_TOGGLE);
@@ -13139,7 +13148,7 @@ fn ui_quad_add_depth(v: [(i16, i16); 4], c: (u8, u8, u8), slot: usize) {
 /// Monochrome line (GP0 0x40).
 /// UI safe-area scale, Q8: 256 is the full 320x240 UI, the smaller steps
 /// shrink the HUD and menus toward the centre for televisions that overscan.
-static mut UI_SCALE_Q8: u16 = 256;
+static mut UI_SCALE_Q8: u16 = 230;
 const UI_SAFE_SCALES: [u16; 4] = [256, 230, 205, 192];
 
 fn apply_ui_safe(level: u8) {
