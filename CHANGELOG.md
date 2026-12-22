@@ -5,8 +5,9 @@
 - Tamed wolves can sit. Using L2 (PS1) / right-click (PC) on a tamed wolf with a non-food item toggles sit/stand; holding raw meat or cooked meat still heals a hurt wolf instead. A sitting wolf stays put (no following, teleporting, chasing or biting), renders as a low legless loaf, and plays nicely with the existing pack AI once told to follow again. Wild wolves are still tamed by using a bone on them, and both tame and sit/stand now show a brief message on PS1 and PC.
 - Sitting is saved in the old unused byte of the 16-byte wolf save record, so VOXS stays v23 and existing v1-v23 saves still load (old saves read as standing). Older 0.7.2/0.7.1 clients still read these saves, simply ignoring the sit bit.
 - Decaying leaves now roll the same 1-in-20 sapling drop as leaves broken by hand (decorating leaves only), on PS1 and PC.
-- PC port synced with the same wolf sitting rules and leaf-decay sapling drop.
-- PS1: refreshed PGO layout; shipping link has 8,232 B free.
+- Saplings growing into trees now log every WOOD and LEAVES cell they place as edits (refusing to grow if fewer than 128 edit slots remain), so a reloaded world keeps the full tree instead of only the trunk base stump; previously only the base WOOD cell was recorded.
+- PC port synced with the same wolf sitting rules, leaf-decay sapling drop and full grown-tree edits.
+- PS1: refreshed PGO layout; shipping link has 8,248 B free.
 
 ## 0.7.2 | 2026-12-22
 
