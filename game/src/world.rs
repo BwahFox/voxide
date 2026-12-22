@@ -3731,10 +3731,20 @@ pub fn world_stats(wx: i32, wz: i32) -> (u16, u16, u16) {
 
 /// Grow a tree in place of a sapling at (wx, wy, wz): 4-block trunk + a leaf
 /// blob, bulk raw-set then one remesh of the touched chunks (blast's pattern).
-pub fn grow_tree(wx: i32, wy: i32, wz: i32) {
+/// Every placed cell is also logged as an edit so the whole tree survives a
+/// save/reload instead of coming back as a stump. False (nothing changed) when
+/// the edit store cannot hold the tree.
+pub fn grow_tree(wx: i32, wy: i32, wz: i32) -> bool {
+    const TREE_EDIT_RESERVE: usize = 128;
+    if crate::edit_room() < TREE_EDIT_RESERVE {
+        return false;
+    }
     let h = 4;
     let mut i = 0;
     while i < h {
+        if !crate::record_edit(wx, wy + i, wz, WOOD) {
+            return false;
+        }
         raw_set(wx, wy + i, wz, WOOD);
         i += 1;
     }
@@ -3746,6 +3756,9 @@ pub fn grow_tree(wx: i32, wy: i32, wz: i32) {
             let mut dx = -1;
             while dx <= 1 {
                 if !(dx == 0 && dz == 0) && get(wx + dx, ly, wz + dz) == AIR {
+                    if !crate::record_edit(wx + dx, ly, wz + dz, LEAVES) {
+                        return false;
+                    }
                     raw_set(wx + dx, ly, wz + dz, LEAVES);
                 }
                 dx += 1;
@@ -3754,20 +3767,22 @@ pub fn grow_tree(wx: i32, wy: i32, wz: i32) {
         }
         ly += 1;
     }
-    if get(wx, wy + h, wz) == AIR {
-        raw_set(wx, wy + h, wz, LEAVES);
-    }
-    if get(wx + 1, wy + h, wz) == AIR {
-        raw_set(wx + 1, wy + h, wz, LEAVES);
-    }
-    if get(wx - 1, wy + h, wz) == AIR {
-        raw_set(wx - 1, wy + h, wz, LEAVES);
-    }
-    if get(wx, wy + h, wz + 1) == AIR {
-        raw_set(wx, wy + h, wz + 1, LEAVES);
-    }
-    if get(wx, wy + h, wz - 1) == AIR {
-        raw_set(wx, wy + h, wz - 1, LEAVES);
+    let mut top = [(0i32, 0i32); 5];
+    top[0] = (0, 0);
+    top[1] = (1, 0);
+    top[2] = (-1, 0);
+    top[3] = (0, 1);
+    top[4] = (0, -1);
+    let mut k = 0;
+    while k < 5 {
+        let (tx, tz) = top[k];
+        if get(wx + tx, wy + h, wz + tz) == AIR {
+            if !crate::record_edit(wx + tx, wy + h, wz + tz, LEAVES) {
+                return false;
+            }
+            raw_set(wx + tx, wy + h, wz + tz, LEAVES);
+        }
+        k += 1;
     }
     let cx = floor_div(wx, CW);
     let cz = floor_div(wz, CW);
@@ -3780,6 +3795,7 @@ pub fn grow_tree(wx: i32, wy: i32, wz: i32) {
         }
         dz += 1;
     }
+    true
 }
 
 /// Has the world caught up with what changed: every chunk in range meshed, no edit mesh in flight

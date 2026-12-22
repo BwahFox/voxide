@@ -14351,10 +14351,10 @@ fn sap_tick() {
                 } else if world_rand() % RANDOM_TICK_ODDS == 0 && plant_light(x, y + 1, z) >= 9 {
                     SAP_T[i] += 1;
                     if SAP_T[i] >= SAP_TREE_STAGE {
-                        world::grow_tree(x, y, z);
-                        record_edit(x, y, z, WOOD); // trunk base persists in the edit log
-                        SAP_T[i] = 0;
-                        sfx::place();
+                        if world::grow_tree(x, y, z) {
+                            SAP_T[i] = 0;
+                            sfx::place();
+                        }
                     }
                 }
             }

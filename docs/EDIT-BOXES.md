@@ -85,7 +85,7 @@ in the worst case. To fit the PS1 image, `MAX_AO_QUADS` was trimmed from 640 to
 adds 4 KiB; with the refreshed PGO profile/layout the 0.7.1 shipping link
 leaves 14,376 B free (0.7.2 adds the 512 B bit-packed 16x16x16 AIR-coalescing scratch grid and
 the save/load reboxing pass, leaving 9,144 B free; 0.7.3 wolf sit/stand adds
-a small mob field and render/AI branches, leaving 8,232 B free). Faces past
+a small mob field and render/AI branches, leaving 8,248 B free). Faces past
 the 384-quad AO budget draw flat, so dense lit scenes lose more per-vertex AO than with 640; `MAX_FACES`
 stays 3000.
 

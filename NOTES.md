@@ -121,6 +121,6 @@ direction was dropped.
 - 0.7.3 unreleased: tamed wolves can sit/stand via L2/right-click (non-food;
   meat heals) and stay put while sitting. Sitting is stored in the unused pad
   byte of the existing 16-byte wolf record, so VOXS stays v23. Refreshed link
-  has 8,232 B free.
+  has 8,248 B free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
