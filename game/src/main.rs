@@ -1341,7 +1341,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 640; // 1024 -> 896 signs -> 768 trim -> 640 boxed edits; overflow draws flat
+const MAX_AO_QUADS: usize = 384; // 1024 -> 896 signs -> 768 -> 640 boxed edits -> 384 world boxes; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -1924,7 +1924,7 @@ static mut HOTBAR_SEL: usize = 0;
 // generated, which is what makes a build survive leaving the loaded ring (a
 // chunk that leaves it is thrown away, so this is the only record a build has).
 //
-// edits.rs holds them per chunk, 4,096 of them. It used to be one flat log of
+// edits.rs holds 4,096 world-coordinate boxes. It used to be one flat log of
 // 1,024 that dropped every edit past the cap in silence, and a TNT chain's
 // craters reached it. Now a full store refuses the edit and says so.
 pub const MAX_EDITS: usize = edits::CAP;

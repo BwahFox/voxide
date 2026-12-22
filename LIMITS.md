@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.6.0 (2026-12-21).
+can fill up has a stated behaviour when it does. Numbers are as of 0.6.1 (2026-12-21).
 
 ## RAM
 
@@ -15,29 +15,34 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.5.1 | 10,856 B |
 | 0.5.2 (face/AO arena trim) | 30,200 B |
 | 0.6.0 (boxed edit store, AO pool 640) | 17,416 B |
+| 0.6.1 (world-coordinate edit boxes, AO pool 384) | 17,960 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
-streaming reserve), and `MAX_AO_QUADS` 1024 -> 896 -> 768 -> 640 (faces past the
-budget draw flat, as before). `MAX_FACES` stays 3000 so the per-chunk mesh cap keeps
-its original sea-floor headroom.
+streaming reserve), and `MAX_AO_QUADS` 1024 -> 896 -> 768 -> 640 -> 384 (0.6.1, faces
+past the budget draw flat, as before). `MAX_FACES` stays 3000 so the per-chunk mesh cap
+keeps its original sea-floor headroom.
 
-The boxed edit store is 5 B per record plus its chunk table, and `BUF`/`JOB` grew for
-the larger v21 card payload. The lab discs (block-lab and friends) overflow `.bss`
-with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
-shipped.
+The 0.6.1 edit store is 8 B per world box plus a small protected-chunk list, and the
+6 B world-box card record grows `CARD_MAX` (and `BUF`/`JOB`) by about 8.6 KB; the AO trim
+above offsets that. The lab discs (block-lab and friends) overflow `.bss` with the
+profile-ordered layout and are built with `PGO_VARIANT=off`; they are never shipped.
 
 ## World edits
 
-Edits are kept per chunk (edits.rs) as disjoint axis-aligned boxes of one block each, sorted
-by their minimum cell: 4,096 records across at most 256 chunks, 5 B per record (`lo`/`hi`
-u16 cell corners, block u8). A single cell, line, wall, floor, roof or filled cuboid of one
-block is one record; overwriting a cell splits its box around it. A save (VOXS v21) writes
-chunk-grouped packed records: single cell 3 B, x-run 4 B, box 5 B. Older saves (v1-v20)
-still load. When the store is full an edit that needs a new or split record is refused and
-the toast WORLD EDIT LIMIT shows; a blast logs its craters only if all of them fit, so a
-crater never comes back half filled. On chunk regeneration `sync_chunk` splits matching
-cells out of boxes while there is room, dropping a whole box once nothing in it differs.
+Edits are kept (edits.rs) as disjoint axis-aligned boxes of one block each in world
+coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 15-bit
+offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
+cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
+chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
+Overwriting a cell splits its box around it. A save (VOXS v22) writes packed records:
+single cell 3 B, x-run 4 B, chunk-local box 5 B, world box 6 B. Older saves (v1-v21)
+still load; adjacent same-block v21 boxes merge into one world box on load. When the store
+is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
+shows; a blast logs its craters only if all of them fit, so a crater never comes back half
+filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
+a cross-chunk box if needed); `clear_chunk` clips boxes to the rest of the world and is
+atomic if the split cannot fit.
 
 ## Redstone
 

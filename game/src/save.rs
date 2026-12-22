@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 21;
+const VERSION: u16 = 22;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -140,6 +140,9 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // edit-record count (edits.rs); older saves have that bit clear.
 // Version 21 packs edit boxes into the packed edit section (edits.rs); old
 // single-cell and run records from versions 15-20 still load.
+// Version 22 stores world-coordinate edit boxes (edits.rs): chunk-local
+// single/run/box records plus a 6-byte world box record. Version 21 local boxes
+// still load, and old versions are rejected by their version field.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;

@@ -50,8 +50,8 @@ changes, then read the document that owns the area you are changing.
      not add it.
 
 3. **Keep save format compatibility.**
-   - Current world format is VOXS **v21** (`game/src/save.rs` and
-     `pc/src/save.rs` must stay byte-compatible). Older versions 1..=20 (except
+   - Current world format is VOXS **v22** (`game/src/save.rs` and
+     `pc/src/save.rs` must stay byte-compatible). Older versions 1..=21 (except
      the unreleased 14/15) must still load.
    - World files: `BESLES-00000VOXIDE01..99`, title `VOXIDE DELUXE`.
      Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`. Card image:
@@ -156,10 +156,11 @@ the current directory to `assets/sfx`; run from the repo root or set
 - `world.rs` + `world/rle.rs` + `world/torchlight.rs` — streaming 16x16x64
   chunks, terrain generator, meshing/render pools, edits, fluids, fire,
   blast/TNT queues, dimension transitions, lighting hooks, chunk reset.
-- `edits.rs` — per-chunk edit store (4,096 disjoint axis-aligned boxes across
-  256 chunks, 5 B records; overwrite/split and base-match sync; packed card
-  format with chunk protection bit in save v21).
-- `save.rs` — PS1 memory-card files, VOXS v21 serialization, exact block
+- `edits.rs` — world-coordinate edit store (4,096 disjoint axis-aligned boxes
+  across 256 home chunks, 8 B records, up to 128 cells per horizontal axis;
+  overwrite/split, cross-chunk clear/sync clipping and base-match sync; packed
+  card format with chunk protection bit in save v22).
+- `save.rs` — PS1 memory-card files, VOXS v22 serialization, exact block
   preflight, settings save, in-place updates.
 - `mob.rs` — passive/hostile mobs, wolves, spawning, AI, combat, drops,
   dimensions.
@@ -188,7 +189,7 @@ the current directory to `assets/sfx`; run from the repo root or set
   and simulation tick (60 Hz step). PC uses `f32` coordinates and `std`
   collections, while keeping block/world coordinate conversions in 1/64-block
   units (`BLOCK = 64`).
-- `pc/src/save.rs` — byte-compatible VOXS v21 reader/writer and card operations
+- `pc/src/save.rs` — byte-compatible VOXS v22 reader/writer and card operations
   using the shared `psx-mc` / `psx-settings` crates.
 - `pc/src/audio.rs` / `pc/src/sdl.rs` — SFX and streaming music through
   SDL2_mixer. `pc/src/music.rs` schedules the shared soundtrack table and
@@ -221,7 +222,9 @@ logo and licensed intro soundtrack are intentionally absent on PC.
   reset them when starting/loading a world. Tests that mutate them must hold
   `crate::TEST_MODE_LOCK`.
 - World save format and block semantics are shared across PS1 and PC. Keep
-  `game/src/save.rs` and `pc/src/save.rs` layout constants identical.
+  `game/src/save.rs` and `pc/src/save.rs` layout constants identical. Current
+  edit boxes are world-coordinate shapes stored in both builds via the shared
+  `edits.rs` (VOXS v22).
 - `docs/QUIT-TO-TITLE.md` lists every static that must be reset when leaving a
   world/session on PS1; follow its pattern for new state.
 

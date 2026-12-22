@@ -15,8 +15,9 @@ in RAM and on the memory card. Most changes here are related to that goal, with
 the occasional new feature or two.
 
 The 4,096-record edit budget stores shapes rather than single blocks: a wall,
-floor, fence line or filled cuboid of one block becomes one axis-aligned box, so
-a realistic build can hold tens of thousands of placed cells. Remember to reset
+floor, fence line or filled cuboid of one block becomes one axis-aligned box
+(up to 128 blocks per horizontal axis, even across chunk borders), so a
+realistic build can hold tens of thousands of placed cells. Remember to reset
 chunks once you are done with any builds in them.
 
 ## Technical details
@@ -338,6 +339,12 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**0.6.1**: edit boxes now use world coordinates, so a wall, floor, roof or line
+that crosses chunk borders is still one record (up to 128 cells per horizontal
+axis). Loading an older v21 save merges adjacent chunk-local boxes; a full
+4,096-box city save loaded as 2,299 boxes with 1,797 slots free. Saves now use
+VOXS v22 (older saves still load); `MAX_AO_QUADS` trims 640 -> 384 to make room.
 
 **0.6.0**: edits are stored as axis-aligned boxes, so walls, floors, fences and
 strip mines compress from many cells to one or a few records within the same
