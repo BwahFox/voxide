@@ -347,10 +347,13 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased 0.7.1**: diagonal lines of one block are one edit record (horizontal
-and 3D), saved in VOXS v23 with older saves still loading; adjacent doors pair
-as real double doors (coplanar closed, outward-opening mirrored leaves). See
-the changelog for details.
+**0.7.1**: diagonal lines of one block are one edit record (horizontal and 3D),
+saved in VOXS v23 with older saves still loading; adjacent doors pair as real
+double doors (coplanar closed, outward-opening mirrored leaves); large saves
+load through a direct packed-record path instead of a quadratic scan and no
+longer remesh twice; leaves stop decaying at unloaded chunk edges and filling
+the edit reserve; fixed a false edit limit when overwriting inside a box or
+line. See the changelog for details.
 
 **0.7.0**: R3 pick-block, death coordinates and cheat return,
 world-list metadata and last-world selection, unsaved-change guard, coordinates

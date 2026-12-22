@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.7.1 (unreleased)
+## 0.7.1 | 2026-12-22
 
 - First-class diagonal line edits: a straight stair-step line of one block (horizontal or 3D) is now one edit record, like an axis-aligned box, with the same fixed 4,096-record limit. Overwrites split lines, chunk sync/reset clip them to line pieces, and lookups/merges handle both shapes.
 - Save format is now VOXS v23: diagonal lines use the same 6-byte world record as a box (payload top nibble 0xF marks direction/length); v15-v22 saves still load and old diagonal single-cell saves compress into lines on load. `CARD_MAX` is unchanged.
 - Double doors: a door placed beside an existing door along the same wall now shares its facing (closed panels stay coplanar) and gets the opposite hinge side, with the existing leaf mirrored if needed. Each leaf opens outward from its own outer hinge, independently, and old door cells keep their original palette ids (new hinge states live past all existing ext ids).
+- Fixed a false `WORLD EDIT LIMIT` when overwriting a cell inside an existing box or diagonal line whose start x differed from its start z (`has_room_for` built the replacement cell with the wrong z).
 - Loading large saves is fast again: VOXS v22+ packed records are already disjoint and sorted, so they load through a direct append path instead of the quadratic overlap/merge scans, and loading no longer applies the edit log and remeshes the whole ring a second time after `world::reload` already replayed it. The 4-minute loading freeze on a full castle-town save was these two paths.
 - Leaves no longer decay just because their trunk is in an adjacent unloaded chunk during streaming; edge leaves were recording AIR edits and slowly consuming the edit reserve while idle. Genuine trunkless leaves still decay.
 - PC port and PS1 stay byte-compatible on VOXS v23.

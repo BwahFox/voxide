@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.7.0
+VoXide Deluxe (PSX)  -  v0.7.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,26 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.7.0:
+New in v0.7.1:
+- Diagonal lines of one block (horizontal and 3D stair-step runs) are now one
+  edit record, just like a box, within the fixed 4,096-record limit.
+- Saves use VOXS v23: diagonal lines share the 6-byte world record with a 0xF
+  marker; older saves v1-v22 still load and old diagonal single-cell saves
+  compress into line records. PS1 and PC stay byte-compatible.
+- Double doors: two same-wall door leaves keep their closed panels coplanar and
+  get mirrored hinges so either leaf opens outward independently. New door
+  hinge states live after every old palette id, so old saves decode unchanged.
+- Loading large saves no longer freezes: v22+ packed records load through a
+  direct canonical append instead of quadratic overlap/merge scans, and load/
+  reset no longer applies the edit log and remeshes the whole ring twice.
+- Leaves at loaded-chunk edges no longer decay just because the trunk sits in
+  an unloaded neighbour; that passive leak had been filling the edit reserve
+  with AIR edits while walking around. Genuine trunkless leaves still decay.
+- Fixed a false WORLD EDIT LIMIT when overwriting a cell inside an existing box
+  or line.
+- Refreshed PGO profile/layout leaves 14,376 B free in the shipping PS1 link.
+
+Includes the v0.7.0 additions:
 - R3 picks the block under the crosshair onto the hotbar (survival requires
   owning it; creative stocks it). Hold Select to drop a whole stack, and hold
   Triangle in a chest or furnace to quick-move every stack in that pane; L3
