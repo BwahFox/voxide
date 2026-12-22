@@ -1372,6 +1372,29 @@ impl Edits {
     }
 
     #[optimize(size)]
+    /// Exact lookup of a box-run candidate (start cell key order); used by
+    /// compaction ribbon recognition so it does not scan the 9x9 lookup window
+    /// for every pillar/run on the store.
+    fn box_run_at(&self, dim: u8, cand: &Rec) -> Option<usize> {
+        let end = self.dim_end(dim);
+        let pos = self.lower_bound_rec(dim, cand);
+        if pos < end {
+            let o = self.get_rec(pos);
+            if o.kind == KIND_BOX
+                && o.blk == cand.blk
+                && o.x0 == cand.x0
+                && o.y0 == cand.y0
+                && o.z0 == cand.z0
+                && o.x1 == cand.x1
+                && o.y1 == cand.y1
+                && o.z1 == cand.z1
+            {
+                return Some(pos);
+            }
+        }
+        None
+    }
+
     fn home_exists_other(&self, dim: u8, hcx: i32, hcz: i32, exclude: Option<usize>) -> bool {
         let end = self.dim_end(dim);
         let mut i = self.lower_bound_home(dim, hcx, hcz);
@@ -3102,13 +3125,62 @@ impl Edits {
             let mut i = self.dim_start(dim);
             while i < self.dim_end(dim) {
                 let r = self.get_rec(i);
-                let try_it = r.kind != KIND_BOX || box_run(&r).is_some();
-                if try_it {
+                if r.kind != KIND_BOX {
                     let before = self.n;
                     let at = self.merge_at(dim, i);
                     if self.n < before {
                         saved += before - self.n;
                         i = at;
+                        continue;
+                    }
+                } else if let Some((axis, _)) = box_run(&r) {
+                    let offs = match axis {
+                        0 => [(0, -1, -1), (0, -1, 1), (0, 1, -1), (0, 1, 1)],
+                        1 => [(-1, 0, -1), (-1, 0, 1), (1, 0, -1), (1, 0, 1)],
+                        _ => [(-1, -1, 0), (-1, 1, 0), (1, -1, 0), (1, 1, 0)],
+                    };
+                    let mut d = 0usize;
+                    let mut merged = false;
+                    while d < 4 && !merged {
+                        let (dx, dy, dz) = offs[d];
+                        d += 1;
+                        let (x0, y0, z0) = (r.x0 + dx, r.y0 + dy, r.z0 + dz);
+                        if y0 < 0 || y0 > 63 || y0 + (r.y1 - r.y0) > 63 {
+                            continue;
+                        }
+                        if x0 < WORLD_MIN || x0 > WORLD_MAX || z0 < WORLD_MIN || z0 > WORLD_MAX {
+                            continue;
+                        }
+                        let cand = Rec {
+                            x0,
+                            y0,
+                            z0,
+                            x1: r.x1 + dx,
+                            y1: r.y1 + dy,
+                            z1: r.z1 + dz,
+                            blk: r.blk,
+                            kind: KIND_BOX,
+                        };
+                        let Some(j) = self.box_run_at(dim, &cand) else {
+                            continue;
+                        };
+                        let o = self.get_rec(j);
+                        let Some(u) = union_box_ribbon(&r, &o) else {
+                            continue;
+                        };
+                        let before = self.n;
+                        let (lo, hi) = (i.min(j), i.max(j));
+                        self.remove_raw(dim, hi);
+                        self.remove_raw(dim, lo);
+                        let at = self.insert_sorted(dim, &u);
+                        let _ = self.merge_at(dim, at);
+                        if self.n < before {
+                            saved += before - self.n;
+                            i = at;
+                            merged = true;
+                        }
+                    }
+                    if merged {
                         continue;
                     }
                 }

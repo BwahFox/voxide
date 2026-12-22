@@ -27,6 +27,7 @@ const TAB_TILES: [u8; CRAFT_TABS] = [tex::T_PLANK, tex::T_PICK, tex::T_I_STICK, 
 static mut TO_GRID: bool = false;
 
 /// True once after the list filled the grid.
+#[optimize(size)]
 pub fn take_to_grid() -> bool {
     unsafe {
         let t = TO_GRID;

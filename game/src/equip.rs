@@ -38,6 +38,7 @@ const SPEED10: [[i32; 5]; 5] = [
 ];
 
 /// The index of a tool class in WEAPONS.
+#[optimize(size)]
 fn weapon_index(class: u8) -> usize {
     match class {
         TOOL_SWORD => 1,
@@ -50,6 +51,7 @@ fn weapon_index(class: u8) -> usize {
 
 /// The class and tier swung at a mob: the chosen weapon while you own it,
 /// else the bare fist.
+#[optimize(size)]
 pub fn weapon_of(p: &Player) -> (u8, u8) {
     let tier = tool_tier(p, p.weapon);
     if p.weapon != TOOL_NONE && tier > 0 {
@@ -60,18 +62,21 @@ pub fn weapon_of(p: &Player) -> (u8, u8) {
 }
 
 /// Base attack damage of the weapon in hand, hundredths.
+#[optimize(size)]
 pub fn damage100(p: &Player) -> i32 {
     let (c, t) = weapon_of(p);
     DAMAGE100[weapon_index(c)][t as usize]
 }
 
 /// Six times the cooldown in game ticks: 6 x 20 / speed, with speed in tenths.
+#[optimize(size)]
 pub fn six_t(p: &Player) -> i32 {
     let (c, t) = weapon_of(p);
     1200 / SPEED10[weapon_index(c)][t as usize]
 }
 
 /// The weapon's damage and speed for the screen, hundredths and tenths.
+#[optimize(size)]
 pub fn stats(class: u8, tier: u8) -> (i32, i32) {
     let i = weapon_index(class);
     (DAMAGE100[i][tier as usize], SPEED10[i][tier as usize])
@@ -79,6 +84,7 @@ pub fn stats(class: u8, tier: u8) -> (i32, i32) {
 
 /// Durability a hit costs: 1 for a sword, 2 for the tools that are not
 /// weapons (minecraft.wiki/w/Durability).
+#[optimize(size)]
 pub fn wear_per_hit(class: u8) -> u16 {
     if class == TOOL_SWORD {
         1
@@ -92,20 +98,24 @@ pub fn wear_per_hit(class: u8) -> u16 {
 static mut SPARE: [u16; ARMOR_KINDS as usize] = [0; ARMOR_KINDS as usize];
 
 /// No spare armour: a cold boot's, for a new session.
+#[optimize(size)]
 pub fn reset() {
     unsafe { SPARE = [0; ARMOR_KINDS as usize] };
 }
 
+#[optimize(size)]
 pub fn spare_get() -> [u16; ARMOR_KINDS as usize] {
     unsafe { SPARE }
 }
 
+#[optimize(size)]
 pub fn spare_set(v: [u16; ARMOR_KINDS as usize]) {
     unsafe { SPARE = v };
 }
 
 /// Wear the armour piece `kind` from the inventory. A piece already in that
 /// slot goes back to the inventory first. Err is the line for the screen.
+#[optimize(size)]
 pub fn wear(p: &mut Player, kind: u8) -> Result<(), &'static str> {
     let Some((t, slot)) = armor_piece(kind) else {
         return Err("NOT ARMOR");
@@ -131,6 +141,7 @@ pub fn wear(p: &mut Player, kind: u8) -> Result<(), &'static str> {
 }
 
 /// Take the piece in `slot` off, back into the inventory.
+#[optimize(size)]
 pub fn take_off(p: &mut Player, slot: usize) -> Result<(), &'static str> {
     let kind = p.worn[slot];
     let Some((t, _)) = armor_piece(kind) else {
@@ -153,6 +164,7 @@ pub fn take_off(p: &mut Player, slot: usize) -> Result<(), &'static str> {
 }
 
 /// Everything worn goes back to the inventory (a death keeps the inventory).
+#[optimize(size)]
 pub fn take_all_off(p: &mut Player) {
     let mut s = 0;
     while s < 4 {
@@ -169,6 +181,7 @@ pub fn take_all_off(p: &mut Player) {
 
 /// Swap the held hotbar item with the off-hand one (Java's swap-hands key).
 /// A kind lives in one place, so the two just trade.
+#[optimize(size)]
 pub fn swap_hands(p: &mut Player) {
     unsafe {
         let sel = HOTBAR_SEL;
@@ -185,6 +198,7 @@ pub fn swap_hands(p: &mut Player) {
 }
 
 /// Drop an off-hand reference that lost its stack, as hotbar_sync does.
+#[optimize(size)]
 pub fn sync(p: &mut Player) {
     if p.offhand != AIR && unsafe { INV[p.offhand as usize] } == 0 {
         p.offhand = AIR;
@@ -200,6 +214,7 @@ const PANTS: (u8, u8, u8) = (58, 52, 140);
 const SHOE: (u8, u8, u8) = (84, 84, 90);
 
 /// A shaded armour colour: (light, mid, dark) for a tier.
+#[optimize(size)]
 fn metal(tier: usize) -> [(u8, u8, u8); 3] {
     if tier == 0 {
         [(226, 226, 234), (170, 170, 180), (112, 112, 124)]
