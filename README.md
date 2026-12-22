@@ -355,8 +355,9 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 **Unreleased 0.7.3**: tamed wolves can sit and stand with L2 / right-click
 (use a non-food item; meat still heals), stay put while sitting, and keep their
 sitting state across save/load. Wild wolves are tamed by using a bone on them.
-VOXS stays v23 (the sitting flag uses the old unused wolf-record pad byte).
-See the changelog for details.
+Decorating leaves that decay now roll the same 1-in-20 sapling drop as leaves
+broken by hand. VOXS stays v23 (the sitting flag uses the old unused wolf-record
+pad byte). See the changelog for details.
 
 **0.7.2**: fragmented AIR edits (such as random leaf decay after chopping a
 tree) are re-boxed into maximal cuboids on save/load; the WORLDS menu shows a
