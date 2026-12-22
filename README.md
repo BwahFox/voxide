@@ -340,6 +340,11 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**0.6.2**: open dirt touching grass (including diagonally across slopes and
+steps) slowly spreads grass at 5/20 per minute, with no sunlight requirement;
+the legacy 5x5x6 spawn/arrival block-carving pocket was removed so spawning,
+loading and portal arrivals no longer delete nearby terrain.
+
 **0.6.1**: edit boxes now use world coordinates, so a wall, floor, roof or line
 that crosses chunk borders is still one record (up to 128 cells per horizontal
 axis). Loading an older v21 save merges adjacent chunk-local boxes; a full

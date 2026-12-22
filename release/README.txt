@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.6.1
+VoXide Deluxe (PSX)  -  v0.6.2
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,15 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.6.1:
+New in v0.6.2:
+- Grass now spreads to open dirt next to grass, including diagonally across
+  slopes and steps, at a 5/20 chance once per minute. It does not need sunlight
+  and respects the edit store like any other world change.
+- Removed the legacy 5x5x6 spawn/arrival pocket carve that deleted blocks around
+  spawn points and load or portal arrival positions. Terrain around arrivals
+  is preserved.
+
+Includes the v0.6.1 additions:
 - Edit boxes now use world coordinates instead of being cut at every chunk
   border. A wall, floor, roof, line or filled cuboid of one block is one record
   even when it spans chunks (up to 128 blocks per horizontal axis). The 4,096
