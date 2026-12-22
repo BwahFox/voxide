@@ -761,7 +761,7 @@ fn serialize(p: &Player, day: u32) -> usize {
         let o = OFF_WOLVES + w * WOLF_REC;
         let r = wolves[w];
         buf[o] = r.dim;
-        buf[o + 1] = 0;
+        buf[o + 1] = r.sit as u8;
         put_i16(buf, o + 2, r.hp);
         put_i32(buf, o + 4, r.x);
         put_i32(buf, o + 8, r.y);
@@ -1293,6 +1293,7 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
                     x: get_i32(buf, o + 4),
                     y: get_i32(buf, o + 8),
                     z: get_i32(buf, o + 12),
+                    sit: buf[o + 1] & 1 != 0,
                 };
                 w += 1;
             }

@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.7.2 (2026-12-22).
+can fill up has a stated behaviour when it does. Numbers are as of 0.7.3 unreleased (2026-12-22).
 
 ## RAM
 
@@ -20,6 +20,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.0 (QOL features, refreshed PGO) | 34,088 B |
 | 0.7.1 (diagonal line edits, v23; direct packed load) | 14,376 B |
 | 0.7.2 (AIR coalescing on save/load, card-reading notice, new defaults) | 9,144 B |
+| 0.7.3 unreleased (tamed wolf sit/stand) | 8,376 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
