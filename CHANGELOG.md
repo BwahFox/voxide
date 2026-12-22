@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 | 2026-12-21
+
+- PS1: edits are now stored as world-coordinate boxes instead of chunk-local ones. A wall, floor, roof, line or cuboid that crosses chunk borders stays one record: a line across 5 chunks is one edit, one box can cover up to 128 cells (8 chunks) per horizontal axis, and boxes merge across chunk borders when loaded from older saves. The fixed limit remains 4,096 records.
+- Save format is now VOXS v22: packed edits keep single-cell (3 B), x-run (4 B) and chunk-local box (5 B) records and add a 6 B world-box record. Older saves v1-v21 still load; v21 chunk-local boxes that are adjacent merge into one world box on load (a full old max-city save dropped from 4,096 to 2,299 records, freeing 1,797 slots). Chunk reset and terrain-match sync clip cross-chunk boxes around the target chunk.
+- PS1 RAM trim: `MAX_AO_QUADS` is 384 (down from 640; faces past the budget draw flat), offsetting the larger 8 B edit records and v22 card buffer and leaving 17,960 B free in the shipping link. `MAX_FACES` stays 3000 and `ARENA_PER_SLOT` stays 1224.
+- PC port: experimental v22 save read/write support (byte-compatible with PS1); the map editor and generators use the shared world-box edit store.
+
 ## 0.6.0 | 2026-12-21
 
 - PS1: edits are stored as disjoint axis-aligned boxes of one block per chunk instead of one record per cell. Walls, floors, roofs, fences, pillars and filled cuboids of the same block compress into one record; the 4,096-record budget now stretches to tens of thousands of placed cells. Overwriting a block inside a box splits it around that cell, and an edit that would need more room is refused with the usual WORLD EDIT LIMIT.
