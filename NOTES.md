@@ -120,8 +120,11 @@ direction was dropped.
   free.
 - 0.7.3: tamed wolves can sit/stand via L2/right-click (non-food;
   meat heals) and stay put while sitting. Sitting is stored in the unused pad
-  byte of the existing 16-byte wolf record, so VOXS stays v23. Refreshed link
-  has 8,248 B free.
+  byte of the existing 16-byte wolf record, so VOXS stays v23. Saplings grown
+  into trees now log every WOOD/LEAVES cell (refusing to grow with fewer than
+  128 free edit slots), fixing reloads that left only a stump, and decorating
+  leaves decaying roll the same 1-in-20 sapling drop as manually broken leaves.
+  Refreshed link has 8,248 B free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 
