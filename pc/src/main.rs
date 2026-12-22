@@ -65,6 +65,7 @@ fn main() {
     let mut auto_seed: i32 = 0;
     let mut auto_load: Option<u8> = None;
     let mut auto_flat = false;
+    let mut auto_sky = false;
     let mut headless = false;
     let mut i = 0;
     while i < args.len() {
@@ -91,6 +92,7 @@ fn main() {
             }
             "--new-world" => auto_new = true,
             "--flat" => auto_flat = true,
+            "--sky" => auto_sky = true,
             "--seed" => {
                 i += 1;
                 if i < args.len() {
@@ -116,7 +118,7 @@ fn main() {
         std::env::set_var("SDL_VIDEODRIVER", "dummy");
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
-    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, headless) {
+    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless) {
         eprintln!("voxide-pc: {e}");
         std::process::exit(1);
     }
@@ -130,6 +132,7 @@ fn run_game(
     auto_seed: i32,
     auto_load: Option<u8>,
     auto_flat: bool,
+    auto_sky: bool,
     headless: bool,
 ) -> Result<(), String> {
     let mut game = Game::new(card_path)?;
@@ -140,6 +143,7 @@ fn run_game(
         if auto_load.is_none() {
             game.new_world.seed_text = format!("{}", auto_seed);
             game.new_world.flat = auto_flat;
+            game.new_world.sky = auto_sky;
             game.start_new_world();
         }
     }
@@ -366,9 +370,10 @@ fn cmd_save(args: &[String]) {
                     println!("tools: pick={} axe={} shovel={} sword={} weapon={}",
                         p.pick, p.axe, p.shovel, p.sword, p.weapon);
                     println!("hotbar: {:?}", p.hotbar);
-                    println!("day: {}  respawn: ({}, {})  mode flags: {} (creative={} flat={} peaceful={})",
+                    println!("day: {}  respawn: ({}, {})  mode flags: {} (creative={} flat={} peaceful={} sky={} time_lock={})",
                         ws.day, ws.respawn_bx, ws.respawn_bz, ws.flags,
-                        ws.flags & 1 != 0, ws.flags & 2 != 0, ws.flags & 4 != 0);
+                        ws.flags & 1 != 0, ws.flags & 2 != 0, ws.flags & 4 != 0,
+                        ws.flags & 8 != 0, ws.flags & 16 != 0);
                     println!("weather: flags={} rain={} thunder={} clear={}",
                         ws.weather_flags, ws.rain_t, ws.thunder_t, ws.clear_t);
                     println!("wolves: {}", ws.n_wolves);

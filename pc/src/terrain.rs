@@ -111,9 +111,36 @@ pub fn seedx(seed_extra: i32) -> i32 {
     SEED ^ seed_extra
 }
 
+/// Sky Islands world type: `(surface y, bottom y)` for a floating island, or
+/// None for open sky. Mirrors game/src/world.rs::sky_column exactly.
+const SKY_SALT: i32 = 0x51A7;
+
+fn sky_column(seed_extra: i32, wx: i32, wz: i32) -> Option<(i32, i32)> {
+    let s = seedx(seed_extra) + SKY_SALT;
+    let cont = vnoise::<96>(wx, wz, s);
+    let edge = vnoise::<24>(wx, wz, s + 17);
+    let gap = vnoise::<96>(wx, wz, s + 71);
+    let shape = cont + (edge - 128) / 2 + (gap - 128) / 4;
+    if shape < 152 {
+        return None;
+    }
+    let depth = (shape - 152) / 4;
+    let alt = vnoise::<192>(wx, wz, s + 37);
+    let top = (24 + alt * 24 / 255 + (edge - 128) / 24).clamp(18, 56);
+    let thick = 3 + depth.min(8);
+    let bottom = (top - thick).max(2);
+    Some((top, bottom))
+}
+
 pub fn height_at(seed_extra: i32, wx: i32, wz: i32) -> i32 {
     if crate::mode::flat() {
         return 3;
+    }
+    if crate::mode::sky() {
+        return match sky_column(seed_extra, wx, wz) {
+            Some((top, _)) => top,
+            None => 1,
+        };
     }
     let s = seedx(seed_extra);
     shape_from(
@@ -143,12 +170,60 @@ pub fn biome_at(seed_extra: i32, wx: i32, wz: i32, h: i32) -> u8 {
     if crate::mode::flat() {
         return B_PLAINS;
     }
+    if crate::mode::sky() {
+        return if sky_column(seed_extra, wx, wz).is_some() {
+            B_PLAINS
+        } else {
+            B_MOUNTAIN
+        };
+    }
     biome_from(vnoise::<96>(wx, wz, seedx(seed_extra) + 50), h)
 }
 
 /// PS1 world::pick_spawn (same search rings, same open-plains predicate).
 pub fn pick_spawn(seed_extra: i32, bx: i32, bz: i32) -> (i32, i32) {
     if crate::mode::flat() {
+        return (bx, bz);
+    }
+    if crate::mode::sky() {
+        fn good(seed_extra: i32, wx: i32, wz: i32) -> bool {
+            let Some((top, _)) = sky_column(seed_extra, wx, wz) else {
+                return false;
+            };
+            if !(30..=40).contains(&top) {
+                return false;
+            }
+            if vnoise::<24>(wx, wz, seedx(seed_extra) + 200) > 150 {
+                return false;
+            }
+            let mut n = 0;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some((t, _)) = sky_column(seed_extra, wx + dx, wz + dz) {
+                        if (t - top).abs() <= 2 {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n >= 8
+        }
+        let mut r: i32 = 0;
+        while r <= 512 {
+            let step = if r > 64 { 8 } else { 4 };
+            let mut dz: i32 = -r;
+            while dz <= r {
+                let mut dx: i32 = -r;
+                while dx <= r {
+                    if dx.abs().max(dz.abs()) == r && good(seed_extra, bx + dx, bz + dz) {
+                        return (bx + dx, bz + dz);
+                    }
+                    dx += step;
+                }
+                dz += step;
+            }
+            r += step;
+        }
         return (bx, bz);
     }
     fn open_plains(seed_extra: i32, wx: i32, wz: i32) -> bool {
@@ -568,6 +643,48 @@ pub fn gen_chunk(
         }
         return blk;
     }
+    if crate::mode::sky() {
+        let mut heights = [0i32; CHUNK_AREA];
+        let mut biomes = [0u8; CHUNK_AREA];
+        for col in 0..CHUNK_AREA {
+            let lx = col % CWU;
+            let lz = col / CWU;
+            let wx = cx * CW + lx as i32;
+            let wz = cz * CW + lz as i32;
+            if let Some((top, bottom)) = sky_column(seed_extra, wx, wz) {
+                let base = lidx(lx, 0, lz);
+                const STRIDE: usize = CWU * CWU;
+                for y in bottom..=top {
+                    let b = if y == top {
+                        GRASS
+                    } else if y + 2 >= top {
+                        DIRT
+                    } else {
+                        STONE
+                    };
+                    blk[base + y as usize * STRIDE] = b;
+                }
+                heights[col] = top;
+                biomes[col] = B_PLAINS;
+            } else {
+                heights[col] = 0;
+                biomes[col] = B_MOUNTAIN;
+            }
+        }
+        scatter_ores(&mut blk, seed_extra, cx, cz);
+        for col in 0..CHUNK_AREA {
+            let lx = col % CWU;
+            let lz = col / CWU;
+            let wx = cx * CW + lx as i32;
+            let wz = cz * CW + lz as i32;
+            let h = heights[col];
+            let bm = biomes[col];
+            maybe_tree(&mut blk, seed_extra, lx, lz, wx, wz, h, bm);
+            maybe_decoration(&mut blk, seed_extra, lx, lz, wx, wz, h);
+            place_cane(&mut blk, seed_extra, lx, lz, wx, wz, h, get);
+        }
+        return blk;
+    }
     for col in 0..CHUNK_AREA {
         let lx = col % CWU;
         let lz = col / CWU;
@@ -627,6 +744,52 @@ mod tests {
         assert_eq!(blk[lidx(0, 2, 0)], DIRT);
         assert_eq!(blk[lidx(0, 3, 0)], GRASS);
         assert_eq!(blk[lidx(0, 4, 0)], AIR);
+        crate::mode::reset();
+    }
+
+    #[test]
+    fn sky_world_is_floating_islands() {
+        let _g = LOCK.lock().unwrap();
+        crate::mode::reset();
+        crate::mode::set_sky(true);
+        let (bx, bz) = pick_spawn(0, 8, 8);
+        assert_eq!((bx, bz), pick_spawn(0, 8, 8));
+        let h = height_at(0, bx, bz);
+        assert!((30..=40).contains(&h), "sky spawn height {h}");
+        assert_eq!(biome_at(0, bx, bz, h), B_PLAINS);
+        let cx = floor_div(bx, 16);
+        let cz = floor_div(bz, 16);
+        let mut get = |_: i32, _: i32, _: i32| AIR;
+        let blk = gen_chunk(0, 0, cx, cz, &mut get);
+        let lx = (bx - cx * 16) as usize;
+        let lz = (bz - cz * 16) as usize;
+        assert_eq!(blk[lidx(lx, h as usize, lz)], GRASS);
+        // The island floats: the spawn column is open air at the world floor.
+        assert_eq!(blk[lidx(lx, 0, lz)], AIR);
+        assert_eq!(blk[lidx(lx, 1, lz)], AIR);
+        // Stone core below the dirt/grass cap, and open sky in the neighbourhood.
+        let mut stone = 0;
+        for col in 0..CHUNK_AREA {
+            let x = col % CWU;
+            let z = col / CWU;
+            if (0..64).any(|y| blk[lidx(x, y, z)] == STONE) {
+                stone += 1;
+            }
+        }
+        assert!(stone > 0, "sky island has no stone core");
+        let mut sky = 0;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                for col in 0..CHUNK_AREA {
+                    let x = (cx + dx) * 16 + (col % CWU) as i32;
+                    let z = (cz + dz) * 16 + (col / CWU) as i32;
+                    if height_at(0, x, z) == 1 {
+                        sky += 1;
+                    }
+                }
+            }
+        }
+        assert!(sky > 0, "sky spawn neighbourhood should touch open sky");
         crate::mode::reset();
     }
 

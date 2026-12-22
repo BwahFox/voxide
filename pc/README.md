@@ -45,10 +45,10 @@ made on either version can be copied to the other:
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 23, byte-for-byte the same layout as
-  `game/src/save.rs`. Older versions 1..22 (except the unreleased 14/15) are
-  read; new saves are written as version 23 with world-coordinate edit boxes
-  and diagonal line records.
+- Payload: `VOXS` version 24, byte-for-byte the same layout as
+  `game/src/save.rs`. Older versions 1..23 (except the unreleased 14/15) are
+  read; new saves are written as version 24 with world-coordinate edit boxes,
+  diagonal line records and ribbons.
 
 Default card path, in order:
 
@@ -74,7 +74,8 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   hotbar into the chest), and inserts a whole matching furnace stack
 - In the inventory: `G` wear best armor, `U` remove armor, `V` cycle weapon,
   `H` swap off-hand, `R` sort hotbar
-- `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay
+- `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay,
+  `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
 - World list shows mode, world type, difficulty, day, edits, dimension, health
   and version for the highlighted save, and opens on the last world used
 - Loading a world with unsaved changes (or quitting to desktop) asks for a
@@ -85,7 +86,10 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 Implemented on the PC port:
 
 - The streaming chunk world, shared terrain generator and seed behaviour,
-  all three dimensions (Overworld, Inferno, Void), portals and return portals.
+  Normal/Flat/Sky Islands overworld types, all three dimensions (Overworld,
+  Inferno, Void), portals and return portals. Sky Islands is a deterministic
+  archipelago of floating islands with a matching PS1 spawn search and a
+  void fall/respawn.
 - Block breaking/placing, shaped blocks (doors, beds, signs, stairs, slabs,
   fences, ladders, levers, torches, pistons), chests, furnaces, enchant table,
   jukebox, crafting recipes and food/potion use.
@@ -109,7 +113,8 @@ Implemented on the PC port:
   get mirrored hinge sides so they form real double doors (each leaf opens
   independently).
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
-  mob/wolf/dragon save state and day/night clock.
+  mob/wolf/dragon save state and day/night clock with persistent time-of-day
+  lock (shared world flag).
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
   and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
 
@@ -171,7 +176,7 @@ possible too.
 
 ```
 voxide-pc [--card PATH] [play]
-voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N]
+voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky] [--load-slot N]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image

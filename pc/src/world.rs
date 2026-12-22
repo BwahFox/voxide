@@ -466,7 +466,7 @@ pub fn precipitation(wx: i32, wz: i32) -> u8 {
     if dimension() != DIM_OVERWORLD {
         return PRECIP_NONE;
     }
-    if crate::mode::flat() {
+    if crate::mode::flat() || crate::mode::sky() {
         return PRECIP_RAIN;
     }
     let seed = crate::shim::with_world(|w| w.seed);

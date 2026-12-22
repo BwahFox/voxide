@@ -882,7 +882,7 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         ws.name = default_world_name(0);
     }
     if ver >= 18 && buf.len() > OFF_FLAGS {
-        ws.flags = buf[OFF_FLAGS] & 7;
+        ws.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
     }
 
     // Containers.
@@ -1390,6 +1390,21 @@ mod tests {
         assert_eq!(get_u16(&b, CUR.counts + 2), 4);
         assert_eq!(CUR.counts, 493);
         assert_eq!(CUR.hdr, 497);
+    }
+
+    #[test]
+    fn sky_and_time_lock_flags_round_trip() {
+        let mut ws = sample();
+        ws.flags = crate::mode::FLAG_CREATIVE
+            | crate::mode::FLAG_SKY
+            | crate::mode::FLAG_TIME_LOCK;
+        let b = serialize(&ws);
+        let d = deserialize(&b).unwrap();
+        assert_eq!(d.flags, ws.flags);
+        // Unknown high bits are masked off; known new bits survive.
+        let mut noisy = b;
+        noisy[OFF_FLAGS] = 0xFF;
+        assert_eq!(deserialize(&noisy).unwrap().flags, crate::mode::FLAG_MASK);
     }
 
     #[test]

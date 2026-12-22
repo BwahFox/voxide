@@ -79,6 +79,7 @@ pub enum LoadErrorPc {
 pub struct NewWorldOpts {
     pub creative: bool,
     pub flat: bool,
+    pub sky: bool,
     pub peaceful: bool,
     pub seed_text: String,
     pub sel: usize,
@@ -89,6 +90,7 @@ impl Default for NewWorldOpts {
         Self {
             creative: false,
             flat: false,
+            sky: false,
             peaceful: false,
             seed_text: String::new(),
             sel: 0,
@@ -156,6 +158,7 @@ pub struct Game {
     pub game_tick: u64,
     pub hurt_flash: u16,
     pub debug: bool,
+    pub hud_hidden: bool,
     pub accum: f32,
     pub quit: bool,
     pub exit_to_desktop: bool,
@@ -265,6 +268,7 @@ impl Game {
             game_tick: 0,
             hurt_flash: 0,
             debug: true,
+            hud_hidden: false,
             accum: 0.0,
             quit: false,
             exit_to_desktop: false,
@@ -505,11 +509,30 @@ impl Game {
                 let left = sc == SC_LEFT || sc == SC_A;
                 match self.new_world.sel {
                     0 => self.new_world.creative = !self.new_world.creative,
-                    1 => self.new_world.flat = !self.new_world.flat,
+                    1 => {
+                        // Cycle NORMAL -> FLAT -> SKY ISLANDS -> NORMAL.
+                        if left {
+                            if self.new_world.flat {
+                                self.new_world.flat = false;
+                            } else if self.new_world.sky {
+                                self.new_world.sky = false;
+                                self.new_world.flat = true;
+                            } else {
+                                self.new_world.flat = false;
+                                self.new_world.sky = true;
+                            }
+                        } else if self.new_world.flat {
+                            self.new_world.flat = false;
+                            self.new_world.sky = true;
+                        } else if self.new_world.sky {
+                            self.new_world.sky = false;
+                        } else {
+                            self.new_world.flat = true;
+                        }
+                    }
                     2 => self.new_world.peaceful = !self.new_world.peaceful,
                     _ => {}
                 }
-                let _ = left;
                 self.audio.play(self.audio.click());
             }
             SC_BACKSPACE => {
@@ -634,6 +657,17 @@ impl Game {
         }
         if sc == SC_F3 {
             self.debug = !self.debug;
+            return;
+        }
+        if sc == sdl::SC_F1 {
+            self.hud_hidden = !self.hud_hidden;
+            return;
+        }
+        if sc == sdl::SC_L {
+            let lock = !mode::time_locked();
+            mode::set_time_locked(lock);
+            self.dirty = true;
+            self.toast(if lock { "TIME LOCKED" } else { "TIME RUNNING" });
             return;
         }
         if sc == SC_Q {
@@ -1176,6 +1210,7 @@ impl Game {
         mode::reset();
         mode::set_creative(self.new_world.creative);
         mode::set_flat(self.new_world.flat);
+        mode::set_sky(self.new_world.sky);
         mode::set_peaceful(self.new_world.peaceful);
         self.world.clear(seed_extra, 0);
         let (bx, bz) = crate::terrain::pick_spawn(seed_extra, 8, 8);
@@ -1239,6 +1274,7 @@ impl Game {
         self.last_death = None;
         self.sprint_latched = false;
         self.sneak_latched = false;
+        self.hud_hidden = false;
         self.screen = Screen::World;
         self.reset_runtime_pos();
         self.reset_world_systems(true);
@@ -1406,6 +1442,7 @@ impl Game {
         self.last_death = None;
         self.sprint_latched = false;
         self.sneak_latched = false;
+        self.hud_hidden = false;
         let _ = crate::shim::take_dirty();
         self.music.enter_world(&mut self.audio, self.music_clock);
         self.toast = "LOADED".into();
@@ -1781,9 +1818,11 @@ impl Game {
 
     fn tick_world(&mut self) {
         self.game_tick += 1;
-        self.save.day = self.save.day.wrapping_add(1);
-        if self.save.day >= DAY_LEN {
-            self.save.day -= DAY_LEN;
+        if !mode::time_locked() {
+            self.save.day = self.save.day.wrapping_add(1);
+            if self.save.day >= DAY_LEN {
+                self.save.day -= DAY_LEN;
+            }
         }
         let p_dim = self.world.dim;
         let pbx = crate::world_to_block_x(self.save.player.x);
@@ -2092,9 +2131,11 @@ impl Game {
         // Sleep state machine: fade, skip to morning, weather clears.
         crate::sleep::tick(1);
         if crate::sleep::take_skip() {
-            let d = self.save.day % DAY_LEN;
-            if d != 0 {
-                self.save.day += DAY_LEN - d;
+            if !mode::time_locked() {
+                let d = self.save.day % DAY_LEN;
+                if d != 0 {
+                    self.save.day += DAY_LEN - d;
+                }
             }
             if self.sim.raining() {
                 self.sim.sleep_clear();
@@ -4022,7 +4063,9 @@ impl Game {
             Screen::World | Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
             | Screen::Pause | Screen::SignEdit { .. } | Screen::Jukebox | Screen::Dead => {
                 self.draw_world_scene(fb, cache);
-                self.draw_hud(fb, cache);
+                if !(self.hud_hidden && self.screen == Screen::World) {
+                    self.draw_hud(fb, cache);
+                }
                 match self.screen {
                     Screen::Inventory => self.draw_inventory(fb, cache),
                     Screen::Chest(_) => self.draw_chest(fb, cache),
@@ -4107,7 +4150,16 @@ impl Game {
         fb.outline(28, 38, 264, 164, render::rgb(20, 20, 20));
         let rows = [
             format!("GAME MODE: {}", if self.new_world.creative { "CREATIVE" } else { "SURVIVAL" }),
-            format!("WORLD TYPE: {}", if self.new_world.flat { "FLAT" } else { "NORMAL" }),
+            format!(
+                "WORLD TYPE: {}",
+                if self.new_world.flat {
+                    "FLAT"
+                } else if self.new_world.sky {
+                    "SKY ISLANDS"
+                } else {
+                    "NORMAL"
+                }
+            ),
             format!("DIFFICULTY: {}", if self.new_world.peaceful { "PEACEFUL" } else { "NORMAL" }),
             format!(
                 "SEED: {}",
@@ -4173,7 +4225,13 @@ impl Game {
             if let Some(e) = self.load_entries.get(self.load_sel) {
                 if let Some(sm) = e.summary {
                     let mode = if sm.flags & 1 != 0 { "CREATIVE" } else { "SURVIVAL" };
-                    let ty = if sm.flags & 2 != 0 { "FLAT" } else { "NORMAL WORLD" };
+                    let ty = if sm.flags & 2 != 0 {
+                        "FLAT"
+                    } else if sm.flags & 8 != 0 {
+                        "SKY ISLANDS"
+                    } else {
+                        "NORMAL WORLD"
+                    };
                     let diff = if sm.flags & 4 != 0 { "PEACEFUL" } else { "NORMAL" };
                     let dim = match sm.dim {
                         1 => "INFERNO",
@@ -4283,9 +4341,10 @@ impl Game {
             "Q ............... DROP ONE (SHIFT+Q: STACK)",
             "R ............... SORT HOTBAR",
             "F3 .............. TOGGLE DEBUG INFO",
+            "F1 .............. HIDE HUD",
+            "L ............... TOGGLE TIME-OF-DAY LOCK",
             "TAB ............. SWITCH PANE IN CONTAINERS",
             "ESC ............. PAUSE / BACK",
-            "",
             "JUKEBOX: RIGHT CLICK TO OPEN, W/S TRACK,",
             "A/D MODE, ENTER PLAY, Q STOP, ESC CLOSE.",
             "PS1 SAVES: COPY A 128 KiB .mcd/.mcr IMAGE TO",
@@ -4293,7 +4352,7 @@ impl Game {
             "BESLES-00000VOXIDE01..99, TITLE 'VOXIDE DELUXE'.",
         ];
         for (i, s) in lines.iter().enumerate() {
-            fb.text_plain(26, 40 + i as i32 * 9, s, (0x28, 0x28, 0x30), 1);
+            fb.text_plain(26, 38 + i as i32 * 8, s, (0x28, 0x28, 0x30), 1);
         }
         fb.text_centered(224, "ENTER / ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
     }
@@ -4400,9 +4459,9 @@ impl Game {
                     p.food,
                     p.saturation,
                     if mode::creative() { "C" } else { "-" },
-                    if mode::flat() { "F" } else { "-" },
+                    if mode::flat() { "F" } else if mode::sky() { "S" } else { "-" },
                     if mode::peaceful() { "P" } else { "-" }
-                ),
+                ) + &if mode::time_locked() { "  TIME LOCK" } else { "" },
             ];
             for (i, s) in lines.iter().enumerate() {
                 fb.text(4, 4 + i as i32 * 10, s, (240, 240, 240), 1);
@@ -5310,6 +5369,35 @@ mod tests {
         h.load_slot(0).unwrap();
         assert!(mode::creative() && mode::flat() && mode::peaceful());
         assert_eq!(h.save.seed, 1234);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sky_world_and_time_lock_round_trip() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("sky-lock");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.sky = true;
+        g.start_new_world();
+        assert!(mode::sky() && !mode::flat());
+        assert_eq!(g.save.flags & mode::FLAG_SKY, mode::FLAG_SKY);
+        g.save.day = 1234;
+        mode::set_time_locked(true);
+        g.tick_world();
+        assert_eq!(g.save.day, 1234, "locked clock advanced");
+        assert!(!g.save_current(false));
+        assert!(g.save_current(true));
+        let mut h = Game::new(path.clone()).unwrap();
+        mode::reset();
+        h.load_slot(0).unwrap();
+        assert!(mode::sky() && !mode::flat() && mode::time_locked());
+        assert_eq!(h.save.flags & (mode::FLAG_SKY | mode::FLAG_TIME_LOCK),
+            mode::FLAG_SKY | mode::FLAG_TIME_LOCK);
+        assert_eq!(h.save.day, 1234);
+        mode::set_time_locked(false);
+        h.tick_world();
+        assert_eq!(h.save.day, 1235);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
