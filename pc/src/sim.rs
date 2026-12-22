@@ -102,6 +102,7 @@ pub struct Sim {
     pub kick: [i32; 3],
     rng: u32,
     sim_tick: u32,
+    grass_cursor: u32,
 }
 
 const FLUID_BUDGET: usize = 6;
@@ -131,6 +132,7 @@ impl Sim {
             kick: [0; 3],
             rng: 0x1234_5679,
             sim_tick: 0,
+            grass_cursor: 0,
         }
     }
 
@@ -150,6 +152,7 @@ impl Sim {
         self.kick = [0; 3];
         self.rng = 0x1234_5679;
         self.sim_tick = 0;
+        self.grass_cursor = 0;
         shim::set_fire_live(false);
         shim::set_raining(false);
     }
@@ -745,6 +748,55 @@ impl Sim {
         }
     }
 
+    fn grass_tick(&mut self, px: i32, pz: i32) {
+        const GRASS_CELLS_PER_TICK: u32 = 114;
+        const GRASS_SWEEP: u32 = 25 * 16384;
+        let pcx = crate::floor_div(crate::world_to_block_x(px), 16);
+        let pcz = crate::floor_div(crate::world_to_block_z(pz), 16);
+        let mut done = 0u32;
+        while done < GRASS_CELLS_PER_TICK {
+            let pos = self.grass_cursor;
+            self.grass_cursor = if pos + 1 >= GRASS_SWEEP { 0 } else { pos + 1 };
+            done += 1;
+            let slot = pos as usize / 16384;
+            let idx = pos as usize % 16384;
+            let cx = pcx + (slot % 5) as i32 - 2;
+            let cz = pcz + (slot / 5) as i32 - 2;
+            let lx = (idx & 15) as i32;
+            let lz = ((idx >> 4) & 15) as i32;
+            let ly = (idx >> 8) as i32;
+            let wx = cx * 16 + lx;
+            let wz = cz * 16 + lz;
+            if shim::get_block_i32(wx, ly, wz) != crate::DIRT {
+                continue;
+            }
+            let above = shim::get_block_i32(wx, ly + 1, wz);
+            if above != crate::AIR && !blocks::is_cross_plant(above) {
+                continue;
+            }
+            let dirs: [(i32, i32, i32); 6] = [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ];
+            let mut near = false;
+            for (dx, dy, dz) in dirs {
+                if shim::get_block_i32(wx + dx, ly + dy, wz + dz) == crate::GRASS {
+                    near = true;
+                    break;
+                }
+            }
+            if near && self.rand() % 20 < 5 {
+                if shim::record_edit(wx, ly, wz, crate::GRASS) {
+                    shim::set_block_i32(wx, ly, wz, crate::GRASS);
+                }
+            }
+        }
+    }
+
     fn grow_tree(&mut self, wx: i32, wy: i32, wz: i32) {
         let h = 4;
         for i in 0..h {
@@ -1129,6 +1181,7 @@ impl Sim {
         self.fire_tick();
         self.crop_tick();
         self.sap_tick();
+        self.grass_tick(px, pz);
 
         let bolt_dmg = self.tick_weather(px, pz);
 
