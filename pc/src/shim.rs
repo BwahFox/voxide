@@ -77,6 +77,10 @@ pub fn set_block_i32(x: i32, y: i32, z: i32, b: u8) {
 }
 
 /// Mark that the live world has changed since its last card save.
+pub fn edit_room() -> usize {
+    with_save(|s| s.edits.room())
+}
+
 pub fn note_dirty() {
     DIRTY.with(|d| d.set(true));
 }

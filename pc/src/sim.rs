@@ -736,13 +736,14 @@ impl Sim {
             if self.rand() % RANDOM_TICK_ODDS == 0 {
                 let stage = s.stage + 1;
                 if stage >= 3 {
-                    self.grow_tree(s.x, s.y, s.z);
-                    shim::record_edit(s.x, s.y, s.z, crate::WOOD);
-                    shim::sfx::place();
-                    self.saplings.swap_remove(i);
-                    continue;
+                    if self.grow_tree(s.x, s.y, s.z) {
+                        shim::sfx::place();
+                        self.saplings.swap_remove(i);
+                        continue;
+                    }
+                } else {
+                    self.saplings[i].stage = stage;
                 }
-                self.saplings[i].stage = stage;
             }
             i += 1;
         }
@@ -840,9 +841,16 @@ impl Sim {
         false
     }
 
-    fn grow_tree(&mut self, wx: i32, wy: i32, wz: i32) {
+    fn grow_tree(&mut self, wx: i32, wy: i32, wz: i32) -> bool {
+        const TREE_EDIT_RESERVE: usize = 128;
+        if shim::edit_room() < TREE_EDIT_RESERVE {
+            return false;
+        }
         let h = 4;
         for i in 0..h {
+            if !shim::record_edit(wx, wy + i, wz, crate::WOOD) {
+                return false;
+            }
             shim::set_block_i32(wx, wy + i, wz, crate::WOOD);
         }
         for ly in (wy + h - 2)..(wy + h) {
@@ -851,6 +859,9 @@ impl Sim {
                     if !(dx == 0 && dz == 0)
                         && shim::get_block_i32(wx + dx, ly, wz + dz) == crate::AIR
                     {
+                        if !shim::record_edit(wx + dx, ly, wz + dz, crate::LEAVES) {
+                            return false;
+                        }
                         shim::set_block_i32(wx + dx, ly, wz + dz, crate::LEAVES);
                     }
                 }
@@ -858,9 +869,13 @@ impl Sim {
         }
         for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
             if shim::get_block_i32(wx + dx, wy + h, wz + dz) == crate::AIR {
+                if !shim::record_edit(wx + dx, wy + h, wz + dz, crate::LEAVES) {
+                    return false;
+                }
                 shim::set_block_i32(wx + dx, wy + h, wz + dz, crate::LEAVES);
             }
         }
+        true
     }
 
     // ---- Redstone ---------------------------------------------------------
@@ -1454,5 +1469,35 @@ pub fn blast_resistance100(b: u8) -> i32 {
         crate::VOID_PORTAL => 360_000_000,
         _ if crate::is_water(b) || crate::is_lava(b) => 10_000,
         _ => 300,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grown_tree_edit_log_holds_the_whole_tree() {
+        let _g = crate::TEST_MODE_LOCK.lock().unwrap();
+        crate::mode::reset();
+        crate::mode::set_flat(true);
+        let mut world = World::new(0, 0);
+        let mut save = WorldSave::new(Player::new_at(0, 4 * BLOCK, 0), 0, 0, 0);
+        world.clear(0, 0);
+        world.ensure_chunk(0, 0, &save.edits);
+        {
+            let _ctx = crate::shim::enter(&mut world, &mut save);
+            let mut sim = Sim::new();
+            assert!(sim.grow_tree(4, 4, 4));
+            assert_eq!(save.edits.get(0, 4, 7, 4), Some(crate::WOOD));
+            assert_eq!(save.edits.get(0, 5, 6, 4), Some(crate::LEAVES));
+            assert_eq!(save.edits.get(0, 4, 8, 4), Some(crate::LEAVES));
+        }
+        let payload = crate::save::serialize(&save);
+        let back = crate::save::deserialize(&payload).expect("save round trip");
+        assert_eq!(back.edits.get(0, 4, 7, 4), Some(crate::WOOD));
+        assert_eq!(back.edits.get(0, 5, 6, 4), Some(crate::LEAVES));
+        assert_eq!(back.edits.get(0, 4, 8, 4), Some(crate::LEAVES));
+        crate::mode::reset();
     }
 }
