@@ -774,19 +774,17 @@ impl Sim {
             if above != crate::AIR && !blocks::is_cross_plant(above) {
                 continue;
             }
-            let dirs: [(i32, i32, i32); 6] = [
-                (1, 0, 0),
-                (-1, 0, 0),
-                (0, 1, 0),
-                (0, -1, 0),
-                (0, 0, 1),
-                (0, 0, -1),
-            ];
             let mut near = false;
-            for (dx, dy, dz) in dirs {
-                if shim::get_block_i32(wx + dx, ly + dy, wz + dz) == crate::GRASS {
-                    near = true;
-                    break;
+            'near: for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if (dx != 0 || dy != 0 || dz != 0)
+                            && shim::get_block_i32(wx + dx, ly + dy, wz + dz) == crate::GRASS
+                        {
+                            near = true;
+                            break 'near;
+                        }
+                    }
                 }
             }
             if near && self.rand() % 20 < 5 {
