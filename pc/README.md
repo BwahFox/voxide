@@ -63,7 +63,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 
 - `W A S D` move / strafe, Mouse look
 - Left click attack a mob / mine a block (hold), right click use/place/open
-  (hold to draw and release a bow), middle click pick block
+  (hold to draw and release a bow), middle click pick block. Right-click a
+  wild wolf with a bone to tame it; right-click a tamed wolf with a non-food
+  item to toggle sit/follow (meat still heals)
 - `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
 - `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item, `Shift+Q` drop the
   whole held stack, `R` sort the hotbar by name
@@ -86,8 +88,8 @@ Implemented on the PC port:
   fences, ladders, levers, torches, pistons), chests, furnaces, enchant table,
   jukebox, crafting recipes and food/potion use.
 - Passive, hostile, Inferno and Void mobs with spawning, AI, melee and ranged
-  combat, arrows and the bow, knockback, taming/feeding/breeding, villager
-  trading, the Void dragon, XP, dropped item entities and particles.
+  combat, arrows and the bow, knockback, taming/feeding/breeding, sitting tamed
+  wolves, villager trading, the Void dragon, XP, dropped item entities and particles.
 - Fluids (water/lava flow, source and contact reactions), fire spread and
   burn-out, flint and steel, TNT fuses and ray-traced blast craters.
 - Redstone dust, torches, levers, doors, pistons and TNT signals.

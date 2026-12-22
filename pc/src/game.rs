@@ -1326,6 +1326,7 @@ impl Game {
                     x: parked[i].x,
                     y: parked[i].y,
                     z: parked[i].z,
+                    sit: parked[i].sit,
                 }
             } else {
                 save::NO_WOLF
@@ -2505,13 +2506,18 @@ impl Game {
         if self.mouse[3] && !self.mouse_prev[3] {
             if let Some(t) = mob_target {
                 let item = self.save.player.selected;
-                let has_bone = self.save.player.inv[crate::BONE as usize] > 0;
                 let wheat = self.save.player.inv[crate::WHEAT_ITEM as usize];
-                match crate::mob::interact(t, has_bone, wheat) {
+                match crate::mob::interact(t, item, wheat) {
                     crate::mob::Interact::Tamed => {
                         self.save.player.inv_take(crate::BONE);
                         self.save.player.hotbar_sync();
                         self.toast = "TAMED".into();
+                        self.toast_t = 100;
+                        self.audio.play(self.audio.confirm());
+                        return;
+                    }
+                    crate::mob::Interact::Sat(sitting) => {
+                        self.toast = if sitting { "SITTING".into() } else { "FOLLOWING".into() };
                         self.toast_t = 100;
                         self.audio.play(self.audio.confirm());
                         return;
@@ -3174,6 +3180,7 @@ impl Game {
                     y: w.y,
                     z: w.z,
                     hp: w.hp,
+                    sit: w.sit,
                 };
             }
             crate::mob::set_tamed(&parked[..n]);

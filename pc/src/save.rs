@@ -83,6 +83,7 @@ pub struct Wolf {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    pub sit: bool,
 }
 pub const NO_WOLF: Wolf = Wolf {
     dim: 0,
@@ -90,6 +91,7 @@ pub const NO_WOLF: Wolf = Wolf {
     x: 0,
     y: 0,
     z: 0,
+    sit: false,
 };
 
 #[derive(Copy, Clone)]
@@ -636,7 +638,7 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
         let o = OFF_WOLVES + w * WOLF_REC;
         let r = ws.wolves[w];
         buf[o] = r.dim;
-        buf[o + 1] = 0;
+        buf[o + 1] = r.sit as u8;
         put_i16(&mut buf, o + 2, r.hp);
         put_i32(&mut buf, o + 4, r.x);
         put_i32(&mut buf, o + 8, r.y);
@@ -851,6 +853,7 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
                 x: get_i32(buf, o + 4),
                 y: get_i32(buf, o + 8),
                 z: get_i32(buf, o + 12),
+                sit: buf[o + 1] & 1 != 0,
             };
         }
     }
@@ -1298,6 +1301,7 @@ mod tests {
             x: 640,
             y: 2560,
             z: 700,
+            sit: true,
         };
         ws.wolves[1] = Wolf {
             dim: 2,
@@ -1305,6 +1309,7 @@ mod tests {
             x: -300,
             y: 2048,
             z: 900,
+            sit: false,
         };
         ws.weather_flags = 3;
         ws.rain_t = 900;
@@ -1408,6 +1413,8 @@ mod tests {
         assert_eq!(d.dim, 1);
         assert!(d.dragon_slain);
         assert_eq!(d.n_wolves, 2);
+        assert!(d.wolves[0].sit);
+        assert!(!d.wolves[1].sit);
         assert_eq!(d.wolves[1].x, -300);
         assert_eq!(d.weather_flags, 3);
         assert_eq!(d.chests.len(), 1);
