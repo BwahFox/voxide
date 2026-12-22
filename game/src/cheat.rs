@@ -20,12 +20,12 @@ static mut MSG: &str = "";
 
 const R_FLY: usize = 0;
 const R_GOD: usize = 1;
-const R_GIVE: usize = 2;
-const R_TIME: usize = 3;
-const R_WEATHER: usize = 4;
-const R_SPAWN_MOB: usize = 5;
-const R_HOME: usize = 6;
-const R_DEATH: usize = 7;
+const R_DEATH: usize = 2;
+const R_GIVE: usize = 3;
+const R_TIME: usize = 4;
+const R_WEATHER: usize = 5;
+const R_SPAWN_MOB: usize = 6;
+const R_HOME: usize = 7;
 const R_INFERNO: usize = 8;
 const R_VOID: usize = 9;
 const R_OVERWORLD: usize = 10;
@@ -34,12 +34,12 @@ const R_GAMEMODE: usize = 12;
 pub const ROWS: [&str; 13] = [
     "FLY (NO CLIP)",
     "GOD MODE",
+    "TO DEATH POINT",
     "GIVE EVERYTHING",
     "TIME",
     "WEATHER",
     "SPAWN",
     "TO SPAWN POINT",
-    "TO DEATH POINT",
     "TO INFERNO",
     "TO VOID",
     "TO OVERWORLD",

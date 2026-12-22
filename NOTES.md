@@ -76,7 +76,8 @@ direction was dropped.
   along with `ARENA_PER_SLOT` 1280 -> 1248, then 1224 for the gate/receipts
   headroom. The 0.6.0 shipping map has 17,416 B free; 0.6.1 has 17,960 B free;
   0.6.2 has 19,752 B free after removing the spawn/arrival pocket carve and
-  adding the grass sweep (0.5.2 had 30,200 B; 0.5.1 10,856 B). `MAX_FACES`
+  adding the grass sweep (0.5.2 had 30,200 B; 0.5.1 10,856 B); unreleased 0.7.0
+  refreshed the PGO profile/layout and has 34,088 B free. `MAX_FACES`
   stays 3000 to keep the per-chunk sea-floor headroom.
 - 0.6.0 stores edits as disjoint 5 B axis-aligned boxes per chunk (4,096
   records; v21 card format 3/4/5 B records). A wall/floor/cuboid of one block
@@ -92,5 +93,11 @@ direction was dropped.
   ring); conversions are logged edits, skipped while full. Removes the legacy
   5x5x6 spawn/arrival pocket carve so spawning/loading/travel no longer delete
   nearby blocks; return portals only clear/log their own footprint and walk-in.
+- 0.7.0 QOL: pick-block, death point, world metadata/default selection,
+  unsaved-change guard, normal coordinates option, vertical look speed, toggle
+  sprint/sneak, stack drops, held Triangle quick-move + hotbar sort, durability
+  warnings, furnace status, leaf decay and 2-block fence collision. The PGO
+  profile was refreshed with `make pgo-collect` (the unprofiled collect twin
+  must fit the boot stack gap) and the layout with `make pgo-order`.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.

@@ -171,28 +171,35 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   cursor: Cross takes a stack, then places it (swapping with what is there);
   Square takes half, then places one (hold it to keep placing in a chest);
   Triangle quick-moves the stack under the cursor (to the hotbar, back to
-  the pack, across to the chest or furnace, wears armour, crafts all);
-  Circle puts the stack in hand back, or closes the screen when the hand is
-  empty
+  the pack, across to the chest or furnace, wears armour, crafts all; hold it
+  in a chest or furnace to keep moving every stack in that pane); Circle puts
+  the stack in hand back, or closes the screen when the hand is empty. L3 in
+  the inventory sorts the hotbar by name
 - L2: use -- interact with the targeted mob or block (chest, furnace, bed,
   enchant table, door, lever), otherwise place/use the held block or item
   (bucket, wheat, ...); sneak + L2 force-places. With the bow in hand L2 is
   held to draw and let go to shoot
-- Select: drop one item from the held stack; the current chunk (`CHUNK cx,cz`,
-  matching the RESET CHUNK list) is always shown above the HUD/hotbar
+- Select: drop one item from the held stack; hold briefly to drop the whole
+  stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
+  always shown above the HUD/hotbar
+- R3: pick the block under the crosshair onto the hotbar (the item is selected
+  if already on the bar; survival needs it in the pack, creative stocks it)
 - R2: tap to attack the mob under the crosshair, hold to mine the targeted
   block (time scales with hardness and tool). As in Java, a mob in front of
   a block takes the crosshair: no block outline or cracks show behind it
 - L1 / R1: hotbar previous/next (9 slots, wraps; an empty slot is an empty
   hand)
-- L3 or double-tap forward: sprint (drops when forward stops)
+- L3 or double-tap forward: sprint (drops when forward stops; TOGGLE SPRINT
+  turns L3 into a toggle)
 - Start: the game menu -- BACK TO GAME, OPTIONS..., CONTROLS (every button on
   a two-page card), SAVE WORLD, LOAD WORLD and SAVE AND QUIT TO TITLE.
   OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
-  view bobbing), MUSIC & SOUNDS (music and SFX volumes), STICK SETTINGS (look
-  speed, invert look Y, look deadzone, move deadzone) and GAMEPLAY (the
-  tutorial toggle, CHEATS and RESET CHUNK...), then SAVE SETTINGS to keep what
-  you changed. Cross enters a page or does the row, left/right changes a value,
+  view bobbing, show coordinates), MUSIC & SOUNDS (music and SFX volumes),
+  STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone)
+  and GAMEPLAY (tutorial, TOGGLE SPRINT, TOGGLE SNEAK, CHEATS and RESET
+  CHUNK...), then SAVE SETTINGS to keep what you changed. The death screen
+  shows where you died; loading a different world with unsaved changes asks
+  for a second Cross press. Cross enters a page or does the row, left/right changes a value,
   Circle goes up one page (and closes the menu from the first), Start closes it
   from anywhere. Each page remembers its row
 - Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS and CREDITS;
@@ -339,6 +346,13 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**Unreleased 0.7.0**: R3 pick-block, death coordinates and cheat return,
+world-list metadata and last-world selection, unsaved-change guard, coordinates
+option outside cheats, vertical look speed, toggle sprint/sneak, hold Select
+to drop a stack, hold Triangle to quick-move a whole chest/furnace pane, L3
+hotbar sort, durability warnings, clearer furnace status, slow leaf decay and
+fences that entities cannot jump over. See the changelog for details.
 
 **0.6.2**: open dirt touching grass (including diagonally across slopes and
 steps) slowly spreads grass at 5/20 per minute, with no sunlight requirement;

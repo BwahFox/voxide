@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+- Pick-block on R3 (PS1) / middle click (PC): selects the aimed block if it is already on the hotbar, otherwise puts it in the current slot (survival requires owning it; creative stocks it).
+- Death point: the death screen (PS1 and PC) shows where you died and respawn repeats the coordinates briefly. PS1 adds a cheat-row TO DEATH POINT. Unstuck lifts the player out of solid blocks after load, respawn and portal arrival.
+- Worlds list shows a highlighted save's mode, world type, difficulty, day, edits, dimension, blocks and free card space, and opens on the last world loaded or saved.
+- Unsaved-change guard: loading another world (PS1/PC) or quitting to desktop (PC) over unsaved progress asks for a second confirmation. Saves clear the flag; world edits, inventory/container changes, crafting and smelting set it.
+- Options: SHOW COORDINATES moved out of cheats to Video Settings (PS1), separate LOOK SPEED X/Y (PS1/PC), TOGGLE SPRINT and TOGGLE SNEAK (PS1/PC), and view bobbing/UI scale remain. Settings share the existing card record via game flags and game byte 1.
+- Containers: holding Triangle in a chest/furnace repeats quick-move through every stack in that pane; L3 (PS1) / R (PC) sorts the hotbar by name while keeping the selected item. PC adds Shift+Enter to transfer the whole chest pane or insert a whole matching furnace stack.
+- Survival niceties: durability warnings at ~10% for tools and 2 uses for bow/rod/flint-and-steel; furnace headings show what is smelting and fuel as smelts (not half-units) with progress percent; leaves decay slowly when no wood trunk remains nearby.
+- Fence collision columns are two blocks tall for entity physics (player, mobs, drops), so jumping entities cannot clear a fence.
+- PS1: refreshed PGO profile/layout; shipping link has 34,088 B free.
+
 ## 0.6.2 | 2026-12-21
 
 - Grass growth: open dirt touching grass on a face, edge or corner (full 3x3x3 neighbourhood, so slopes and steps work) has a 5/20 chance once per minute to turn into grass. No sunlight requirement; conversions are logged as normal edits and stop quietly when the edit store is full. Synced to the PC port.
