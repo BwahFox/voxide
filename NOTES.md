@@ -112,11 +112,11 @@ direction was dropped.
   at loaded-chunk edges because their trunk's neighbor chunk is unloaded.
 - 0.7.2 unreleased: coalescing pass for fragmented AIR edits at save/load.
   Random leaf decay left dozens of AIR boxes where a few cover the same cells;
-  `Edits::compact_air()` reboxes wholly-contained AIR boxes/lines in each 8x8x8
-  region of a home chunk with a greedy maximal-box pass, only when it strictly
-  reduces the record count. 512 B scratch grid in the edit store. The WORLDS
+  `Edits::compact_air()` reboxes wholly-contained AIR boxes/lines in overlapping 16x16x16
+  chunk windows (y stepped by 8) with a greedy maximal-box pass, only when it strictly
+  reduces the record count. 512 B bit-packed 16x16x16 scratch grid in the edit store. The WORLDS
   menu now shows `READING THE MEMORY CARD IN SLOT 1...` before the synchronous
-  card scan (and when refreshing after a delete). Refreshed link has 9,048 B
+  card scan (and when refreshing after a delete). Refreshed link has 9,288 B
   free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
