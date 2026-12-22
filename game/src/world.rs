@@ -160,6 +160,7 @@ pub fn prepare_new_world(extra: i32) {
         MESH_S = usize::MAX;
         EDIT_MESH_S = usize::MAX;
         MESH_SCRATCH_OWNER = usize::MAX;
+        GRASS_CURSOR = 0;
     }
 }
 
@@ -2096,6 +2097,61 @@ pub fn get(wx: i32, wy: i32, wz: i32) -> u8 {
             rget(s, lidx(lx, wy as usize, lz))
         } else {
             AIR
+        }
+    }
+}
+
+/// Grass spreading: one pass over the 25 loaded chunk slots takes about a
+/// minute (25 * 16,384 / 114 = 3,593 sim ticks at 60 Hz). Every dirt cell is
+/// visited once per pass and rolls 5/20 to become grass when any of its six
+/// neighbours is grass.
+const GRASS_CELLS_PER_TICK: u32 = 114;
+const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
+static mut GRASS_CURSOR: u32 = 0;
+
+#[inline]
+fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
+    let mut i = 0;
+    while i < 6 {
+        let (dx, dy, dz) = DIRS[i];
+        if get(wx + dx, wy + dy, wz + dz) == GRASS {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub fn grass_tick() {
+    unsafe {
+        let mut done = 0u32;
+        while done < GRASS_CELLS_PER_TICK {
+            let pos = GRASS_CURSOR;
+            GRASS_CURSOR = if pos + 1 >= GRASS_SWEEP { 0 } else { pos + 1 };
+            done += 1;
+            let s = pos as usize / CHUNK_VOL;
+            let idx = pos as usize % CHUNK_VOL;
+            if !CHUNKS[s].loaded || rget(s, idx) != DIRT {
+                continue;
+            }
+            let lx = (idx & 15) as i32;
+            let lz = ((idx >> 4) & 15) as i32;
+            let ly = (idx >> 8) as i32;
+            let wx = CHUNKS[s].cx * CW + lx;
+            let wz = CHUNKS[s].cz * CW + lz;
+            // Open ground only: buried dirt under solid blocks should not creep
+            // through the terrain, but shade under leaves/overhangs is fine.
+            let above = get(wx, ly + 1, wz);
+            if above != AIR && !is_cross_plant(above) {
+                continue;
+            }
+            if has_grass_neighbour(wx, ly, wz) && crate::world_rand() % 20 < 5 {
+                if crate::record_edit(wx, ly, wz, GRASS) {
+                    set(wx, ly, wz, GRASS);
+                }
+            }
         }
     }
 }

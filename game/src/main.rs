@@ -6512,6 +6512,7 @@ fn world_tick(player: &mut Player, dwell: &mut u16, n: u32) -> bool {
         apply_blast_kick(player);
         crop_tick(); // age planted crops; ripen the mature ones
         sap_tick(); // grow planted saplings into trees
+        world::grass_tick(); // dirt next to grass slowly turns to grass
         weather::tick();
         weather::lightning_tick(player);
         if t % REDSTONE_PERIOD == 0 {
