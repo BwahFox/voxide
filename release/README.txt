@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.6.2
+VoXide Deluxe (PSX)  -  v0.7.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,10 +8,29 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.6.2:
-- Grass now spreads to open dirt next to grass, including diagonally across
-  slopes and steps, at a 5/20 chance once per minute. It does not need sunlight
-  and respects the edit store like any other world change.
+New in v0.7.0:
+- R3 picks the block under the crosshair onto the hotbar (survival requires
+  owning it; creative stocks it). Hold Select to drop a whole stack, and hold
+  Triangle in a chest or furnace to quick-move every stack in that pane; L3
+  sorts the hotbar by name.
+- The death screen shows where you died, respawn repeats the coordinates, and
+  CHEATS adds TO DEATH POINT. Loading, respawning or arriving in a portal lifts
+  you out of solid blocks if needed.
+- The worlds list shows the highlighted save's mode, world type, difficulty,
+  day, edits, dimension, blocks and free card space, and opens on the last world
+  loaded or saved. Loading over unsaved changes asks for a second Cross press.
+- SHOW COORDINATES moved from CHEATS to Video Settings. STICK SETTINGS adds
+  LOOK SPEED Y; GAMEPLAY adds TOGGLE SPRINT and TOGGLE SNEAK.
+- Survival polish: durability warnings, clearer furnace status (smelting item,
+  fuel in smelts, progress percent), slowly decaying leaves when no trunk is
+  nearby, and two-block-tall fence collision so entities cannot jump fences.
+- VOXS v22 remains the save format; older saves v1-v21 still load. The refreshed
+  PGO profile/layout leaves 34,088 B free in the shipping PS1 link.
+
+Includes the v0.6.2 additions:
+- Grass spreads to open dirt next to grass, including diagonally across slopes
+  and steps, at a 5/20 chance once per minute. It does not need sunlight and
+  respects the edit store like any other world change.
 - Removed the legacy 5x5x6 spawn/arrival pocket carve that deleted blocks around
   spawn points and load or portal arrival positions. Terrain around arrivals
   is preserved.

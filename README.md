@@ -347,7 +347,7 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased 0.7.0**: R3 pick-block, death coordinates and cheat return,
+**0.7.0**: R3 pick-block, death coordinates and cheat return,
 world-list metadata and last-world selection, unsaved-change guard, coordinates
 option outside cheats, vertical look speed, toggle sprint/sneak, hold Select
 to drop a stack, hold Triangle to quick-move a whole chest/furnace pane, L3

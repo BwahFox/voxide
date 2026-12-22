@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0 | 2026-12-21
 
 - Pick-block on R3 (PS1) / middle click (PC): selects the aimed block if it is already on the hotbar, otherwise puts it in the current slot (survival requires owning it; creative stocks it).
 - Death point: the death screen (PS1 and PC) shows where you died and respawn repeats the coordinates briefly. PS1 adds a cheat-row TO DEATH POINT. Unstuck lifts the player out of solid blocks after load, respawn and portal arrival.
