@@ -1411,6 +1411,26 @@ impl Game {
         self.audio.play(self.audio.click());
     }
 
+    fn double_door_facing_at(
+        &self,
+        dim: u8,
+        px: i32,
+        py: i32,
+        pz: i32,
+        facing: u8,
+    ) -> u8 {
+        let f = facing & 3;
+        let sx = bstate::FDZ[f as usize];
+        let sz = -bstate::FDX[f as usize];
+        for side in [-1i32, 1] {
+            let n = self.world.get(dim, px + sx * side, py, pz + sz * side);
+            if bstate::is_door(n) && bstate::door_facing(n) == f {
+                return (f + 2) & 3;
+            }
+        }
+        f
+    }
+
     fn near_crafting_table(&self) -> bool {
         let p = &self.save.player;
         let bx = crate::world_to_block_x(p.x);
@@ -2858,8 +2878,9 @@ impl Game {
                 if !self.edit_ok(dim, px, py, pz) || !self.edit_ok(dim, px, py + 1, pz) {
                     return;
                 }
-                let _ = self.record_set(px, py, pz, bstate::door(false, facing, false));
-                let _ = self.record_set(px, py + 1, pz, bstate::door(true, facing, false));
+                let df = self.double_door_facing_at(dim, px, py, pz, facing);
+                let _ = self.record_set(px, py, pz, bstate::door(false, df, false));
+                let _ = self.record_set(px, py + 1, pz, bstate::door(true, df, false));
             }
             crate::BED => {
                 let (hx, hz) = (
@@ -5212,6 +5233,25 @@ mod tests {
         h.load_slot(0).unwrap();
         assert!(mode::creative() && mode::flat() && mode::peaceful());
         assert_eq!(h.save.seed, 1234);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn adjacent_doors_get_opposite_facing_for_double_doors() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("double-door");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let (bx, bz) = (10, 10);
+        let by = g.world.surface_y(0, bx, bz);
+        // Existing door facing +Z; a new door beside it along X flips to -Z.
+        assert!(g.record_set(bx, by, bz, bstate::door(false, 0, false)));
+        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 0), 2);
+        assert_eq!(g.double_door_facing_at(0, bx - 1, by, bz, 0), 2);
+        // Already opposite facing is left alone; a clear site is unchanged.
+        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 2), 2);
+        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz + 3, 0), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

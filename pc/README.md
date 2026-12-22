@@ -45,9 +45,10 @@ made on either version can be copied to the other:
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 22, byte-for-byte the same layout as
-  `game/src/save.rs`. Older versions 1..21 (except the unreleased 14/15) are
-  read; new saves are written as version 22 with world-coordinate edit boxes.
+- Payload: `VOXS` version 23, byte-for-byte the same layout as
+  `game/src/save.rs`. Older versions 1..22 (except the unreleased 14/15) are
+  read; new saves are written as version 23 with world-coordinate edit boxes
+  and diagonal line records.
 
 Default card path, in order:
 
@@ -96,6 +97,9 @@ Implemented on the PC port:
   and steps), matching the PS1 grass growth rule; leaves decay slowly when no
   wood trunk remains nearby.
 - Fences block jumps for players, mobs and drops (two-block collision column).
+- Diagonal stair-step lines of one block (horizontal and 3D) are one edit
+  record, saved in VOXS v23; adjacent doors are placed facing opposite
+  directions to form double doors.
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
   mob/wolf/dragon save state and day/night clock.
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
@@ -127,7 +131,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v22 edit list as the game, so saved maps load directly on PS1 or
+the same VOXS v23 edit list as the game, so saved maps load directly on PS1 or
 PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
 seed + edits, exactly like a normal save.
 
