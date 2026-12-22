@@ -39,6 +39,19 @@ fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     crate::text_now(font, x, y, line, color);
 }
 
+/// Put the "reading card" notice on screen before the synchronous card walk
+/// that fills the WORLDS list, so the title does not just freeze silently.
+#[inline(never)]
+#[optimize(size)]
+fn show_card_reading(font: &FontAtlas, fb: &mut screen::Screen) {
+    crate::settle_gpu();
+    gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+    text(font, 108, "READING THE MEMORY CARD IN SLOT 1...", (0xF0, 0xF0, 0xF0));
+    crate::draw_brightness_now();
+    gpu::draw_sync();
+    fb.swap();
+}
+
 fn put_dec(buf: &mut [u8], at: &mut usize, v: usize) {
     let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
     let s = psx_math::fmt::i32_dec(&mut digits, v as i32).as_bytes();
@@ -390,6 +403,7 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
 #[optimize(size)]
 pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
     crate::settle_gpu();
+    show_card_reading(font, fb);
     let mut list = save::worlds();
     let mut sel = 0usize;
     {
@@ -430,6 +444,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 if save::delete_world(slot) {
                     confirm = false;
                     failed = false;
+                    show_card_reading(font, fb);
                     list = save::worlds();
                     if sel >= list.count + create_rows {
                         sel = (list.count + create_rows).saturating_sub(1);
