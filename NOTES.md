@@ -76,7 +76,7 @@ direction was dropped.
   along with `ARENA_PER_SLOT` 1280 -> 1248, then 1224 for the gate/receipts
   headroom. The 0.6.0 shipping map has 17,416 B free; 0.6.1 has 17,960 B free;
   0.6.2 has 19,752 B free after removing the spawn/arrival pocket carve and
-  adding the grass sweep (0.5.2 had 30,200 B; 0.5.1 10,856 B); unreleased 0.7.0
+  adding the grass sweep (0.5.2 had 30,200 B; 0.5.1 10,856 B); 0.7.0
   refreshed the PGO profile/layout and has 34,088 B free. `MAX_FACES`
   stays 3000 to keep the per-chunk sea-floor headroom.
 - 0.6.0 stores edits as disjoint 5 B axis-aligned boxes per chunk (4,096
