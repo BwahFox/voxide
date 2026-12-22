@@ -2179,6 +2179,17 @@ pub fn grass_tick() {
                 {
                     if crate::record_edit(wx, ly, wz, AIR) {
                         set(wx, ly, wz, AIR);
+                        // Decorating leaves drop a sapling 1 in 20 when they
+                        // decay, like manually broken leaves (minecraft.wiki/w/Leaves).
+                        if crate::world_rand() % 20 == 0 {
+                            crate::give_drop(
+                                wx * crate::BLOCK + crate::BLOCK / 2,
+                                ly * crate::BLOCK + crate::BLOCK / 4,
+                                wz * crate::BLOCK + crate::BLOCK / 2,
+                                crate::SAPLING,
+                                crate::world_rand(),
+                            );
+                        }
                     }
                 }
                 continue;
