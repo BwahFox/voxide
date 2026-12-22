@@ -98,8 +98,9 @@ Implemented on the PC port:
   wood trunk remains nearby.
 - Fences block jumps for players, mobs and drops (two-block collision column).
 - Diagonal stair-step lines of one block (horizontal and 3D) are one edit
-  record, saved in VOXS v23; adjacent doors are placed facing opposite
-  directions to form double doors.
+  record, saved in VOXS v23; adjacent same-wall doors share their facing and
+  get mirrored hinge sides so they form real double doors (each leaf opens
+  independently).
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
   mob/wolf/dragon save state and day/night clock.
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
