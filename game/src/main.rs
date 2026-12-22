@@ -4573,10 +4573,8 @@ fn reset_session() {
 /// the title frame counter is honest player-timing entropy on hardware with no
 /// RTC), or None for plain START into the default world.
 /// One step of bar-time world building: recentre the ring on the spawn,
-/// then a burst of gen/mesh slices. Also carves the spawn pocket the moment
-/// the spawn chunk publishes (before its first mesh, so the carve is free).
-/// Returns the remaining backlog.
-fn menu_world_pump(pocket_done: &mut bool) -> u32 {
+/// then a burst of gen/mesh slices. Returns the remaining backlog.
+fn menu_world_pump() -> u32 {
     let (sbx, sbz) = unsafe { (WORLD_BX, WORLD_BZ) };
     world::recenter(sbx, sbz);
     // Two bursts of the game's own streaming entry point, NOT a hand-rolled
@@ -4588,10 +4586,6 @@ fn menu_world_pump(pocket_done: &mut bool) -> u32 {
     // ring is missing and next to nothing once it is complete.
     advance_streaming(false);
     advance_streaming(false);
-    if !*pocket_done && world::column_loaded(sbx, sbz) {
-        world::carve_spawn_pocket(sbx, sbz);
-        *pocket_done = true;
-    }
     let (n, f) = world::stream_backlog();
     n + f
 }
@@ -4605,14 +4599,13 @@ fn menu_world_pump(pocket_done: &mut bool) -> u32 {
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
 fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
-    let mut pocket_done = false;
     // The world loads FIRST, behind the plain bar, and the menu appears over a
     // COMPLETE vista. The previous design assembled the world behind the live
     // menu, which read nicely in still captures -- and made every menu frame
     // pay burst-tier streaming on real hardware, where it crawled. First
     // pad-in-hand test caught it in seconds; the bar takes a moment and then
     // the menu is one cheap static scene.
-    finish_world_gen(fb, font, &mut pocket_done);
+    finish_world_gen(fb, font);
     if PROFILE_SKIP_TITLE || POSE_TEST {
         return;
     }
@@ -4733,8 +4726,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                         RESPAWN_BX = bx;
                         RESPAWN_BZ = bz;
                     }
-                    pocket_done = false;
-                    finish_world_gen(fb, font, &mut pocket_done);
+                    finish_world_gen(fb, font);
                     sfx::confirm();
                     return;
                 }
@@ -4843,17 +4835,17 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
 /// mashed at frame zero) it is the old boot bar.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
-fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas, pocket_done: &mut bool) {
+fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas) {
     loading::set_kind(loading::Kind::Generate);
-    let total = menu_world_pump(pocket_done) as usize;
+    let total = menu_world_pump() as usize;
     // A defensive ceiling: the full boot is ~150 pump steps, so thousands of
     // steps with no progress means the streaming machine is wedged -- show
     // the world as-is rather than freezing on the bar forever.
     let mut stalled = 0u32;
     let mut last_left = usize::MAX;
     loop {
-        let left = menu_world_pump(pocket_done) as usize;
-        if left == 0 && *pocket_done {
+        let left = menu_world_pump() as usize;
+        if left == 0 {
             finish_loading(fb, font);
             return;
         }
@@ -6625,10 +6617,9 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     mob::leave_dimension();
     clear_world_entities();
     enter_dimension(to, nx, nz, fb, font);
-    // The ring generator digs its arrival pocket raw, after replaying the
-    // edit log, so it erased whatever the player had built there, the linked
-    // portal you came back to included. Put the edits back over it, as a load
-    // does.
+    // The regenerated ring starts from terrain; put the edit log back over it
+    // so whatever the player built at the destination (the linked portal you
+    // came back to included) survives, as a load does.
     save::apply_edits();
     // Land on solid ground, and carve out a return portal so you are never
     // stranded: Java builds one for you too.
@@ -6650,12 +6641,8 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
 /// Its blocks go in the edit log, like blocks the player placed: raw-set
 /// alone, the portal was not in the save and vanished when its chunk
 /// regenerated, which left no way home from the Inferno. Only real changes
-/// are logged, so an arrival costs a few dozen of the log's 1024 entries
-/// rather than 166, with one exception: the arrival pocket was already dug by
-/// the ring generator (world::sync_init, raw and unlogged), so "already air"
-/// says nothing about what regenerates there. The walk-in space in front of
-/// and behind the sheet is logged as air whatever it holds now, so the portal
-/// can always be stepped into.
+/// are logged, so an arrival costs only the portal and walk-in cells; the
+/// surrounding terrain is left alone instead of carving an arrival pocket.
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 fn build_return_portal(bx: i32, by: i32, bz: i32) {
@@ -6671,10 +6658,12 @@ fn build_return_portal(bx: i32, by: i32, bz: i32) {
         while dz <= 2 {
             put(bx + dx, by - 1, bz + dz, OBSIDIAN, false); // standing pad
             let walk_in = (0..=1).contains(&dx) && dz != 0;
-            let mut h = 0;
-            while h < 4 {
-                put(bx + dx, by + h, bz + dz, AIR, walk_in && h < 3);
-                h += 1;
+            if walk_in {
+                let mut h = 0;
+                while h < 3 {
+                    put(bx + dx, by + h, bz + dz, AIR, true);
+                    h += 1;
+                }
             }
             dz += 1;
         }
