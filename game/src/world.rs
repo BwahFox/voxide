@@ -2167,7 +2167,16 @@ pub fn grass_tick() {
             let wz = CHUNKS[s].cz * CW + lz;
             if cur == LEAVES {
                 // Leaves far from any trunk slowly decay once their tree is gone.
-                if crate::world_rand() % 20 == 0 && !has_wood_nearby(wx, ly, wz) {
+                // Never decide that from an unloaded chunk edge: its trunk is
+                // there, just not resident, and decaying those leaves used to
+                // fill the edit store with AIR edits as chunks streamed by.
+                if crate::world_rand() % 20 == 0
+                    && column_loaded(wx - 2, wz - 2)
+                    && column_loaded(wx + 2, wz - 2)
+                    && column_loaded(wx - 2, wz + 2)
+                    && column_loaded(wx + 2, wz + 2)
+                    && !has_wood_nearby(wx, ly, wz)
+                {
                     if crate::record_edit(wx, ly, wz, AIR) {
                         set(wx, ly, wz, AIR);
                     }

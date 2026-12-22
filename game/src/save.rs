@@ -461,6 +461,7 @@ const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
 /// Where a layout version keeps its sections.
 #[derive(Copy, Clone)]
 struct Layout {
+    version: u16,
     extras: bool,
     /// Byte 6 holds the player's dimension.
     dim: bool,
@@ -509,6 +510,7 @@ const fn layout(version: u16) -> Layout {
         + if version >= 17 { NAME_BYTES } else { 0 }
         + if version >= 18 { 1 } else { 0 };
     Layout {
+        version,
         extras,
         dim: version >= 5,
         flags: version >= 6,
@@ -965,7 +967,7 @@ fn check_region(buf: &[u8], region: u8) -> bool {
 fn read_region(buf: &[u8]) {
     unsafe {
         EDITS.clear();
-        if EDITS.read_packed(&buf[REGION_HDR..], bstate::migrate).is_none() {
+        if EDITS.read_packed_direct(&buf[REGION_HDR..], bstate::migrate).is_none() {
             EDITS.clear();
         }
     }
@@ -1643,7 +1645,11 @@ fn read_contents(buf: &[u8], l: Layout) {
             EDITS.clear();
             // Checked whole above, so this fills the store or something is badly wrong.
             let read = if l.packed {
-                EDITS.read_packed(&buf[off..], bstate::migrate)
+                if l.version >= 22 {
+                    EDITS.read_packed_direct(&buf[off..], bstate::migrate)
+                } else {
+                    EDITS.read_packed(&buf[off..], bstate::migrate)
+                }
             } else {
                 EDITS.read_card(&buf[off..], bstate::migrate)
             };

@@ -2091,6 +2091,21 @@ impl Edits {
         false
     }
 
+    /// Append a record from a canonical v22+ packed save. The writer emits
+    /// the already-disjoint, already-merged store in key order, so loading
+    /// each record straight into its sorted slot avoids the O(records^2)
+    /// overlap and neighbour-merge scans that old/crafted shapes need.
+    #[inline(never)]
+    #[optimize(size)]
+    fn load_direct(&mut self, dim: u8, r: &Rec) -> bool {
+        if dim > 2 || !encodable(r) || !self.placement_fits(dim, None, &[*r]) {
+            return false;
+        }
+        let pos = self.lower_bound_rec(dim, r);
+        self.insert_raw(dim, pos, r);
+        true
+    }
+
     /// Insert a box or line read from a card. Disjoint shapes go in as one
     /// record and merge with neighbours; overlapping shapes fall back to
     /// cell-by-cell last-write-wins, matching the old reader.
@@ -2292,6 +2307,7 @@ impl Edits {
         src: &[u8],
         mut edits: Option<&mut Edits>,
         fix: fn(u8) -> u8,
+        direct: bool,
     ) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -2364,7 +2380,12 @@ impl Edits {
                                 blk: fix(rec.blk),
                                 ..rec
                             };
-                            if !e.load_line(dim, rec) {
+                            let ok = if direct {
+                                e.load_direct(dim, &rec)
+                            } else {
+                                e.load_line(dim, rec)
+                            };
+                            if !ok {
                                 return None;
                             }
                         }
@@ -2396,7 +2417,12 @@ impl Edits {
                                 blk: fix(rec.blk),
                                 ..rec
                             };
-                            if !e.load_box(dim, rec) {
+                            let ok = if direct {
+                                e.load_direct(dim, &rec)
+                            } else {
+                                e.load_box(dim, rec)
+                            };
+                            if !ok {
                                 return None;
                             }
                         }
@@ -2408,20 +2434,44 @@ impl Edits {
                     if first + len > 64 * 256 {
                         return None;
                     }
-                    let mut idx = first;
-                    while idx < first + len {
-                        let x = cx * 16 + (idx & 15) as i32;
-                        let z = cz * 16 + ((idx >> 4) & 15) as i32;
-                        if x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
+                    if direct {
+                        let x0 = cx * 16 + (first & 15) as i32;
+                        let z0 = cz * 16 + ((first >> 4) & 15) as i32;
+                        let y0 = (first >> 8) as i32;
+                        let rec = Rec {
+                            x0,
+                            z0,
+                            x1: x0 + len as i32 - 1,
+                            z1: z0,
+                            y0,
+                            y1: y0,
+                            blk: fix(b),
+                            line: false,
+                        };
+                        if x0 > WORLD_MAX || x0 + len as i32 - 1 < WORLD_MIN {
                             return None;
                         }
                         if let Some(e) = edits.as_deref_mut() {
-                            let b = fix(b);
-                            if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                            if !e.load_direct(dim, &rec) {
                                 return None;
                             }
                         }
-                        idx += 1;
+                    } else {
+                        let mut idx = first;
+                        while idx < first + len {
+                            let x = cx * 16 + (idx & 15) as i32;
+                            let z = cz * 16 + ((idx >> 4) & 15) as i32;
+                            if x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
+                                return None;
+                            }
+                            if let Some(e) = edits.as_deref_mut() {
+                                let b = fix(b);
+                                if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                                    return None;
+                                }
+                            }
+                            idx += 1;
+                        }
                     }
                 } else if tag & BOX != 0 {
                     let lo = tag & !BOX;
@@ -2453,7 +2503,12 @@ impl Edits {
                             blk: fix(rec.blk),
                             ..rec
                         };
-                        if !e.load_box(dim, rec) {
+                        let ok = if direct {
+                            e.load_direct(dim, &rec)
+                        } else {
+                            e.load_box(dim, rec)
+                        };
+                        if !ok {
                             return None;
                         }
                     }
@@ -2470,7 +2525,17 @@ impl Edits {
                     }
                     if let Some(e) = edits.as_deref_mut() {
                         let b = fix(b);
-                        if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                        let ok = if direct {
+                            let y = (idx >> 8) as i32;
+                            let rec = Rec {
+                                x0: x, z0: z, x1: x, z1: z,
+                                y0: y, y1: y, blk: b, line: false,
+                            };
+                            e.load_direct(dim, &rec)
+                        } else {
+                            e.record(dim, x, (idx >> 8) as i32, z, b)
+                        };
+                        if !ok {
                             return None;
                         }
                     }
@@ -2486,14 +2551,23 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn validate_packed(src: &[u8]) -> Option<usize> {
-        Self::walk_packed(src, None, |b| b)
+        Self::walk_packed(src, None, |b| b, false)
     }
 
-    /// `read_card` for the packed layout.
+    /// `read_card` for the packed layout (merges old/legacy records).
     #[inline(never)]
     #[optimize(size)]
     pub fn read_packed(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
-        Self::walk_packed(src, Some(self), fix)
+        Self::walk_packed(src, Some(self), fix, false)
+    }
+
+    /// Fast reader for canonical v22+ packed saves. The card writer stores
+    /// disjoint, merged shapes in sorted key order, so each one appends
+    /// straight into the table without the merge/overlap scans.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn read_packed_direct(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
+        Self::walk_packed(src, Some(self), fix, true)
     }
 }
 
@@ -3172,6 +3246,41 @@ mod tests {
             let want = if (16..18).contains(&i) { None } else { Some(3) };
             assert_eq!(e2.get(0, i, 9, i), want, "cell {i}");
         }
+    }
+
+    #[test]
+    fn direct_packed_load_matches_the_full_reader() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..300i32 {
+            let b = 1 + (i % 90) as u8;
+            match i % 4 {
+                0 => { e.record(0, i * 5 % 300 - 150, i % 50, i * 7 % 300 - 150, b); }
+                1 => { e.record(1, i * 3 % 120 - 60, i % 40, i * 11 % 120 - 60, b); }
+                2 => { e.record(2, i % 20, i % 30, i % 20, b); }
+                _ => {
+                    for k in 0..8 {
+                        e.record(0, i + k, 10, i, b);
+                    }
+                }
+            }
+        }
+        // A diagonal line record too.
+        for k in 0..16 {
+            e.record(0, k - 8, 20, k - 8, 7);
+        }
+        e.set_protected(0, 2, 2, true);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        let mut a = Box::new(Edits::new());
+        assert_eq!(a.read_packed(&buf[..n], |b| b), Some(n));
+        let mut b = Box::new(Edits::new());
+        assert_eq!(b.read_packed_direct(&buf[..n], |b| b), Some(n));
+        assert_eq!(b.len(), e.len());
+        assert_eq!(b.chunks(), e.chunks());
+        assert!(b.is_protected(0, 2, 2));
+        e.for_each(|d, x, y, z, blk| {
+            assert_eq!(b.get(d, x, y, z), Some(blk), "at {d} {x} {y} {z}");
+        });
     }
 
     #[test]
