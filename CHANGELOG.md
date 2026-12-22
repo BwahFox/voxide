@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.3 (unreleased)
+## 0.7.3 | 2026-12-22
 
 - Tamed wolves can sit. Using L2 (PS1) / right-click (PC) on a tamed wolf with a non-food item toggles sit/stand; holding raw meat or cooked meat still heals a hurt wolf instead. A sitting wolf stays put (no following, teleporting, chasing or biting), renders as a low legless loaf, and plays nicely with the existing pack AI once told to follow again. Wild wolves are still tamed by using a bone on them, and both tame and sit/stand now show a brief message on PS1 and PC.
 - Sitting is saved in the old unused byte of the 16-byte wolf save record, so VOXS stays v23 and existing v1-v23 saves still load (old saves read as standing). Older 0.7.2/0.7.1 clients still read these saves, simply ignoring the sit bit.

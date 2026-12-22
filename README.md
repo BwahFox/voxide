@@ -352,7 +352,7 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased 0.7.3**: tamed wolves can sit and stand with L2 / right-click
+**0.7.3**: tamed wolves can sit and stand with L2 / right-click
 (use a non-food item; meat still heals), stay put while sitting, and keep their
 sitting state across save/load. Wild wolves are tamed by using a bone on them.
 Decorating leaves that decay now roll the same 1-in-20 sapling drop as leaves

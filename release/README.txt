@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.7.2
+VoXide Deluxe (PSX)  -  v0.7.3
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,20 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.7.2:
+New in v0.7.3:
+- Tamed wolves can sit: L2 on PS1 / right-click on PC with a non-food item
+  toggles sit/follow (meat still heals). Sitting wolves stay put, do not
+  follow, teleport, chase or bite, and render as a low loaf. Wild wolves are
+  tamed by using a bone on them; tame/sit show a brief message. The sit flag
+  uses the old unused wolf-record pad byte, so saves stay VOXS v23 and older
+  clients still read them (standing).
+- Saplings grown into trees now log every trunk and leaf cell as edits, so
+  reloading keeps the full tree instead of just the base stump.
+- Decorating leaves that decay now roll the same 1-in-20 sapling drop as
+  leaves broken by hand.
+- Refreshed PGO layout leaves 8,248 B free in the shipping PS1 link.
+
+Includes the v0.7.2 additions:
 - AIR edit coalescing on save/load: leaf decay and breaking placed leaves in
   random order left dozens of fragmented AIR boxes; saving or loading now
   re-boxes AIR overrides into maximal cuboids (never increasing the record
