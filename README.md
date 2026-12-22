@@ -347,6 +347,10 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**Unreleased 0.7.1**: diagonal lines of one block are one edit record (horizontal
+and 3D), saved in VOXS v23 with older saves still loading; double doors placed
+side by side face opposite directions. See the changelog for details.
+
 **0.7.0**: R3 pick-block, death coordinates and cheat return,
 world-list metadata and last-world selection, unsaved-change guard, coordinates
 option outside cheats, vertical look speed, toggle sprint/sneak, hold Select

@@ -32,7 +32,7 @@ const MAGIC_V1: [u8; 4] = *b"MCPX";
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 22;
+const VERSION: u16 = 23;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -143,6 +143,9 @@ const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 too
 // Version 22 stores world-coordinate edit boxes (edits.rs): chunk-local
 // single/run/box records plus a 6-byte world box record. Version 21 local boxes
 // still load, and old versions are rejected by their version field.
+// Version 23 adds diagonal line records in the same 6-byte world record (a
+// payload top nibble of 0xF marks start/direction/length; boxes stay as v22).
+// Older versions 1..22 (except 14/15) still load.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;

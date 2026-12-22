@@ -1,19 +1,20 @@
 //! The player's edits to the world: what differs from the seeded terrain.
 //!
-//! Edits are stored as disjoint axis-aligned boxes in world coordinates, one
-//! record per box. A wall, floor, line or cuboid that crosses chunk borders
-//! stays one record. The edit limit is still exactly `CAP = 4096` records; the
-//! record encoding is 8 bytes (two u32 words) so that a box can cover up to 128
-//! blocks (8 chunks) per horizontal axis and world coordinates span
-//! -16384..=16383 blocks.
+//! Edits are stored as disjoint axis-aligned boxes plus straight diagonal line
+//! runs in world coordinates, one record per shape. A wall, floor, line or
+//! cuboid that crosses chunk borders stays one record; a straight stair-step
+//! diagonal of one block (horizontal or 3D) is also one record. The edit limit
+//! is still exactly `CAP = 4096` records; the record encoding is 8 bytes (two
+//! u32 words) plus one line flag byte per record.
 //!
 //! Records are grouped in RAM by dimension and sorted by home chunk (the
-//! chunk holding the box's minimum corner), then by minimum cell. Lookups use
-//! that order to scan only home chunks whose boxes can reach the target.
+//! chunk holding the shape's start cell), then by start cell. Lookups use that
+//! order to scan only home chunks whose shapes can reach the target.
 //!
-//! The card layout is VOXS v22. It keeps the old chunk-grouped packed section
-//! (single cells 3 B, x-runs 4 B, chunk-local boxes 5 B) and adds a 6 B
-//! world-box record. Old v15-v21 packed saves still load.
+//! The card layout is VOXS v23. It keeps the chunk-grouped packed section
+//! (single cells 3 B, x-runs 4 B, chunk-local boxes 5 B, world box 6 B) and
+//! encodes a diagonal line in the 6 B world-box record with the top nibble of
+//! its 24-bit payload set to 0xF. Older v15-v22 packed saves still load.
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
@@ -28,8 +29,23 @@ pub const CHUNK_REC: usize = 7;
 pub const EDIT_REC: usize = 3;
 /// A chunk-local box record on the packed card: tag u16, block u8, max cell u16.
 pub const BOX_REC: usize = 5;
-/// A world-coordinate box record: tag u16, block u8, extents/y1 u24.
+/// A world-coordinate box/line record: tag u16, block u8, payload u24.
 pub const WORLD_BOX_REC: usize = 6;
+/// Top nibble of a world record's payload marking a diagonal line (v23).
+const LINE_MARK: u32 = 0xF;
+/// Number of straight diagonal directions a line can take (canonical order).
+const LINE_DIRS: [(i32, i32, i32); 10] = [
+    (1, 0, 1),
+    (1, 0, -1),
+    (1, 1, 0),
+    (1, -1, 0),
+    (1, 1, 1),
+    (1, 1, -1),
+    (1, -1, 1),
+    (1, -1, -1),
+    (0, 1, 1),
+    (0, -1, 1),
+];
 /// Top bits of a packed record's cell tag: a run of cells, a local box, or a
 /// world box (both bits set).
 const RUN: u16 = 0x8000;
@@ -42,10 +58,11 @@ const PROTECTED: u16 = 0x8000;
 /// from -16384 gives -16384..=16383; a box's max corner is clamped to 16383.
 const WORLD_MIN: i32 = -16384;
 const WORLD_MAX: i32 = 16383;
-/// Largest extent (max - min) a box can hold on either horizontal axis.
+/// Largest extent (max - min) a box/line can hold on either horizontal axis.
 const MAX_EXT: i32 = 127;
 
-/// One decoded box. Coordinates are inclusive world block cells.
+/// One decoded box or diagonal line. Coordinates are inclusive world block
+/// cells; for a line `(x0,y0,z0)..(x1,y1,z1)` are its canonical endpoints.
 #[derive(Copy, Clone)]
 struct Rec {
     x0: i32,
@@ -55,6 +72,7 @@ struct Rec {
     y0: i32,
     y1: i32,
     blk: u8,
+    line: bool,
 }
 
 const EMPTY_REC: Rec = Rec {
@@ -65,6 +83,7 @@ const EMPTY_REC: Rec = Rec {
     y0: 0,
     y1: 0,
     blk: 0,
+    line: false,
 };
 
 pub struct Edits {
@@ -74,6 +93,8 @@ pub struct Edits {
     // x0/z0 are offset by -WORLD_MIN (-16384), ex/ez are extent 0..127.
     lo: [u32; CAP],
     hi: [u32; CAP],
+    /// Per-record shape flag: 1 = diagonal line, 0 = axis-aligned box.
+    line: [u8; CAP],
     // Records are ordered dim 0, dim 1, dim 2; dim is implicit from these
     // counts. Within a dimension they are sorted by the key
     // (home_cx, home_cz, x0, z0, y0).
@@ -106,7 +127,51 @@ fn decode(c: u16) -> (usize, usize, usize) {
 }
 
 #[inline]
+fn line_step(r: &Rec) -> (i32, i32, i32) {
+    (
+        (r.x1 - r.x0).signum(),
+        (r.y1 - r.y0).signum(),
+        (r.z1 - r.z0).signum(),
+    )
+}
+
+#[inline]
+fn line_len(r: &Rec) -> usize {
+    let dx = (r.x1 - r.x0).abs();
+    let dy = (r.y1 - r.y0).abs();
+    let dz = (r.z1 - r.z0).abs();
+    dx.max(dy).max(dz) as usize + 1
+}
+
+#[inline]
+fn line_dir_len(r: &Rec) -> (usize, i32) {
+    let (sx, sy, sz) = line_step(r);
+    let n = line_len(r) as i32;
+    let mut i = 0;
+    while i < LINE_DIRS.len() {
+        if LINE_DIRS[i] == (sx, sy, sz) {
+            return (i, n);
+        }
+        i += 1;
+    }
+    (0, n)
+}
+
+#[inline]
+fn bbox(r: &Rec) -> (i32, i32, i32, i32) {
+    (
+        r.x0.min(r.x1),
+        r.x0.max(r.x1),
+        r.z0.min(r.z1),
+        r.z0.max(r.z1),
+    )
+}
+
+#[inline]
 fn volume(r: &Rec) -> usize {
+    if r.line {
+        return line_len(r);
+    }
     if r.x0 > r.x1 || r.y0 > r.y1 || r.z0 > r.z1 {
         return 0;
     }
@@ -117,6 +182,52 @@ fn volume(r: &Rec) -> usize {
 
 #[inline]
 fn encodable(r: &Rec) -> bool {
+    if r.line {
+        let (sx, sy, sz) = line_step(r);
+        let ax = (r.x1 - r.x0).abs();
+        let ay = (r.y1 - r.y0).abs();
+        let az = (r.z1 - r.z0).abs();
+        let m = ax.max(ay).max(az);
+        let nonzero = (sx != 0) as u8 + (sy != 0) as u8 + (sz != 0) as u8;
+        if nonzero < 2 || m < 1 || m > MAX_EXT {
+            return false;
+        }
+        if (ax != 0 && ax != m) || (ay != 0 && ay != m) || (az != 0 && az != m) {
+            return false;
+        }
+        // Canonical endpoints: smaller x if x changes, else smaller z.
+        if r.x0 != r.x1 {
+            if r.x0 >= r.x1 {
+                return false;
+            }
+        } else if r.z0 >= r.z1 {
+            return false;
+        }
+        let mut found = false;
+        let mut i = 0;
+        while i < LINE_DIRS.len() {
+            if LINE_DIRS[i] == (sx, sy, sz) {
+                found = true;
+                break;
+            }
+            i += 1;
+        }
+        if !found {
+            return false;
+        }
+        let x0 = r.x0.min(r.x1);
+        let x1 = r.x0.max(r.x1);
+        let z0 = r.z0.min(r.z1);
+        let z1 = r.z0.max(r.z1);
+        return x0 >= WORLD_MIN
+            && z0 >= WORLD_MIN
+            && x1 <= WORLD_MAX
+            && z1 <= WORLD_MAX
+            && r.y0 >= 0
+            && r.y0 < 64
+            && r.y1 >= 0
+            && r.y1 < 64;
+    }
     r.x0 >= WORLD_MIN
         && r.z0 >= WORLD_MIN
         && r.x1 <= WORLD_MAX
@@ -142,19 +253,250 @@ fn same_home(r: &Rec, hcx: i32, hcz: i32) -> bool {
 
 #[inline]
 fn contains(r: &Rec, x: i32, y: i32, z: i32) -> bool {
-    x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 && z >= r.z0 && z <= r.z1
+    if !r.line {
+        return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 && z >= r.z0 && z <= r.z1;
+    }
+    let (sx, sy, sz) = line_step(r);
+    let m = (line_len(r) - 1) as i32;
+    let t = if sx != 0 {
+        (x - r.x0) * sx
+    } else if sz != 0 {
+        (z - r.z0) * sz
+    } else {
+        (y - r.y0) * sy
+    };
+    t >= 0
+        && t <= m
+        && x == r.x0 + sx * t
+        && y == r.y0 + sy * t
+        && z == r.z0 + sz * t
+}
+
+/// A cell on a diagonal line at step index `t`, or on a box (unused).
+#[inline]
+fn line_cell(r: &Rec, t: i32) -> (i32, i32, i32) {
+    let (sx, sy, sz) = line_step(r);
+    (r.x0 + sx * t, r.y0 + sy * t, r.z0 + sz * t)
+}
+
+/// A straight diagonal line of two cells, canonical by start (x then z).
+#[inline]
+fn line_from_cells(
+    ax: i32,
+    ay: i32,
+    az: i32,
+    bx: i32,
+    by: i32,
+    bz: i32,
+    blk: u8,
+) -> Option<Rec> {
+    let (x0, y0, z0, x1, y1, z1) = if (ax, az) <= (bx, bz) {
+        (ax, ay, az, bx, by, bz)
+    } else {
+        (bx, by, bz, ax, ay, az)
+    };
+    let r = Rec {
+        x0,
+        z0,
+        x1,
+        z1,
+        y0,
+        y1,
+        blk,
+        line: true,
+    };
+    if encodable(&r) {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// Extend a diagonal line by one endpoint cell, if that cell is exactly one
+/// step beyond either end and the result is encodable.
+#[inline]
+fn extend_line_with_cell(r: &Rec, x: i32, y: i32, z: i32, blk: u8) -> Option<Rec> {
+    if !r.line || r.blk != blk {
+        return None;
+    }
+    let (sx, sy, sz) = line_step(r);
+    let u = if x == r.x0 - sx && y == r.y0 - sy && z == r.z0 - sz {
+        Rec {
+            x0: x,
+            z0: z,
+            x1: r.x1,
+            z1: r.z1,
+            y0: y,
+            y1: r.y1,
+            blk,
+            line: true,
+        }
+    } else if x == r.x1 + sx && y == r.y1 + sy && z == r.z1 + sz {
+        Rec {
+            x0: r.x0,
+            z0: r.z0,
+            x1: x,
+            z1: z,
+            y0: r.y0,
+            y1: y,
+            blk,
+            line: true,
+        }
+    } else {
+        return None;
+    };
+    if encodable(&u) {
+        Some(u)
+    } else {
+        None
+    }
+}
+
+/// Merge two collinear adjacent lines of the same block and direction.
+#[inline]
+fn union_lines(a: &Rec, b: &Rec) -> Option<Rec> {
+    if !a.line || !b.line || a.blk != b.blk || line_step(a) != line_step(b) {
+        return None;
+    }
+    let (sx, _, _) = line_step(a);
+    let (x0, y0, z0, x1, y1, z1) = if sx != 0 {
+        if a.x0 <= b.x0 {
+            (a.x0, a.y0, a.z0, b.x1, b.y1, b.z1)
+        } else {
+            (b.x0, b.y0, b.z0, a.x1, a.y1, a.z1)
+        }
+    } else if a.z0 <= b.z0 {
+        (a.x0, a.y0, a.z0, b.x1, b.y1, b.z1)
+    } else {
+        (b.x0, b.y0, b.z0, a.x1, a.y1, a.z1)
+    };
+    let u = Rec {
+        x0,
+        z0,
+        x1,
+        z1,
+        y0,
+        y1,
+        blk: a.blk,
+        line: true,
+    };
+    if encodable(&u) && volume(&u) == volume(a) + volume(b) {
+        Some(u)
+    } else {
+        None
+    }
+}
+
+/// Do two stored shapes share any cell? Boxes and lines are both handled.
+#[inline]
+fn shapes_intersect(a: &Rec, b: &Rec) -> bool {
+    let (ax0, ax1, az0, az1) = bbox(a);
+    let (bx0, bx1, bz0, bz1) = bbox(b);
+    let ay0 = a.y0.min(a.y1);
+    let ay1 = a.y0.max(a.y1);
+    let by0 = b.y0.min(b.y1);
+    let by1 = b.y0.max(b.y1);
+    if ax1 < bx0 || bx1 < ax0 || az1 < bz0 || bz1 < az0 || ay1 < by0 || by1 < ay0 {
+        return false;
+    }
+    if a.line {
+        let n = line_len(a) as i32;
+        let mut t = 0;
+        while t < n {
+            let (x, y, z) = line_cell(a, t);
+            if contains(b, x, y, z) {
+                return true;
+            }
+            t += 1;
+        }
+        return false;
+    }
+    if b.line {
+        let n = line_len(b) as i32;
+        let mut t = 0;
+        while t < n {
+            let (x, y, z) = line_cell(b, t);
+            if contains(a, x, y, z) {
+                return true;
+            }
+            t += 1;
+        }
+        return false;
+    }
+    true
 }
 
 #[inline]
 fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
     let x0 = cx * 16;
     let z0 = cz * 16;
-    r.x1 >= x0 && r.x0 <= x0 + 15 && r.z1 >= z0 && r.z0 <= z0 + 15
+    if !r.line {
+        return r.x1 >= x0 && r.x0 <= x0 + 15 && r.z1 >= z0 && r.z0 <= z0 + 15;
+    }
+    let (bx0, bx1, bz0, bz1) = bbox(r);
+    if bx1 < x0 || bx0 > x0 + 15 || bz1 < z0 || bz0 > z0 + 15 {
+        return false;
+    }
+    let n = line_len(r) as i32;
+    let mut t = 0;
+    while t < n {
+        let (x, _, z) = line_cell(r, t);
+        if x >= x0 && x <= x0 + 15 && z >= z0 && z <= z0 + 15 {
+            return true;
+        }
+        t += 1;
+    }
+    false
 }
 
-/// Intersection of a box with one chunk, or None.
+/// Intersection of a shape with one chunk, or None.
 #[inline]
 fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
+    if r.line {
+        let x0 = cx * 16;
+        let z0 = cz * 16;
+        let n = line_len(r) as i32;
+        let (mut first, mut last) = (i32::MAX, -1);
+        let mut t = 0;
+        while t < n {
+            let (x, _, z) = line_cell(r, t);
+            if x >= x0 && x <= x0 + 15 && z >= z0 && z <= z0 + 15 {
+                if first == i32::MAX {
+                    first = t;
+                }
+                last = t;
+            }
+            t += 1;
+        }
+        if last < first {
+            return None;
+        }
+        if first == last {
+            let (x, y, z) = line_cell(r, first);
+            return Some(Rec {
+                x0: x,
+                z0: z,
+                x1: x,
+                z1: z,
+                y0: y,
+                y1: y,
+                blk: r.blk,
+                line: false,
+            });
+        }
+        let (x0s, y0s, z0s) = line_cell(r, first);
+        let (x1s, y1s, z1s) = line_cell(r, last);
+        return Some(Rec {
+            x0: x0s,
+            z0: z0s,
+            x1: x1s,
+            z1: z1s,
+            y0: y0s,
+            y1: y1s,
+            blk: r.blk,
+            line: true,
+        });
+    }
     let x0 = r.x0.max(cx * 16);
     let x1 = r.x1.min(cx * 16 + 15);
     let z0 = r.z0.max(cz * 16);
@@ -170,14 +512,80 @@ fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
             y0: r.y0,
             y1: r.y1,
             blk: r.blk,
+            line: false,
         })
     }
 }
 
-/// Partition `r` around one cell into at most six boxes.
+/// Append one straight line segment of `len` cells starting at (x,y,z) with
+/// step (sx,sy,sz). A one-cell segment is stored as a box.
+#[inline]
+fn push_line_seg(
+    out: &mut [Rec],
+    n: &mut usize,
+    x: i32,
+    y: i32,
+    z: i32,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    len: i32,
+    blk: u8,
+) {
+    if len <= 0 {
+        return;
+    }
+    if len == 1 {
+        out[*n] = Rec {
+            x0: x,
+            z0: z,
+            x1: x,
+            z1: z,
+            y0: y,
+            y1: y,
+            blk,
+            line: false,
+        };
+    } else {
+        out[*n] = Rec {
+            x0: x,
+            z0: z,
+            x1: x + sx * (len - 1),
+            z1: z + sz * (len - 1),
+            y0: y,
+            y1: y + sy * (len - 1),
+            blk,
+            line: true,
+        };
+    }
+    *n += 1;
+}
+
+/// Partition `r` around one cell into at most six boxes (or two line pieces).
 #[inline(never)]
 #[optimize(size)]
 fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usize {
+    if r.line {
+        let n = line_len(r) as i32;
+        let (sx, sy, sz) = line_step(r);
+        let m = n - 1;
+        let t = if sx != 0 {
+            (x - r.x0) * sx
+        } else if sz != 0 {
+            (z - r.z0) * sz
+        } else {
+            (y - r.y0) * sy
+        };
+        let mut k = 0usize;
+        if t > 0 {
+            push_line_seg(out, &mut k, r.x0, r.y0, r.z0, sx, sy, sz, t, r.blk);
+        }
+        if t < m {
+            let (px, py, pz) = line_cell(r, t + 1);
+            push_line_seg(out, &mut k, px, py, pz, sx, sy, sz, m - t, r.blk);
+        }
+        return k;
+    }
     let mut n = 0usize;
     let mut push = |xa: i32, ya: i32, za: i32, xb: i32, yb: i32, zb: i32| {
         if xa <= xb && ya <= yb && za <= zb {
@@ -189,6 +597,7 @@ fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usiz
                 y0: ya,
                 y1: yb,
                 blk: r.blk,
+                line: false,
             };
             n += 1;
         }
@@ -215,10 +624,41 @@ fn split_around_rec(r: &Rec, x: i32, y: i32, z: i32, out: &mut [Rec; 6]) -> usiz
 }
 
 /// Partition `r` outside one chunk's x/z footprint. The result covers every
-/// cell of `r` not inside the chunk, in at most four boxes.
+/// cell of `r` not inside the chunk, in at most four boxes (two line pieces).
 #[inline(never)]
 #[optimize(size)]
 fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
+    if r.line {
+        let x0 = cx * 16;
+        let z0 = cz * 16;
+        let n = line_len(r) as i32;
+        let (mut first, mut last) = (i32::MAX, -1);
+        let mut t = 0;
+        while t < n {
+            let (x, _, z) = line_cell(r, t);
+            if x >= x0 && x <= x0 + 15 && z >= z0 && z <= z0 + 15 {
+                if first == i32::MAX {
+                    first = t;
+                }
+                last = t;
+            }
+            t += 1;
+        }
+        let mut k = 0usize;
+        if last < first {
+            out[0] = *r;
+            return 1;
+        }
+        let (sx, sy, sz) = line_step(r);
+        if first > 0 {
+            push_line_seg(out, &mut k, r.x0, r.y0, r.z0, sx, sy, sz, first, r.blk);
+        }
+        if last + 1 < n {
+            let (px, py, pz) = line_cell(r, last + 1);
+            push_line_seg(out, &mut k, px, py, pz, sx, sy, sz, n - 1 - last, r.blk);
+        }
+        return k;
+    }
     let cx0 = cx * 16;
     let cx1 = cx0 + 15;
     let cz0 = cz * 16;
@@ -234,6 +674,7 @@ fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
                 y0: r.y0,
                 y1: r.y1,
                 blk: r.blk,
+                line: false,
             };
             n += 1;
         }
@@ -266,6 +707,7 @@ impl Edits {
         Self {
             lo: [0; CAP],
             hi: [0; CAP],
+            line: [0; CAP],
             dim_n: [0; 3],
             n: 0,
             held_back: 0,
@@ -325,18 +767,39 @@ impl Edits {
         let x0 = (a & 0x7FFF) as i32 + WORLD_MIN;
         let z0 = ((a >> 15) & 0x7FFF) as i32 + WORLD_MIN;
         let y0 = (((a >> 30) & 3) | ((b & 0xF) << 2)) as i32;
-        let ex = ((b >> 4) & 0x7F) as i32;
-        let ez = ((b >> 11) & 0x7F) as i32;
-        let y1 = ((b >> 18) & 0x3F) as i32;
         let blk = (b >> 24) as u8;
-        Rec {
-            x0,
-            z0,
-            x1: x0 + ex,
-            z1: z0 + ez,
-            y0,
-            y1,
-            blk,
+        if self.line[i] != 0 {
+            let dir = ((b >> 4) & 0xF) as usize;
+            let len = (((b >> 8) & 0x7F) as i32) + 2;
+            let (sx, sy, sz) = if dir < LINE_DIRS.len() {
+                LINE_DIRS[dir]
+            } else {
+                (1, 0, 0)
+            };
+            Rec {
+                x0,
+                z0,
+                x1: x0 + sx * (len - 1),
+                z1: z0 + sz * (len - 1),
+                y0,
+                y1: y0 + sy * (len - 1),
+                blk,
+                line: true,
+            }
+        } else {
+            let ex = ((b >> 4) & 0x7F) as i32;
+            let ez = ((b >> 11) & 0x7F) as i32;
+            let y1 = ((b >> 18) & 0x3F) as i32;
+            Rec {
+                x0,
+                z0,
+                x1: x0 + ex,
+                z1: z0 + ez,
+                y0,
+                y1,
+                blk,
+                line: false,
+            }
         }
     }
 
@@ -344,16 +807,27 @@ impl Edits {
     fn put_rec(&mut self, i: usize, r: &Rec) {
         let xoff = (r.x0 - WORLD_MIN) as u32;
         let zoff = (r.z0 - WORLD_MIN) as u32;
-        let ex = (r.x1 - r.x0) as u32;
-        let ez = (r.z1 - r.z0) as u32;
         let y0 = r.y0 as u32;
-        let y1 = r.y1 as u32;
-        self.lo[i] = (xoff & 0x7FFF) | ((zoff & 0x7FFF) << 15) | ((y0 & 3) << 30);
-        self.hi[i] = ((y0 >> 2) & 0xF)
-            | ((ex & 0x7F) << 4)
-            | ((ez & 0x7F) << 11)
-            | ((y1 & 0x3F) << 18)
-            | ((r.blk as u32) << 24);
+        let lo = (xoff & 0x7FFF) | ((zoff & 0x7FFF) << 15) | ((y0 & 3) << 30);
+        self.lo[i] = lo;
+        if r.line {
+            let (dir, len) = line_dir_len(r);
+            self.hi[i] = ((y0 >> 2) & 0xF)
+                | ((dir as u32 & 0xF) << 4)
+                | (((len - 2) as u32 & 0x7F) << 8)
+                | ((r.blk as u32) << 24);
+            self.line[i] = 1;
+        } else {
+            let ex = (r.x1 - r.x0) as u32;
+            let ez = (r.z1 - r.z0) as u32;
+            let y1 = r.y1 as u32;
+            self.hi[i] = ((y0 >> 2) & 0xF)
+                | ((ex & 0x7F) << 4)
+                | ((ez & 0x7F) << 11)
+                | ((y1 & 0x3F) << 18)
+                | ((r.blk as u32) << 24);
+            self.line[i] = 0;
+        }
     }
 
     /// First record in `dim` whose (home_cx, home_cz) is >= (hcx, hcz).
@@ -549,6 +1023,7 @@ impl Edits {
         if pos < n {
             self.lo.copy_within(pos..n, pos + 1);
             self.hi.copy_within(pos..n, pos + 1);
+            self.line.copy_within(pos..n, pos + 1);
         }
         self.put_rec(pos, r);
         self.n = n + 1;
@@ -570,7 +1045,9 @@ impl Edits {
         if pos + 1 < n {
             self.lo.copy_within(pos + 1..n, pos);
             self.hi.copy_within(pos + 1..n, pos);
+            self.line.copy_within(pos + 1..n, pos);
         }
+        self.line[n - 1] = 0;
         self.n = n - 1;
         self.dim_n[dim as usize] -= 1;
     }
@@ -581,23 +1058,25 @@ impl Edits {
         pos
     }
 
-    /// Find the box covering a cell. Home chunks are only searched where a
-    /// box whose extent is at most MAX_EXT could have its minimum corner.
+    /// Find the box or line covering a cell. Home chunks are only searched
+    /// where a shape of extent at most MAX_EXT could have its start corner.
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
         if !(0..64).contains(&y) || x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
             return None;
         }
         let cx = x >> 4;
-        let cz = z >> 4;
         let lo_hcx = (x - MAX_EXT) >> 4;
         let lo_hcz = (z - MAX_EXT) >> 4;
+        // A line may start in a higher z chunk and run toward -z (canonical
+        // start is smaller x first, so z can be either end).
+        let hi_hcz = (z + MAX_EXT) >> 4;
         let end = self.dim_end(dim);
         let mut hcx = lo_hcx;
         while hcx <= cx {
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > cz {
+                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
                     break;
                 }
                 if contains(&r, x, y, z) {
@@ -610,26 +1089,30 @@ impl Edits {
         None
     }
 
-    /// Merge record `idx` with any adjacent same-block box whose union is a box.
+    /// Merge record `idx` with any adjacent same-block box or collinear line
+    /// whose union is one shape. Also joins a lone cell diagonally to a line.
     #[inline(never)]
     #[optimize(size)]
     fn merge_at(&mut self, dim: u8, mut idx: usize) -> usize {
         loop {
             let r = self.get_rec(idx);
-            let faces = [
-                (r.x1 + 1, r.y0, r.z0),
-                (r.x0 - 1, r.y0, r.z0),
-                (r.x0, r.y1 + 1, r.z0),
-                (r.x0, r.y0 - 1, r.z0),
-                (r.x0, r.y0, r.z1 + 1),
-                (r.x0, r.y0, r.z0 - 1),
-            ];
-            let mut found = None;
-            let mut d = 0;
-            while d < 6 {
-                let (fx, fy, fz) = faces[d];
-                d += 1;
-                if let Some(j) = self.find_box_idx(dim, fx, fy, fz) {
+            let mut found: Option<(usize, Rec)> = None;
+            if r.line {
+                let (sx, sy, sz) = line_step(&r);
+                let ends = [
+                    (r.x0 - sx, r.y0 - sy, r.z0 - sz),
+                    (r.x1 + sx, r.y1 + sy, r.z1 + sz),
+                ];
+                let mut d = 0;
+                while d < 2 && found.is_none() {
+                    let (fx, fy, fz) = ends[d];
+                    d += 1;
+                    if !(0..64).contains(&fy) {
+                        continue;
+                    }
+                    let Some(j) = self.find_box_idx(dim, fx, fy, fz) else {
+                        continue;
+                    };
                     if j == idx {
                         continue;
                     }
@@ -637,20 +1120,96 @@ impl Edits {
                     if o.blk != r.blk {
                         continue;
                     }
-                    let u = Rec {
-                        x0: r.x0.min(o.x0),
-                        z0: r.z0.min(o.z0),
-                        x1: r.x1.max(o.x1),
-                        z1: r.z1.max(o.z1),
-                        y0: r.y0.min(o.y0),
-                        y1: r.y1.max(o.y1),
-                        blk: r.blk,
+                    let u = if o.line {
+                        union_lines(&r, &o)
+                    } else if volume(&o) == 1 {
+                        extend_line_with_cell(&r, o.x0, o.y0, o.z0, r.blk)
+                    } else {
+                        None
                     };
-                    if !encodable(&u) || volume(&u) != volume(&r) + volume(&o) {
-                        continue;
+                    if let Some(u) = u {
+                        found = Some((j, u));
                     }
-                    found = Some((j, u));
-                    break;
+                }
+            } else {
+                let faces = [
+                    (r.x1 + 1, r.y0, r.z0),
+                    (r.x0 - 1, r.y0, r.z0),
+                    (r.x0, r.y1 + 1, r.z0),
+                    (r.x0, r.y0 - 1, r.z0),
+                    (r.x0, r.y0, r.z1 + 1),
+                    (r.x0, r.y0, r.z0 - 1),
+                ];
+                let mut d = 0;
+                while d < 6 {
+                    let (fx, fy, fz) = faces[d];
+                    d += 1;
+                    if let Some(j) = self.find_box_idx(dim, fx, fy, fz) {
+                        if j == idx {
+                            continue;
+                        }
+                        let o = self.get_rec(j);
+                        if o.line || o.blk != r.blk {
+                            continue;
+                        }
+                        let u = Rec {
+                            x0: r.x0.min(o.x0),
+                            z0: r.z0.min(o.z0),
+                            x1: r.x1.max(o.x1),
+                            z1: r.z1.max(o.z1),
+                            y0: r.y0.min(o.y0),
+                            y1: r.y1.max(o.y1),
+                            blk: r.blk,
+                            line: false,
+                        };
+                        if !encodable(&u) || volume(&u) != volume(&r) + volume(&o) {
+                            continue;
+                        }
+                        found = Some((j, u));
+                        break;
+                    }
+                }
+                // A lone cell joins a diagonal line (or another lone cell)
+                // into a line, so a diagonal built cell by cell is one edit.
+                if found.is_none() && volume(&r) == 1 {
+                    let (cx, cy, cz) = (r.x0, r.y0, r.z0);
+                    let mut dx = -1;
+                    while dx <= 1 && found.is_none() {
+                        let mut dy = -1;
+                        while dy <= 1 && found.is_none() {
+                            let mut dz = -1;
+                            while dz <= 1 && found.is_none() {
+                                let nz = (dx != 0) as u8 + (dy != 0) as u8 + (dz != 0) as u8;
+                                if nz >= 2 {
+                                    let nx = cx + dx;
+                                    let ny = cy + dy;
+                                    let nzc = cz + dz;
+                                    if (0..64).contains(&ny) {
+                                        if let Some(j) = self.find_box_idx(dim, nx, ny, nzc) {
+                                            if j != idx {
+                                                let o = self.get_rec(j);
+                                                if o.blk == r.blk {
+                                                    let u = if o.line {
+                                                        extend_line_with_cell(&o, cx, cy, cz, r.blk)
+                                                    } else if volume(&o) == 1 {
+                                                        line_from_cells(cx, cy, cz, o.x0, o.y0, o.z0, r.blk)
+                                                    } else {
+                                                        None
+                                                    };
+                                                    if let Some(u) = u {
+                                                        found = Some((j, u));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                dz += 1;
+                            }
+                            dy += 1;
+                        }
+                        dx += 1;
+                    }
                 }
             }
             let Some((j, u)) = found else {
@@ -661,6 +1220,54 @@ impl Edits {
             self.remove_raw(dim, lo);
             idx = self.insert_sorted(dim, &u);
         }
+    }
+
+    /// Extend an existing diagonal line (or turn a diagonally adjacent lone
+    /// cell into a line) by one cell without needing a free record slot.
+    #[inline(never)]
+    #[optimize(size)]
+    fn try_grow_line(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+        let mut dx = -1;
+        while dx <= 1 {
+            let mut dy = -1;
+            while dy <= 1 {
+                let mut dz = -1;
+                while dz <= 1 {
+                    let nz = (dx != 0) as u8 + (dy != 0) as u8 + (dz != 0) as u8;
+                    if nz >= 2 {
+                        let nx = x + dx;
+                        let ny = y + dy;
+                        let nzc = z + dz;
+                        if (0..64).contains(&ny) {
+                            if let Some(pos) = self.find_box_idx(dim, nx, ny, nzc) {
+                                let o = self.get_rec(pos);
+                                if o.blk == b {
+                                    let cand = if o.line {
+                                        extend_line_with_cell(&o, x, y, z, b)
+                                    } else if volume(&o) == 1 {
+                                        line_from_cells(x, y, z, o.x0, o.y0, o.z0, b)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(u) = cand {
+                                        if self.placement_fits(dim, Some(pos), &[u]) {
+                                            self.remove_raw(dim, pos);
+                                            let at = self.insert_sorted(dim, &u);
+                                            let _ = self.merge_at(dim, at);
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dz += 1;
+                }
+                dy += 1;
+            }
+            dx += 1;
+        }
+        false
     }
 
     /// Grow an existing same-block box by one adjacent cell, when their union
@@ -688,7 +1295,7 @@ impl Edits {
                 continue;
             };
             let r = self.get_rec(pos);
-            if r.blk != b {
+            if r.line || r.blk != b {
                 continue;
             }
             let u = Rec {
@@ -699,6 +1306,7 @@ impl Edits {
                 y0: r.y0.min(y),
                 y1: r.y1.max(y),
                 blk: b,
+                line: false,
             };
             if !encodable(&u) || volume(&u) != volume(&r) + 1 {
                 continue;
@@ -729,10 +1337,11 @@ impl Edits {
             x0: x,
             z0: z,
             x1: x,
-            z1: z,
+            z1: x,
             y0: y,
             y1: y,
             blk: r.blk,
+            line: false,
         };
         let mut adds = [EMPTY_REC; 7];
         let mut i = 0;
@@ -774,6 +1383,7 @@ impl Edits {
                 y0: y,
                 y1: y,
                 blk: b,
+                line: false,
             };
             let mut adds = [EMPTY_REC; 7];
             let mut i = 0;
@@ -798,6 +1408,9 @@ impl Edits {
         if self.try_grow_box(dim, x, y, z, b) {
             return true;
         }
+        if self.try_grow_line(dim, x, y, z, b) {
+            return true;
+        }
         let cell = Rec {
             x0: x,
             z0: z,
@@ -806,6 +1419,7 @@ impl Edits {
             y0: y,
             y1: y,
             blk: b,
+            line: false,
         };
         if !self.placement_fits(dim, None, &[cell]) {
             return false;
@@ -856,26 +1470,44 @@ impl Edits {
             let total = volume(&c);
             let mut matched = 0usize;
             let mut first: Option<(i32, i32, i32)> = None;
-            let mut y = c.y0;
-            while y <= c.y1 {
-                let mut z = c.z0;
-                while z <= c.z1 {
-                    let mut x = c.x0;
-                    while x <= c.x1 {
-                        let lx = (x - cx * 16) as usize;
-                        let lz = (z - cz * 16) as usize;
-                        let idx = encode(lx, y as usize, lz);
-                        if !keep(idx, r.blk) {
-                            matched += 1;
-                            if first.is_none() {
-                                first = Some((x, y, z));
-                            }
+            if c.line {
+                let n = line_len(&c) as i32;
+                let mut t = 0;
+                while t < n {
+                    let (x, y, z) = line_cell(&c, t);
+                    let lx = (x - cx * 16) as usize;
+                    let lz = (z - cz * 16) as usize;
+                    let idx = encode(lx, y as usize, lz);
+                    if !keep(idx, r.blk) {
+                        matched += 1;
+                        if first.is_none() {
+                            first = Some((x, y, z));
                         }
-                        x += 1;
                     }
-                    z += 1;
+                    t += 1;
                 }
-                y += 1;
+            } else {
+                let mut y = c.y0;
+                while y <= c.y1 {
+                    let mut z = c.z0;
+                    while z <= c.z1 {
+                        let mut x = c.x0;
+                        while x <= c.x1 {
+                            let lx = (x - cx * 16) as usize;
+                            let lz = (z - cz * 16) as usize;
+                            let idx = encode(lx, y as usize, lz);
+                            if !keep(idx, r.blk) {
+                                matched += 1;
+                                if first.is_none() {
+                                    first = Some((x, y, z));
+                                }
+                            }
+                            x += 1;
+                        }
+                        z += 1;
+                    }
+                    y += 1;
+                }
             }
             if matched == 0 {
                 i += 1;
@@ -922,12 +1554,13 @@ impl Edits {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
         let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
+        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > cz {
+                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
                     break;
                 }
                 if overlaps_chunk(&r, cx, cz) {
@@ -946,12 +1579,13 @@ impl Edits {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
         let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
+        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > cz {
+                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
                     break;
                 }
                 if overlaps_chunk(&r, cx, cz) {
@@ -1110,32 +1744,48 @@ impl Edits {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
         let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
+        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > cz {
+                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
                     break;
                 }
                 if let Some(c) = clipped_to_chunk(&r, cx, cz) {
-                    let mut y = c.y0;
-                    while y <= c.y1 {
-                        let mut z = c.z0;
-                        while z <= c.z1 {
-                            let mut x = c.x0;
-                            while x <= c.x1 {
-                                f(
-                                    (x - cx * 16) as usize,
-                                    y as usize,
-                                    (z - cz * 16) as usize,
-                                    r.blk,
-                                );
-                                x += 1;
-                            }
-                            z += 1;
+                    if c.line {
+                        let n = line_len(&c) as i32;
+                        let mut t = 0;
+                        while t < n {
+                            let (x, y, z) = line_cell(&c, t);
+                            f(
+                                (x - cx * 16) as usize,
+                                y as usize,
+                                (z - cz * 16) as usize,
+                                r.blk,
+                            );
+                            t += 1;
                         }
-                        y += 1;
+                    } else {
+                        let mut y = c.y0;
+                        while y <= c.y1 {
+                            let mut z = c.z0;
+                            while z <= c.z1 {
+                                let mut x = c.x0;
+                                while x <= c.x1 {
+                                    f(
+                                        (x - cx * 16) as usize,
+                                        y as usize,
+                                        (z - cz * 16) as usize,
+                                        r.blk,
+                                    );
+                                    x += 1;
+                                }
+                                z += 1;
+                            }
+                            y += 1;
+                        }
                     }
                 }
                 i += 1;
@@ -1194,18 +1844,28 @@ impl Edits {
             let end = self.dim_end(dim);
             while i < end {
                 let r = self.get_rec(i);
-                let mut y = r.y0;
-                while y <= r.y1 {
-                    let mut z = r.z0;
-                    while z <= r.z1 {
-                        let mut x = r.x0;
-                        while x <= r.x1 {
-                            f(dim, x, y, z, r.blk);
-                            x += 1;
-                        }
-                        z += 1;
+                if r.line {
+                    let n = line_len(&r) as i32;
+                    let mut t = 0;
+                    while t < n {
+                        let (x, y, z) = line_cell(&r, t);
+                        f(dim, x, y, z, r.blk);
+                        t += 1;
                     }
-                    y += 1;
+                } else {
+                    let mut y = r.y0;
+                    while y <= r.y1 {
+                        let mut z = r.z0;
+                        while z <= r.z1 {
+                            let mut x = r.x0;
+                            while x <= r.x1 {
+                                f(dim, x, y, z, r.blk);
+                                x += 1;
+                            }
+                            z += 1;
+                        }
+                        y += 1;
+                    }
                 }
                 i += 1;
             }
@@ -1287,22 +1947,36 @@ impl Edits {
                 while j < i {
                     let rj = self.get_rec(j);
                     if let Some(c) = clipped_to_chunk(&rj, hcx, hcz) {
-                        let mut y = c.y0;
-                        while y <= c.y1 {
-                            let mut z = c.z0;
-                            while z <= c.z1 {
-                                let mut x = c.x0;
-                                while x <= c.x1 {
-                                    let lx = (x - hcx * 16) as usize;
-                                    let lz = (z - hcz * 16) as usize;
-                                    put16(out, dst, encode(lx, y as usize, lz));
-                                    out[dst + 2] = rj.blk;
-                                    dst += EDIT_REC;
-                                    x += 1;
-                                }
-                                z += 1;
+                        if c.line {
+                            let n = line_len(&c) as i32;
+                            let mut t = 0;
+                            while t < n {
+                                let (x, y, z) = line_cell(&c, t);
+                                let lx = (x - hcx * 16) as usize;
+                                let lz = (z - hcz * 16) as usize;
+                                put16(out, dst, encode(lx, y as usize, lz));
+                                out[dst + 2] = rj.blk;
+                                dst += EDIT_REC;
+                                t += 1;
                             }
-                            y += 1;
+                        } else {
+                            let mut y = c.y0;
+                            while y <= c.y1 {
+                                let mut z = c.z0;
+                                while z <= c.z1 {
+                                    let mut x = c.x0;
+                                    while x <= c.x1 {
+                                        let lx = (x - hcx * 16) as usize;
+                                        let lz = (z - hcz * 16) as usize;
+                                        put16(out, dst, encode(lx, y as usize, lz));
+                                        out[dst + 2] = rj.blk;
+                                        dst += EDIT_REC;
+                                        x += 1;
+                                    }
+                                    z += 1;
+                                }
+                                y += 1;
+                            }
                         }
                     }
                     j += 1;
@@ -1390,13 +2064,14 @@ impl Edits {
         Some(at)
     }
 
-    /// Does `r` overlap any stored box in `dim`?
+    /// Does `r` overlap any stored shape in `dim`?
     fn overlaps_any(&self, dim: u8, r: &Rec) -> bool {
+        let (minx, maxx, minz, maxz) = bbox(r);
         let end = self.dim_end(dim);
-        let lo_hcx = (r.x0 - MAX_EXT) >> 4;
-        let hi_hcx = r.x1 >> 4;
-        let lo_hcz = (r.z0 - MAX_EXT) >> 4;
-        let hi_hcz = r.z1 >> 4;
+        let lo_hcx = (minx - MAX_EXT) >> 4;
+        let hi_hcx = maxx >> 4;
+        let lo_hcz = (minz - MAX_EXT) >> 4;
+        let hi_hcz = (maxz + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= hi_hcx {
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
@@ -1405,13 +2080,7 @@ impl Edits {
                 if (o.x0 >> 4) != hcx || (o.z0 >> 4) > hi_hcz {
                     break;
                 }
-                if o.x0 <= r.x1
-                    && r.x0 <= o.x1
-                    && o.y0 <= r.y1
-                    && r.y0 <= o.y1
-                    && o.z0 <= r.z1
-                    && r.z0 <= o.z1
-                {
+                if shapes_intersect(&o, r) {
                     return true;
                 }
                 i += 1;
@@ -1421,16 +2090,28 @@ impl Edits {
         false
     }
 
-    /// Insert a box read from a card. Disjoint boxes go in as one record and
-    /// are merged with neighbours; overlapping boxes fall back to cell-by-cell
-    /// last-write-wins, matching the old reader.
-    fn load_box(&mut self, dim: u8, r: Rec) -> bool {
+    /// Insert a box or line read from a card. Disjoint shapes go in as one
+    /// record and merge with neighbours; overlapping shapes fall back to
+    /// cell-by-cell last-write-wins, matching the old reader.
+    fn load_shape(&mut self, dim: u8, r: Rec) -> bool {
         if !encodable(&r) {
             return false;
         }
         if !self.overlaps_any(dim, &r) && self.placement_fits(dim, None, &[r]) {
             let at = self.insert_sorted(dim, &r);
             let _ = self.merge_at(dim, at);
+            return true;
+        }
+        if r.line {
+            let n = line_len(&r) as i32;
+            let mut t = 0;
+            while t < n {
+                let (x, y, z) = line_cell(&r, t);
+                if !self.record(dim, x, y, z, r.blk) {
+                    return false;
+                }
+                t += 1;
+            }
             return true;
         }
         let mut y = r.y0;
@@ -1449,6 +2130,14 @@ impl Edits {
             y += 1;
         }
         true
+    }
+
+    fn load_box(&mut self, dim: u8, r: Rec) -> bool {
+        self.load_shape(dim, r)
+    }
+
+    fn load_line(&mut self, dim: u8, r: Rec) -> bool {
+        self.load_shape(dim, r)
     }
 
     /// Fast path for tools and generators: insert one disjoint box. Overlapping
@@ -1477,6 +2166,7 @@ impl Edits {
                 y0,
                 y1,
                 blk,
+                line: false,
             },
         )
     }
@@ -1522,9 +2212,20 @@ impl Edits {
                     let lx = (r.x0 - hcx * 16) as usize;
                     let lz = (r.z0 - hcz * 16) as usize;
                     let idx = encode(lx, r.y0 as usize, lz);
-                    let same_cx = (r.x1 >> 4) == hcx;
-                    let same_cz = (r.z1 >> 4) == hcz;
-                    if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 {
+                    let same_cx = (r.x0.max(r.x1) >> 4) == hcx;
+                    let same_cz = (r.z0.max(r.z1) >> 4) == hcz;
+                    if r.line {
+                        let (dir, len) = line_dir_len(&r);
+                        let v = (LINE_MARK << 20)
+                            | ((dir as u32 & 0xF) << 16)
+                            | ((len - 2) as u32 & 0x7F);
+                        put16(out, dst, idx | WBOX);
+                        out[dst + 2] = r.blk;
+                        out[dst + 3] = v as u8;
+                        out[dst + 4] = (v >> 8) as u8;
+                        out[dst + 5] = (v >> 16) as u8;
+                        dst += WORLD_BOX_REC;
+                    } else if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 {
                         put16(out, dst, idx);
                         out[dst + 2] = r.blk;
                         dst += EDIT_REC;
@@ -1628,36 +2329,75 @@ impl Edits {
                         | ((*src.get(at + 4)? as u32) << 8)
                         | ((*src.get(at + 5)? as u32) << 16);
                     at += WORLD_BOX_REC;
-                    let ex = (v & 0x7F) as i32;
-                    let ez = ((v >> 7) & 0x7F) as i32;
-                    let y1 = ((v >> 14) & 0x3F) as i32;
                     let lx = (lo & 15) as i32;
                     let lz = ((lo >> 4) & 15) as i32;
                     let y0 = ((lo >> 8) & 0x3F) as i32;
-                    if y1 < y0 {
-                        return None;
-                    }
                     let x0 = cx * 16 + lx;
                     let z0 = cz * 16 + lz;
-                    let rec = Rec {
-                        x0,
-                        z0,
-                        x1: x0 + ex,
-                        z1: z0 + ez,
-                        y0,
-                        y1,
-                        blk: b,
-                    };
-                    if !encodable(&rec) {
-                        return None;
-                    }
-                    if let Some(e) = edits.as_deref_mut() {
-                        let rec = Rec {
-                            blk: fix(rec.blk),
-                            ..rec
-                        };
-                        if !e.load_box(dim, rec) {
+                    let marker = v >> 20;
+                    if marker == LINE_MARK {
+                        if (v & 0x0F80) != 0 {
                             return None;
+                        }
+                        let dir = ((v >> 16) & 0xF) as usize;
+                        let len = ((v & 0x7F) as i32) + 2;
+                        if dir >= LINE_DIRS.len() {
+                            return None;
+                        }
+                        let (sx, sy, sz) = LINE_DIRS[dir];
+                        let rec = Rec {
+                            x0,
+                            z0,
+                            x1: x0 + sx * (len - 1),
+                            z1: z0 + sz * (len - 1),
+                            y0,
+                            y1: y0 + sy * (len - 1),
+                            blk: b,
+                            line: true,
+                        };
+                        if !encodable(&rec) {
+                            return None;
+                        }
+                        if let Some(e) = edits.as_deref_mut() {
+                            let rec = Rec {
+                                blk: fix(rec.blk),
+                                ..rec
+                            };
+                            if !e.load_line(dim, rec) {
+                                return None;
+                            }
+                        }
+                    } else {
+                        if marker != 0 {
+                            return None;
+                        }
+                        let ex = (v & 0x7F) as i32;
+                        let ez = ((v >> 7) & 0x7F) as i32;
+                        let y1 = ((v >> 14) & 0x3F) as i32;
+                        if y1 < y0 {
+                            return None;
+                        }
+                        let rec = Rec {
+                            x0,
+                            z0,
+                            x1: x0 + ex,
+                            z1: z0 + ez,
+                            y0,
+                            y1,
+                            blk: b,
+                            line: false,
+                        };
+                        if !encodable(&rec) {
+                            return None;
+                        }
+                        if let Some(e) = edits.as_deref_mut() {
+                            let rec = Rec {
+                                blk: fix(rec.blk),
+                                ..rec
+                            };
+                            if !e.load_box(dim, rec) {
+                                return None;
+                            }
                         }
                     }
                 } else if tag & RUN != 0 {
@@ -1702,6 +2442,7 @@ impl Edits {
                         y0: y0 as i32,
                         y1: y1 as i32,
                         blk: b,
+                        line: false,
                     };
                     if !encodable(&rec) {
                         return None;
@@ -1954,13 +2695,14 @@ mod tests {
     #[test]
     fn a_full_store_of_unlike_neighbours_packs_no_larger() {
         let mut e = Box::new(Edits::new());
-        // 3D checkerboard: no two neighbouring cells share a block, so no boxes
-        // merge and the store fills every record.
+        // 3D pattern with a distinct colour along every face/diagonal step,
+        // so neither boxes nor diagonal lines merge and every record is used.
         for i in 0..CAP {
             let x = (i & 15) as i32;
             let z = ((i >> 4) & 15) as i32;
             let y = ((i >> 8) & 15) as i32;
-            assert!(e.record(0, x, y, z, ((x + y + z) & 1) as u8));
+            let b = ((x + 16 * y + 32 * z) & 0xff) as u8;
+            assert!(e.record(0, x, y, z, b));
         }
         assert_eq!(e.len(), CAP);
         let mut buf = vec![0u8; CARD_MAX];
@@ -2319,6 +3061,195 @@ mod tests {
         assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
         for (&(d, x, y, z), &b) in &map {
             assert_eq!(back.get(d, x, y, z), Some(b));
+        }
+    }
+
+    #[test]
+    fn diagonal_lines_are_one_record_in_all_orientations() {
+        // Horizontal diagonal (x+, z+).
+        let mut e = Box::new(Edits::new());
+        for i in 0..10 {
+            assert!(e.record(0, i, 5, i, 3));
+        }
+        assert_eq!(e.len(), 1);
+        for i in 0..10 {
+            assert_eq!(e.get(0, i, 5, i), Some(3));
+        }
+        assert_eq!(e.get(0, 10, 5, 10), None);
+        let rec = e.get_rec(e.dim_start(0));
+        assert!(rec.line && volume(&rec) == 10);
+
+        // Horizontal diagonal with opposite z slope, placed in reverse.
+        let mut e = Box::new(Edits::new());
+        for i in (0..9).rev() {
+            assert!(e.record(0, i, 7, 12 - i, 4));
+        }
+        assert_eq!(e.len(), 1);
+        for i in 0..9 {
+            assert_eq!(e.get(0, i, 7, 12 - i), Some(4));
+        }
+        assert!(e.get_rec(0).line);
+
+        // 3D diagonal (x+, y+, z-).
+        let mut e = Box::new(Edits::new());
+        for i in 0..12 {
+            assert!(e.record(1, -3 + i, 1 + i, 8 - i, 9));
+        }
+        assert_eq!(e.len(), 1);
+        for i in 0..12 {
+            assert_eq!(e.get(1, -3 + i, 1 + i, 8 - i), Some(9));
+        }
+
+        // Vertical-plane diagonal (z+, y-) at fixed x.
+        let mut e = Box::new(Edits::new());
+        for i in 0..8 {
+            assert!(e.record(2, 4, 20 - i, -6 + i, 6));
+        }
+        assert_eq!(e.len(), 1);
+        for i in 0..8 {
+            assert_eq!(e.get(2, 4, 20 - i, -6 + i), Some(6));
+        }
+
+        // Axis-aligned runs are still boxes, not lines.
+        let mut e = Box::new(Edits::new());
+        for i in 0..8 {
+            assert!(e.record(0, i, 5, 5, 2));
+        }
+        assert_eq!(e.len(), 1);
+        assert!(!e.get_rec(0).line);
+    }
+
+    #[test]
+    fn overwriting_a_line_splits_or_trims_it() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..9 {
+            assert!(e.record(0, i, 10, i, 3));
+        }
+        assert_eq!(e.len(), 1);
+        // Overwrite a middle cell: two line segments plus the new box.
+        assert!(e.record(0, 4, 10, 4, 8));
+        assert_eq!(e.len(), 3);
+        for i in 0..9 {
+            assert_eq!(e.get(0, i, 10, i), Some(if i == 4 { 8 } else { 3 }));
+        }
+        // Restore the middle cell: collapses back to one line.
+        assert!(e.record(0, 4, 10, 4, 3));
+        assert_eq!(e.len(), 1);
+        assert!(e.get_rec(0).line);
+        // Same block is a no-op; overwriting the endpoint trims one piece.
+        assert!(e.record(0, 0, 10, 0, 3));
+        assert_eq!(e.len(), 1);
+        assert!(e.record(0, 0, 10, 0, 5));
+        assert_eq!(e.len(), 2);
+        assert_eq!(e.get(0, 0, 10, 0), Some(5));
+        assert_eq!(e.get(0, 1, 10, 1), Some(3));
+    }
+
+    #[test]
+    fn chunk_clear_and_sync_clip_diagonal_lines() {
+        let mut e = Box::new(Edits::new());
+        // A 20-cell diagonal through chunks (-1,-1), (0,0), (1,1).
+        for i in -2..18 {
+            assert!(e.record(0, i, 9, i, 3));
+        }
+        assert_eq!(e.len(), 1);
+        let removed = e.clear_chunk(0, 0, 0);
+        assert_eq!(removed, 16);
+        assert!(e.len() <= 2);
+        for i in -2..18 {
+            let want = if (0..16).contains(&i) { None } else { Some(3) };
+            assert_eq!(e.get(0, i, 9, i), want, "cell {i}");
+        }
+        // Sync drops block-3 cells from chunk (1,1), leaving the (-1,-1) side.
+        let mut e2 = Box::new(Edits::new());
+        for i in -2..18 {
+            assert!(e2.record(0, i, 9, i, 3));
+        }
+        let dropped = e2.sync_chunk(0, 1, 1, |_, _| false);
+        assert_eq!(dropped, 2);
+        for i in -2..18 {
+            let want = if (16..18).contains(&i) { None } else { Some(3) };
+            assert_eq!(e2.get(0, i, 9, i), want, "cell {i}");
+        }
+    }
+
+    #[test]
+    fn packed_lines_round_trip_and_old_single_cells_merge_on_load() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..20 {
+            assert!(e.record(0, i - 4, 12, i - 4, 3));
+        }
+        assert_eq!(e.len(), 1);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(n, 2 + CHUNK_REC + WORLD_BOX_REC);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(back.len(), 1);
+        assert!(back.get_rec(0).line);
+        for i in 0..20 {
+            assert_eq!(back.get(0, i - 4, 12, i - 4), Some(3));
+        }
+        // Old v22 chunk of eight diagonal single-cell records: loads and
+        // compresses into one line.
+        let mut old = Vec::new();
+        old.extend_from_slice(&1u16.to_le_bytes()); // chunk count
+        old.push(0); // dim
+        old.extend_from_slice(&0i16.to_le_bytes()); // cx
+        old.extend_from_slice(&0i16.to_le_bytes()); // cz
+        old.extend_from_slice(&8u16.to_le_bytes()); // records
+        for i in 0..8u16 {
+            let idx = encode(i as usize, 5, i as usize);
+            old.extend_from_slice(&idx.to_le_bytes());
+            old.push(3);
+        }
+        assert_eq!(Edits::validate_packed(&old), Some(old.len()));
+        let mut loaded = Box::new(Edits::new());
+        assert_eq!(loaded.read_packed(&old, |b| b), Some(old.len()));
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded.get_rec(0).line);
+        for i in 0..8 {
+            assert_eq!(loaded.get(0, i, 5, i), Some(3));
+        }
+    }
+
+
+    #[test]
+    fn sync_can_drop_interior_line_cells_and_leave_the_rest() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..12 {
+            assert!(e.record(0, i, 8, i, 3));
+        }
+        assert_eq!(e.len(), 1);
+        let dropped = e.sync_chunk(0, 0, 0, |idx, _| {
+            let lx = (idx & 15) as i32;
+            let lz = ((idx >> 4) & 15) as i32;
+            // Keep all but the cells at x=4 and x=7 (idx local x == lx).
+            !(lx == 4 || (lx == 7 && lz == 7))
+        });
+        assert_eq!(dropped, 2);
+        for i in 0..12 {
+            let want = if i == 4 || i == 7 { None } else { Some(3) };
+            assert_eq!(e.get(0, i, 8, i), want, "cell {i}");
+        }
+    }
+
+    #[test]
+    fn legacy_card_layout_still_expands_lines() {
+        let mut e = Box::new(Edits::new());
+        for i in 0..6 {
+            assert!(e.record(0, 2 + i, 11, 3 + i, 4));
+        }
+        assert_eq!(e.len(), 1);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_card(&mut buf);
+        assert_eq!(n, e.card_bytes());
+        assert_eq!(Edits::validate_card(&buf[..n]), Some(n));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_card(&buf[..n], |b| b), Some(n));
+        for i in 0..6 {
+            assert_eq!(back.get(0, 2 + i, 11, 3 + i), Some(4));
         }
     }
 }

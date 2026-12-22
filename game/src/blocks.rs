@@ -98,8 +98,9 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             {
                 return None;
             }
-            second = Some((px, py + 1, pz, bstate::door(true, facing, false)));
-            bstate::door(false, facing, false)
+            let df = double_door_facing(px, py, pz, facing);
+            second = Some((px, py + 1, pz, bstate::door(true, df, false)));
+            bstate::door(false, df, false)
         }
         BED => {
             // Foot where you aim, head one cell on the way you face.
@@ -224,6 +225,28 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
 }
 
 // ---- Doors.
+
+/// A door placed beside an existing door along the same wall gets the
+/// opposite facing, so the pair forms a proper double door (hinges on the
+/// outside, leaves opening away from each other).
+#[inline(never)]
+#[optimize(size)]
+pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
+    let f = facing & 3;
+    let sx = bstate::FDZ[f as usize];
+    let sz = -bstate::FDX[f as usize];
+    let mut side = -1i32;
+    while side <= 1 {
+        let nx = x + sx * side;
+        let nz = z + sz * side;
+        let n = get_block_i32(nx, y, nz);
+        if bstate::is_door(n) && bstate::door_facing(n) == f {
+            return (f + 2) & 3;
+        }
+        side += 2;
+    }
+    f
+}
 
 /// Open or close the door that has a half at (x, y, z): both halves.
 pub fn set_door(x: i32, y: i32, z: i32, open: bool) {
