@@ -5,7 +5,7 @@
 - AIR edit coalescing on save/load: random-order leaf decay (and breaking placed leaves) could leave dozens of AIR boxes where a few boxes cover the same cells. Loading and saving now run a bounded 16x16x16 overlapping chunk-window greedy re-boxing pass over fragmented AIR records, accepting it only when it strictly reduces the record count; trunk AIR and non-AIR shapes are untouched. This also helps older saves when loaded.
 - The WORLDS menu now draws `READING THE MEMORY CARD IN SLOT 1...` before the synchronous card scan (and when refreshing the list after deleting a save) instead of appearing frozen.
 - PC port synced with the same save/load AIR coalescing.
-- PS1: refreshed PGO layout; shipping link has 9,048 B free.
+- PS1: refreshed PGO layout; shipping link has 9,288 B free.
 
 ## 0.7.1 | 2026-12-22
 

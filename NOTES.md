@@ -116,7 +116,7 @@ direction was dropped.
   chunk windows (y stepped by 8) with a greedy maximal-box pass, only when it strictly
   reduces the record count. 512 B bit-packed 16x16x16 scratch grid in the edit store. The WORLDS
   menu now shows `READING THE MEMORY CARD IN SLOT 1...` before the synchronous
-  card scan (and when refreshing after a delete). Refreshed link has 9,048 B
+  card scan (and when refreshing after a delete). Refreshed link has 9,288 B
   free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
