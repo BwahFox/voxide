@@ -3905,7 +3905,9 @@ fn main() {
                 if weather::raining() {
                     weather::sleep_clear();
                 }
-                day += DAY_LEN - day % DAY_LEN;
+                if !mode::time_locked() {
+                    day += DAY_LEN - day % DAY_LEN;
+                }
             }
 
             if VISTA_VIEW {
@@ -4623,7 +4625,7 @@ fn main() {
             // 320x240 and keeps your eye off the block.
             unsafe { FullStack::run(|| draw_break_overlay(&cam, pick, mine_progress, mine_den)) };
             swing = swing.saturating_sub(sim_n);
-            if menu == 0 {
+            if menu == 0 && !cheat::hud_hidden() {
                 draw_held_item(
                     player.selected,
                     hud_tool(&player, aimed_block),
@@ -4643,12 +4645,12 @@ fn main() {
             tut_tick(&player);
             let hud_tool_now = hud_tool(&player, aimed_block);
             unsafe { FullStack::run(|| draw_all_hud(&font, player, menu, hud_tool_now)) };
-            if SHOW_FPS {
+            if SHOW_FPS && !cheat::hud_hidden() {
                 let mut digits = [0u8; 3];
                 let fps = u32_dec_padded(&mut digits, u32::from((fps as u16).min(999)), 3);
                 ui_text(&font, 276, 6, fps, (0xE0, 0xE0, 0x60));
             }
-            if cheat::hud() && menu == 0 {
+            if cheat::hud() && menu == 0 && !cheat::hud_hidden() {
                 cheat::draw_hud(&font, &player, fps);
             }
             draw_menu(&font, menu, menu_sel, chest_idx, player);
@@ -4661,7 +4663,9 @@ fn main() {
             frame_present(&mut fb);
             previous = pad;
             frame = frame.wrapping_add(1);
-            if !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS) {
+            if !mode::time_locked()
+                && !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS)
+            {
                 day = day.wrapping_add(sim_n); // the pause menu stops the clock too
             }
         }
@@ -13621,6 +13625,9 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     sleep_fade();
     regions::draw_notice(font);
     music::draw_disc_notice(font, 40);
+    if cheat::hud_hidden() {
+        return;
+    }
     if menu == 0 {
         // Vanilla drops the crosshair whenever a GUI is up; ours used to sit in
         // the middle of every menu.

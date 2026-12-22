@@ -11,6 +11,8 @@ use crate::*;
 
 /// Health, hunger and breath held full; nothing can kill you.
 static mut GOD: bool = false;
+/// Hide the whole gameplay HUD (HUD-hide screenshot/building cheat).
+static mut HUD_HIDDEN: bool = false;
 /// Row selections that live across openings.
 static mut TIME_SEL: usize = 1;
 static mut MOB_SEL: usize = 0;
@@ -20,23 +22,27 @@ static mut MSG: &str = "";
 
 const R_FLY: usize = 0;
 const R_GOD: usize = 1;
-const R_DEATH: usize = 2;
-const R_GIVE: usize = 3;
-const R_TIME: usize = 4;
-const R_WEATHER: usize = 5;
-const R_SPAWN_MOB: usize = 6;
-const R_HOME: usize = 7;
-const R_INFERNO: usize = 8;
-const R_VOID: usize = 9;
-const R_OVERWORLD: usize = 10;
-const R_KIT: usize = 11;
-const R_GAMEMODE: usize = 12;
-pub const ROWS: [&str; 13] = [
+const R_HUD: usize = 2;
+const R_DEATH: usize = 3;
+const R_GIVE: usize = 4;
+const R_TIME: usize = 5;
+const R_TIME_LOCK: usize = 6;
+const R_WEATHER: usize = 7;
+const R_SPAWN_MOB: usize = 8;
+const R_HOME: usize = 9;
+const R_INFERNO: usize = 10;
+const R_VOID: usize = 11;
+const R_OVERWORLD: usize = 12;
+const R_KIT: usize = 13;
+const R_GAMEMODE: usize = 14;
+pub const ROWS: [&str; 15] = [
     "FLY (NO CLIP)",
     "GOD MODE",
+    "HIDE HUD",
     "TO DEATH POINT",
     "GIVE EVERYTHING",
     "TIME",
+    "LOCK TIME",
     "WEATHER",
     "SPAWN",
     "TO SPAWN POINT",
@@ -127,11 +133,18 @@ pub fn hud() -> bool {
     crate::coords_enabled()
 }
 
+/// The HUD-hide cheat: suppresses the gameplay HUD stack (keeping menus).
+#[optimize(size)]
+pub fn hud_hidden() -> bool {
+    unsafe { HUD_HIDDEN }
+}
+
 /// Everything back to a clean game (a fresh world).
 #[optimize(size)]
 pub fn reset() {
     unsafe {
         GOD = false;
+        HUD_HIDDEN = false;
         TIME_SEL = 1;
         MOB_SEL = 0;
         WEATHER_SEL = 2;
@@ -189,6 +202,15 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
         R_GOD => {
             unsafe { GOD = !GOD };
             mark(if god() { "GOD MODE ON" } else { "GOD MODE OFF" });
+        }
+        R_HUD => {
+            unsafe { HUD_HIDDEN = !HUD_HIDDEN };
+            mark(if hud_hidden() { "HUD HIDDEN" } else { "HUD SHOWN" });
+        }
+        R_TIME_LOCK => {
+            let lock = !crate::mode::time_locked();
+            crate::mode::set_time_locked(lock);
+            mark(if lock { "TIME LOCKED" } else { "TIME RUNNING" });
         }
         R_GIVE => {
             give_all(player);
@@ -390,6 +412,8 @@ pub fn draw(font: &FontAtlas, sel: usize, player: &Player) {
         let on = match i {
             R_FLY => Some(player.fly),
             R_GOD => Some(god()),
+            R_HUD => Some(hud_hidden()),
+            R_TIME_LOCK => Some(crate::mode::time_locked()),
             _ => None,
         };
         if let Some(on) = on {

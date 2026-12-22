@@ -273,7 +273,8 @@ pub struct WorldEntry {
     pub slot: u8,
     pub blocks: u8,
     pub name: [u8; NAME_BYTES],
-    /// Version 18 mode flags: bit 0 creative, bit 1 flat, bit 2 peaceful.
+    /// Version 18 mode flags: bit 0 creative, bit 1 flat, bit 2 peaceful,
+    /// bit 3 Sky Islands, bit 4 time-of-day lock.
     pub flags: u8,
     /// World clock in sim ticks (0 before version 10).
     pub day: u32,
@@ -396,7 +397,7 @@ pub fn worlds() -> Worlds {
                                 day = get_i32(buf, OFF_WORLD + 12) as u32;
                             }
                             if ver >= 18 && len > OFF_FLAGS {
-                                flags = buf[OFF_FLAGS] & 7;
+                                flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
                             }
                         }
                     }
@@ -557,7 +558,8 @@ const EQUIP_BYTES: usize = 24;
 const OFF_REGION: usize = OFF_EQUIP + EQUIP_BYTES;
 const REGION_BYTES: usize = 8;
 const OFF_NAME: usize = OFF_REGION + REGION_BYTES;
-/// Version 18: mode flags (bit 0 creative, bit 1 flat, bit 2 peaceful).
+/// Version 18: mode flags (bit 0 creative, bit 1 flat, bit 2 peaceful,
+/// bit 3 Sky Islands, bit 4 time-of-day lock).
 const OFF_FLAGS: usize = OFF_NAME + NAME_BYTES;
 
 /// What a save says about the world itself, for the caller to rebuild it.
@@ -571,7 +573,7 @@ pub struct WorldMeta {
     /// Weather; None (clear) before version 11.
     pub weather: Option<crate::weather::Saved>,
     /// Version 18 mode flags; 0 (survival, normal terrain, normal difficulty)
-    /// before.
+    /// before. New bits (3 Sky Islands, 4 time lock) are masked on load.
     pub flags: u8,
 }
 
@@ -1343,7 +1345,7 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
             });
         }
         if get_u16(buf, 4) >= 18 && len > OFF_FLAGS {
-            meta.flags = buf[OFF_FLAGS] & 7;
+            meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
         }
         Some((dim, meta))
     };

@@ -144,6 +144,9 @@ direction was dropped.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 
-- Future ideas (0.8.0): Sky Islands terrain generation type, inspired by the
-  example saves' floating-island build; and a cheat/option to lock the current
-  time of day (useful for creative builds).
+- 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
+  archipelago, deterministic noise shared PS1/PC, spawn search and void
+  fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit
+  4; PS1 LOCK TIME cheat / PC L key), and HUD-hide cheat (runtime toggle; PS1
+  HIDE HUD row / PC F1). Format stays VOXS v24 with spare mode-flag bits; old
+  saves still load.

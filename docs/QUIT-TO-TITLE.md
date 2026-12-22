@@ -34,7 +34,8 @@ nothing behind. Every static in the game was read; this is the list.
 | Inventory, hotbar, selection, edit log, chests, furnaces, crops, saplings | main.rs | `reset_game_state` |
 | Furnace XP fractions, pending XP | main.rs | `reset_session` |
 | Tutorial progress | main.rs | `reset_game_state` (`tut_reset`) and `TUT_PREV` |
-| Cheat flags: god mode, coordinates readout, the time, weather and spawn selections, message | cheat.rs | `cheat::reset` (it left the readout and the selections) |
+| Cheat flags: god mode, HUD hidden, coordinates readout, the time, weather and spawn selections, message | cheat.rs | `cheat::reset` (it left the readout and the selections) |
+| Time-of-day lock flag | mode.rs | `mode::reset` (called from `reset_session`) clears `FLAG_TIME_LOCK` along with the other world flags |
 | Spare armour | equip.rs | `equip::reset` (was not cleared anywhere) |
 | 2x2 grid cells | grid.rs | `grid::reset` |
 | Carried stack, inventory and container cursors | inv.rs | the screens' own open functions, run once (`inventory_open`, `inventory_open_grid`, `container_open`) |
