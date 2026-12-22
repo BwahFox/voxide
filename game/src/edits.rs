@@ -1337,7 +1337,7 @@ impl Edits {
             x0: x,
             z0: z,
             x1: x,
-            z1: x,
+            z1: z,
             y0: y,
             y1: y,
             blk: r.blk,
@@ -3252,5 +3252,27 @@ mod tests {
         for i in 0..6 {
             assert_eq!(back.get(0, 2 + i, 11, 3 + i), Some(4));
         }
+    }
+
+    #[test]
+    fn has_room_for_a_cell_inside_an_existing_box_or_line() {
+        let mut e = Box::new(Edits::new());
+        // A box whose x and z coordinates differ: replacing a cell inside it
+        // needs no new slot and must not be mistaken for the edit limit.
+        assert!(e.record(0, 2, 7, 9, 3));
+        assert!(e.record(0, 3, 7, 9, 3));
+        assert_eq!(e.len(), 1);
+        assert!(e.has_room_for(0, 2, 7, 9));
+        assert!(e.record(0, 2, 7, 9, 5));
+        assert_eq!(e.get(0, 2, 7, 9), Some(5));
+        // Same for a diagonal line (x and z both differ from each other).
+        let mut l = Box::new(Edits::new());
+        for i in 0..6 {
+            assert!(l.record(0, i + 2, 4, i + 5, 3));
+        }
+        assert_eq!(l.len(), 1);
+        assert!(l.has_room_for(0, 4, 4, 7));
+        assert!(l.record(0, 4, 4, 7, 5));
+        assert_eq!(l.get(0, 4, 4, 7), Some(5));
     }
 }
