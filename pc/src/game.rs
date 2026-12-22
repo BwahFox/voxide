@@ -1411,7 +1411,10 @@ impl Game {
         self.audio.play(self.audio.click());
     }
 
-    fn double_door_facing_at(
+    /// Plan a new door beside an existing same-wall door as a double-door
+    /// leaf: returns `facing | (hinge << 2)`. Pure; mirror the partner after
+    /// placing the new door.
+    fn double_door_plan_at(
         &self,
         dim: u8,
         px: i32,
@@ -1429,7 +1432,10 @@ impl Game {
             if bstate::is_door(n) {
                 let g = bstate::door_facing(n);
                 if g == f || g == ((f + 2) & 3) {
-                    return if side < 0 { f } else { (f + 2) & 3 };
+                    let ex = bstate::FDZ[g as usize];
+                    let ez = -bstate::FDX[g as usize];
+                    let dot = (px - nx) * ex + (pz - nz) * ez;
+                    return g | if dot > 0 { 0 } else { 4 };
                 }
             }
         }
@@ -1443,22 +1449,33 @@ impl Game {
         py: i32,
         pz: i32,
         facing: u8,
+        hinge: bool,
     ) {
         let f = facing & 3;
         let ex = bstate::FDZ[f as usize];
         let ez = -bstate::FDX[f as usize];
-        let nx = px - ex;
-        let nz = pz - ez;
+        let (nx, nz) = if hinge {
+            (px + ex, pz + ez)
+        } else {
+            (px - ex, pz - ez)
+        };
         let n = self.world.get(dim, nx, py, nz);
-        let want = (f + 2) & 3;
-        if bstate::is_door(n) && bstate::door_facing(n) != want {
+        let want_hinge = !hinge;
+        if bstate::is_door(n)
+            && (bstate::door_facing(n) != f || bstate::door_hinge(n) != want_hinge)
+        {
             let open = bstate::door_open(n);
             let low = if bstate::door_upper(n) { py - 1 } else { py };
             for half in 0..2 {
                 let cy = low + half;
                 let c = self.world.get(dim, nx, cy, nz);
                 if bstate::is_door(c) {
-                    let _ = self.record_set(nx, cy, nz, bstate::door(half == 1, want, open));
+                    let _ = self.record_set(
+                        nx,
+                        cy,
+                        nz,
+                        bstate::door_hinged(half == 1, f, open, want_hinge),
+                    );
                 }
             }
         }
@@ -2536,14 +2553,13 @@ impl Game {
                 let upper = bstate::door_upper(hit_b);
                 let lower_y = if upper { pick.by - 1 } else { pick.by };
                 let lb = self.world.get(dim, pick.bx, lower_y, pick.bz);
-                let (of, oo) = if bstate::is_door(lb) {
-                    (bstate::door_facing(lb), bstate::door_open(lb))
+                let (of, oh) = if bstate::is_door(lb) {
+                    (bstate::door_facing(lb), bstate::door_hinge(lb))
                 } else {
-                    (facing, open)
+                    (facing, bstate::door_hinge(hit_b))
                 };
-                let _ = oo;
-                let nl = bstate::door(false, of, open);
-                let nu = bstate::door(true, of, open);
+                let nl = bstate::door_hinged(false, of, open, oh);
+                let nu = bstate::door_hinged(true, of, open, oh);
                 self.world.set(dim, pick.bx, lower_y, pick.bz, nl);
                 self.world.set(dim, pick.bx, lower_y + 1, pick.bz, nu);
                 let _ = self.record_edit(dim, pick.bx, lower_y, pick.bz, nl);
@@ -2911,10 +2927,12 @@ impl Game {
                 if !self.edit_ok(dim, px, py, pz) || !self.edit_ok(dim, px, py + 1, pz) {
                     return;
                 }
-                let df = self.double_door_facing_at(dim, px, py, pz, facing);
-                let _ = self.record_set(px, py, pz, bstate::door(false, df, false));
-                let _ = self.record_set(px, py + 1, pz, bstate::door(true, df, false));
-                self.mirror_double_door_partner(dim, px, py, pz, df);
+                let plan = self.double_door_plan_at(dim, px, py, pz, facing);
+                let df = plan & 3;
+                let hinge = plan & 4 != 0;
+                let _ = self.record_set(px, py, pz, bstate::door_hinged(false, df, false, hinge));
+                let _ = self.record_set(px, py + 1, pz, bstate::door_hinged(true, df, false, hinge));
+                self.mirror_double_door_partner(dim, px, py, pz, df, hinge);
             }
             crate::BED => {
                 let (hx, hz) = (
@@ -5279,16 +5297,19 @@ mod tests {
         g.start_new_world();
         let (bx, bz) = (10, 10);
         let by = g.world.surface_y(0, bx, bz);
-        // Existing door facing +Z on the left: a new right-hand door keeps
-        // +Z and mirrors the existing partner to -Z, so the pair opens outward.
+        // Existing door facing +Z on the left: a new right-hand door shares
+        // the facing (closed panels stay coplanar), gets hinge 0, and the left
+        // partner is mirrored to hinge 1 so the leaves open outward.
         assert!(g.record_set(bx, by, bz, bstate::door(false, 0, false)));
         assert!(g.record_set(bx, by + 1, bz, bstate::door(true, 0, false)));
-        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz, 0), 0);
-        g.mirror_double_door_partner(0, bx + 1, by, bz, 0);
-        assert_eq!(bstate::door_facing(g.world.get(0, bx, by, bz)), 2);
-        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz + 3, 2), 2);
-        // A clear site leaves the facing unchanged.
-        assert_eq!(g.double_door_facing_at(0, bx + 1, by, bz + 3, 0), 0);
+        assert_eq!(g.double_door_plan_at(0, bx + 1, by, bz, 0), 0);
+        g.mirror_double_door_partner(0, bx + 1, by, bz, 0, false);
+        let lb = g.world.get(0, bx, by, bz);
+        assert_eq!(bstate::door_facing(lb), 0);
+        assert!(bstate::door_hinge(lb));
+        // A new left-hand door is planned as hinge 1; a clear site is unchanged.
+        assert_eq!(g.double_door_plan_at(0, bx - 1, by, bz, 0), 4);
+        assert_eq!(g.double_door_plan_at(0, bx + 1, by, bz + 3, 0), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

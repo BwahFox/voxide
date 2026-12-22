@@ -587,7 +587,12 @@ pub fn set_door(x: i32, y: i32, z: i32, open: bool) {
                 x,
                 cy,
                 z,
-                bstate::door(half == 1, bstate::door_facing(c), open),
+                bstate::door_hinged(
+                    half == 1,
+                    bstate::door_facing(c),
+                    open,
+                    bstate::door_hinge(c),
+                ),
             );
         }
     }
