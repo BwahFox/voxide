@@ -4,17 +4,15 @@
 //! from the seed, so this store is the only record a build has: it is replayed
 //! onto every chunk as it is generated, and it is what the memory card saves.
 //!
-//! The store keeps edits grouped by chunk, sorted by cell inside each chunk:
-//! 3 bytes an edit in RAM instead of the old expanded chains and hash table,
-//! so the world's 4,096 edits fit in about 14 KB. A chunk's
-//! replay reads only its own run of the arrays; the card still gets the
-//! chunk-grouped packed layout.
+//! The store keeps edits grouped by chunk as disjoint axis-aligned boxes of one
+//! block each. A single block is a 1-cell box; a straight line, wall or filled
+//! volume of one block grows into one box and costs one storage slot. The
+//! external API still iterates the cells a box covers, so replay, lighting and
+//! saves see ordinary block edits. A slot is charged against `CAP` when the
+//! store cannot represent an edit without exceeding the fixed table.
 //!
 //! An edit is the cell's whole byte (bstate.rs), so a door's swing or a lever's
 //! switch is saved the same way a placed block is. Last write wins per position.
-//! A change that leaves the block as it was is not stored, and replaying a
-//! chunk drops any saved edit that already matches the freshly generated
-//! terrain, freeing its slot and its bytes on the card.
 //!
 //! A chunk can also be marked protected: a safeguard for RESET CHUNK, so a
 //! valued build is not erased by accident. The flag is saved with the chunk
@@ -22,37 +20,42 @@
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
-/// Edits held at once.
+/// Edit records (boxes) held at once.
 pub const CAP: usize = 4096;
 /// Chunks that can hold edits at once.
 pub const CHUNKS: usize = 256;
 const _: () = assert!(CHUNKS <= 1 + u8::MAX as usize);
 const CK_SLOTS: usize = 2 * CHUNKS;
 
-/// The card record sizes: a chunk header, then a record per edit.
+/// The legacy card record sizes: a chunk header, then a record per cell.
 pub const CHUNK_REC: usize = 7;
 pub const EDIT_REC: usize = 3;
-/// Top bit of a chunk's edit count: this chunk is protected from RESET CHUNK.
+/// A box record on the packed v21 card: tag u16, block u8, max cell u16.
+pub const BOX_REC: usize = 5;
+/// Top bits of a packed record's cell tag: a run of cells, or a box.
+const RUN: u16 = 0x8000;
+const BOX: u16 = 0x4000;
+/// Top bit of a chunk's record count: this chunk is protected from RESET CHUNK.
 /// The count itself never exceeds `CAP` (4,096), so the bit is free.
 const PROTECTED: u16 = 0x8000;
 
 pub struct Edits {
-    // Edits grouped by chunk, in chunk-allocation order, each chunk sorted by
-    // cell index (ly << 8 | lz << 4 | lx). Only the cell and block live per
-    // edit; the chunk boundaries live in start/cnt.
-    cell: [u16; CAP],
+    // A chunk's records are disjoint boxes, sorted by their minimum cell, each
+    // holding one block. lo/hi encode (y << 8 | z << 4 | x) min/max per axis.
+    lo: [u16; CAP],
+    hi: [u16; CAP],
     blk: [u8; CAP],
     n: usize,
     /// Entries of `CAP` this load of the store may not use. Zero is all of it,
     /// so that an empty store stays all zeroes.
     pub held_back: usize,
-    // Per chunk: where it is, where its edits start in the arrays and how many
-    // it holds.
+    // Per chunk: where it is, where its records start in the arrays and how
+    // many it holds.
     cx: [i16; CHUNKS],
     cz: [i16; CHUNKS],
     dim: [u8; CHUNKS],
     start: [u16; CHUNKS],
-    /// Edits in the chunk, with `PROTECTED` in the top bit when the chunk is
+    /// Records in the chunk, with `PROTECTED` in the top bit when the chunk is
     /// flagged so RESET CHUNK leaves it alone.
     cnt: [u16; CHUNKS],
     nck: usize,
@@ -69,10 +72,30 @@ fn ck_slot(cx: i32, cz: i32, dim: u8) -> usize {
     (h >> 17) as usize & (CK_SLOTS - 1)
 }
 
+#[inline]
+fn decode(c: u16) -> (usize, usize, usize) {
+    (
+        (c & 15) as usize,
+        (c >> 8) as usize,
+        ((c >> 4) & 15) as usize,
+    )
+}
+
+#[inline]
+fn encode(x: usize, y: usize, z: usize) -> u16 {
+    ((y as u16) << 8) | ((z as u16) << 4) | x as u16
+}
+
+#[inline]
+fn volume(x0: usize, y0: usize, z0: usize, x1: usize, y1: usize, z1: usize) -> usize {
+    (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1)
+}
+
 impl Edits {
     pub const fn new() -> Self {
         Self {
-            cell: [0; CAP],
+            lo: [0; CAP],
+            hi: [0; CAP],
             blk: [0; CAP],
             n: 0,
             held_back: 0,
@@ -92,11 +115,12 @@ impl Edits {
         self.ck_hash = [0; CK_SLOTS];
     }
 
+    /// Storage records in use.
     pub fn len(&self) -> usize {
         self.n
     }
 
-    /// Edits that can still be added.
+    /// Storage records that can still be added.
     pub fn room(&self) -> usize {
         (CAP - self.held_back).saturating_sub(self.n)
     }
@@ -144,40 +168,245 @@ impl Edits {
         (self.cnt[c] & !PROTECTED) as usize
     }
 
-    /// Find `cell` in chunk `ck`'s sorted run: its array position, or the
-    /// position where a new edit belongs.
-    fn find_cell(&self, ck: usize, cell: u16) -> (usize, bool) {
+    /// Position where a record with minimum cell `lo` belongs in chunk `ck`.
+    fn insert_pos(&self, ck: usize, lo: u16) -> usize {
         let base = self.start[ck] as usize;
-        let (mut lo, mut hi) = (base, base + self.edits_in(ck));
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let v = self.cell[mid];
-            if v < cell {
-                lo = mid + 1;
-            } else if v > cell {
-                hi = mid;
+        let (mut a, mut b) = (base, base + self.edits_in(ck));
+        while a < b {
+            let mid = (a + b) / 2;
+            if self.lo[mid] < lo {
+                a = mid + 1;
             } else {
-                return (mid, true);
+                b = mid;
             }
         }
-        (lo, false)
+        a
     }
 
-    /// Chunk coordinates and chunk-local cell of a world position.
-    #[inline]
+    /// The box in `ck` covering (x, y, z), if any.
+    #[inline(never)]
+    #[optimize(size)]
+    fn find_box(&self, ck: usize, x: usize, y: usize, z: usize) -> Option<usize> {
+        let base = self.start[ck] as usize;
+        let end = base + self.edits_in(ck);
+        let mut i = base;
+        while i < end {
+            let (x0, y0, z0) = decode(self.lo[i]);
+            let (x1, y1, z1) = decode(self.hi[i]);
+            if x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1 {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn insert_box_at(&mut self, ck: usize, at: usize, lo: u16, hi: u16, b: u8) -> bool {
+        if self.room() == 0 {
+            return false;
+        }
+        let n = self.n;
+        if at < n {
+            self.lo.copy_within(at..n, at + 1);
+            self.hi.copy_within(at..n, at + 1);
+            self.blk.copy_within(at..n, at + 1);
+        }
+        self.lo[at] = lo;
+        self.hi[at] = hi;
+        self.blk[at] = b;
+        self.n = n + 1;
+        self.cnt[ck] += 1;
+        let mut j = ck + 1;
+        while j < self.nck {
+            self.start[j] += 1;
+            j += 1;
+        }
+        true
+    }
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn remove_box_at(&mut self, ck: usize, at: usize) {
+        let n = self.n;
+        if at + 1 < n {
+            self.lo.copy_within(at + 1..n, at);
+            self.hi.copy_within(at + 1..n, at);
+            self.blk.copy_within(at + 1..n, at);
+        }
+        self.n = n - 1;
+        self.cnt[ck] -= 1;
+        let mut j = ck + 1;
+        while j < self.nck {
+            self.start[j] -= 1;
+            j += 1;
+        }
+    }
+
+    /// Merge record `idx` with another box when their union is a box (same
+    /// block, matching extents on two axes, touching on the third).
+    #[inline(never)]
+    #[optimize(size)]
+    fn merge_at(&mut self, ck: usize, mut idx: usize) -> usize {
+        loop {
+            let i_lo = self.lo[idx];
+            let i_hi = self.hi[idx];
+            let b = self.blk[idx];
+            let (ax0, ay0, az0) = decode(i_lo);
+            let (ax1, ay1, az1) = decode(i_hi);
+            let av = volume(ax0, ay0, az0, ax1, ay1, az1);
+            let base = self.start[ck] as usize;
+            let end = base + self.edits_in(ck);
+            let mut found = None;
+            let mut j = base;
+            while j < end {
+                if j != idx && self.blk[j] == b {
+                    let (bx0, by0, bz0) = decode(self.lo[j]);
+                    let (bx1, by1, bz1) = decode(self.hi[j]);
+                    let (ux0, uy0, uz0) = (ax0.min(bx0), ay0.min(by0), az0.min(bz0));
+                    let (ux1, uy1, uz1) = (ax1.max(bx1), ay1.max(by1), az1.max(bz1));
+                    let bv = volume(bx0, by0, bz0, bx1, by1, bz1);
+                    if volume(ux0, uy0, uz0, ux1, uy1, uz1) == av + bv {
+                        found = Some((j, ux1, uy1, uz1));
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            let Some((other, ux1, uy1, uz1)) = found else {
+                return idx;
+            };
+            let keep = idx.min(other);
+            let drop = idx.max(other);
+            let new_lo = self.lo[keep].min(self.lo[drop]);
+            self.lo[keep] = new_lo;
+            self.hi[keep] = encode(ux1, uy1, uz1);
+            self.remove_box_at(ck, drop);
+            idx = keep;
+        }
+    }
+
+    /// Grow an existing same-block box by one adjacent cell, when their union
+    /// is still a box. This needs no new record, so it also works at `CAP`.
+    #[inline(never)]
+    #[optimize(size)]
+    fn try_grow_box(&mut self, ck: usize, x: usize, y: usize, z: usize, b: u8) -> bool {
+        let base = self.start[ck] as usize;
+        let end = base + self.edits_in(ck);
+        let mut i = base;
+        while i < end {
+            if self.blk[i] == b {
+                let (x0, y0, z0) = decode(self.lo[i]);
+                let (x1, y1, z1) = decode(self.hi[i]);
+                let adjacent = (y >= y0 && y <= y1 && z >= z0 && z <= z1 && (x + 1 == x0 || x == x1 + 1))
+                    || (x >= x0 && x <= x1 && z >= z0 && z <= z1 && (y + 1 == y0 || y == y1 + 1))
+                    || (x >= x0 && x <= x1 && y >= y0 && y <= y1 && (z + 1 == z0 || z == z1 + 1));
+                if adjacent {
+                    let nx0 = x0.min(x);
+                    let ny0 = y0.min(y);
+                    let nz0 = z0.min(z);
+                    let nx1 = x1.max(x);
+                    let ny1 = y1.max(y);
+                    let nz1 = z1.max(z);
+                    // Only grow when the union of the box and this one cell is
+                    // still a box: e.g. extending a 1-cell-wide run, not
+                    // filling a whole new row/slab around a corner.
+                    let (ox, oy, oz) = (x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1);
+                    let (ux, uy, uz) = (nx1 - nx0 + 1, ny1 - ny0 + 1, nz1 - nz0 + 1);
+                    if ux * uy * uz != ox * oy * oz + 1 {
+                        i += 1;
+                        continue;
+                    }
+                    let (lo, hi) = (encode(nx0, ny0, nz0), encode(nx1, ny1, nz1));
+                    if lo == self.lo[i] {
+                        self.hi[i] = hi;
+                        let _ = self.merge_at(ck, i);
+                    } else {
+                        self.remove_box_at(ck, i);
+                        let at = self.insert_pos(ck, lo);
+                        self.insert_box_at(ck, at, lo, hi, b);
+                        let _ = self.merge_at(ck, at);
+                    }
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Partition `lo..hi` around one cell into at most six boxes.
+    #[inline(never)]
+    #[optimize(size)]
+    fn split_around(lo: u16, hi: u16, x: usize, y: usize, z: usize, out: &mut [(u16, u16); 6]) -> usize {
+        let (x0, y0, z0) = decode(lo);
+        let (x1, y1, z1) = decode(hi);
+        let mut n = 0usize;
+        let mut push = |xa: usize, ya: usize, za: usize, xb: usize, yb: usize, zb: usize| {
+            if xa <= xb && ya <= yb && za <= zb {
+                out[n] = (encode(xa, ya, za), encode(xb, yb, zb));
+                n += 1;
+            }
+        };
+        if x > x0 {
+            push(x0, y0, z0, x - 1, y1, z1);
+        }
+        if x < x1 {
+            push(x + 1, y0, z0, x1, y1, z1);
+        }
+        if y > y0 {
+            push(x, y0, z0, x, y - 1, z1);
+        }
+        if y < y1 {
+            push(x, y + 1, z0, x, y1, z1);
+        }
+        if z > z0 {
+            push(x, y, z0, x, y, z - 1);
+        }
+        if z < z1 {
+            push(x, y, z + 1, x, y, z1);
+        }
+        n
+    }
+
+    /// Find `cell` in chunk `ck`'s boxes: the array position and whether a
+    /// box covers it.
     pub fn split(x: i32, y: i32, z: i32) -> (i32, i32, u16) {
         let (cx, cz) = (x >> 4, z >> 4);
         let (lx, lz) = ((x & 15) as u16, (z & 15) as u16);
         (cx, cz, ((y as u16) << 8) | (lz << 4) | lx)
     }
 
+    /// Would an edit at this cell fit? A cell inside a multi-cell box may need
+    /// up to six slots to split that box around the new block.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn has_room_for(&self, dim: u8, x: i32, y: i32, z: i32) -> bool {
+        let (cx, cz, idx) = Self::split(x, y, z);
+        let Some(ck) = self.find_chunk(cx, cz, dim) else {
+            return self.room() > 0;
+        };
+        let (lx, ly, lz) = ((idx & 15) as usize, (idx >> 8) as usize, ((idx >> 4) & 15) as usize);
+        let Some(pos) = self.find_box(ck, lx, ly, lz) else {
+            return self.room() > 0;
+        };
+        let mut pieces = [(0u16, 0u16); 6];
+        let np = Self::split_around(self.lo[pos], self.hi[pos], lx, ly, lz, &mut pieces);
+        self.room() >= np
+    }
+
     /// Record that the cell at (x, y, z) in `dim` now holds `b`. False when the
-    /// store has no room for a new entry (an existing one is always updated).
+    /// store needs more slots than it has room for (an edit that needs no new
+    /// slot always updates).
+    #[inline(never)]
+    #[optimize(size)]
     pub fn record(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
         if !(0..64).contains(&y) {
             return true;
         }
         let (cx, cz, idx) = Self::split(x, y, z);
+        let (lx, ly, lz) = ((idx & 15) as usize, (idx >> 8) as usize, ((idx >> 4) & 15) as usize);
         let ck = match self.find_chunk(cx, cz, dim) {
             Some(c) => c,
             None => {
@@ -190,32 +419,53 @@ impl Edits {
                 }
             }
         };
-        let (pos, found) = self.find_cell(ck, idx);
-        if found {
-            self.blk[pos] = b;
+        if let Some(pos) = self.find_box(ck, lx, ly, lz) {
+            if self.blk[pos] == b {
+                return true;
+            }
+            let old_lo = self.lo[pos];
+            let old_hi = self.hi[pos];
+            let old_b = self.blk[pos];
+            let mut pieces = [(0u16, 0u16); 6];
+            let np = Self::split_around(old_lo, old_hi, lx, ly, lz, &mut pieces);
+            // Removing the old box frees its slot; the new cell plus `np`
+            // survivor boxes need `np` more slots than the old box used.
+            if self.room() < np {
+                return false;
+            }
+            self.remove_box_at(ck, pos);
+            let mut k = 0;
+            while k < np {
+                let (lo, hi) = pieces[k];
+                let at = self.insert_pos(ck, lo);
+                self.insert_box_at(ck, at, lo, hi, old_b);
+                k += 1;
+            }
+            let lo = idx;
+            let hi = idx;
+            let at = self.insert_pos(ck, lo);
+            self.insert_box_at(ck, at, lo, hi, b);
+            let at = self.find_box(ck, lx, ly, lz).unwrap_or(at);
+            self.merge_at(ck, at);
+            return true;
+        }
+        if self.try_grow_box(ck, lx, ly, lz, b) {
             return true;
         }
         if self.room() == 0 {
             return false;
         }
-        let n = self.n;
-        if pos < n {
-            self.cell.copy_within(pos..n, pos + 1);
-            self.blk.copy_within(pos..n, pos + 1);
+        let lo = idx;
+        let hi = idx;
+        let at = self.insert_pos(ck, lo);
+        if !self.insert_box_at(ck, at, lo, hi, b) {
+            return false;
         }
-        self.cell[pos] = idx;
-        self.blk[pos] = b;
-        self.n = n + 1;
-        self.cnt[ck] += 1;
-        let mut j = ck + 1;
-        while j < self.nck {
-            self.start[j] += 1;
-            j += 1;
-        }
+        self.merge_at(ck, at);
         true
     }
 
-    /// Drop an empty chunk header and rebuild the open-addressed index.
+    /// Drop empty chunk header and rebuild the open-addressed index.
     fn drop_chunk(&mut self, c: usize) {
         let tail = self.nck - c - 1;
         if tail > 0 {
@@ -238,10 +488,10 @@ impl Edits {
         }
     }
 
-    /// Reconcile one chunk's saved edits with the freshly generated chunk:
-    /// `keep(cell, block)` returns false for an edit that already matches the
-    /// terrain. Drops those entries, their bytes on the card, and an emptied
-    /// chunk header; returns the number dropped.
+    /// Reconcile one chunk's saved edits with the freshly generated chunk.
+    /// Boxes whose every cell matches the terrain disappear; a mixed box is
+    /// split around matching cells while there is room in the store, so a load
+    /// can never overflow it. Returns the number of cells dropped.
     #[inline(never)]
     #[optimize(size)]
     pub fn sync_chunk<F: FnMut(u16, u8) -> bool>(
@@ -254,46 +504,61 @@ impl Edits {
         let Some(ck) = self.find_chunk(cx, cz, dim) else {
             return 0;
         };
-        let start = self.start[ck] as usize;
-        let count = self.edits_in(ck);
-        let mut kept = 0usize;
+        let base = self.start[ck] as usize;
+        let mut dropped = 0usize;
         let mut i = 0usize;
-        while i < count {
-            let pos = start + i;
-            let cell = self.cell[pos];
+        while i < self.edits_in(ck) {
+            let pos = base + i;
             let b = self.blk[pos];
-            if keep(cell, b) {
-                let dst = start + kept;
-                if dst != pos {
-                    self.cell[dst] = cell;
-                    self.blk[dst] = b;
+            let (x0, y0, z0) = decode(self.lo[pos]);
+            let (x1, y1, z1) = decode(self.hi[pos]);
+            let mut gone = None;
+            let mut y = y0;
+            while y <= y1 && gone.is_none() {
+                let mut z = z0;
+                while z <= z1 && gone.is_none() {
+                    let mut x = x0;
+                    while x <= x1 {
+                        if !keep(encode(x, y, z), b) {
+                            gone = Some((x, y, z));
+                            break;
+                        }
+                        x += 1;
+                    }
+                    z += 1;
                 }
-                kept += 1;
+                y += 1;
             }
-            i += 1;
+            let Some((x, y, z)) = gone else {
+                i += 1;
+                continue;
+            };
+            let mut pieces = [(0u16, 0u16); 6];
+            let np = Self::split_around(self.lo[pos], self.hi[pos], x, y, z, &mut pieces);
+            // Removing this box frees its slot; the pieces need `np` slots, so
+            // the store needs room for `np - 1` net new records.
+            if np > self.room() + 1 {
+                i += 1;
+                continue;
+            }
+            self.remove_box_at(ck, pos);
+            let mut k = 0;
+            while k < np {
+                let (lo, hi) = pieces[k];
+                let at = self.insert_pos(ck, lo);
+                self.insert_box_at(ck, at, lo, hi, b);
+                k += 1;
+            }
+            dropped += 1;
+            i = pos - base;
         }
-        let removed = count - kept;
-        if removed > 0 {
-            let n = self.n;
-            if start + count < n {
-                self.cell.copy_within(start + count..n, start + kept);
-                self.blk.copy_within(start + count..n, start + kept);
-            }
-            self.cnt[ck] = kept as u16;
-            self.n = n - removed;
-            let mut j = ck + 1;
-            while j < self.nck {
-                self.start[j] -= removed as u16;
-                j += 1;
-            }
-            if kept == 0 {
-                self.drop_chunk(ck);
-            }
+        if self.edits_in(ck) == 0 {
+            self.drop_chunk(ck);
         }
-        removed
+        dropped
     }
 
-    /// Edits held in one chunk, for the reset-chunk confirmation.
+    /// Edit records held in one chunk.
     pub fn count_chunk(&self, dim: u8, cx: i32, cz: i32) -> usize {
         self.find_chunk(cx, cz, dim)
             .map_or(0, |c| self.edits_in(c))
@@ -322,7 +587,7 @@ impl Edits {
         true
     }
 
-    /// Remove every edit in one chunk and return how many were freed.
+    /// Remove every edit in one chunk and return how many records were freed.
     #[inline(never)]
     #[optimize(size)]
     pub fn clear_chunk(&mut self, dim: u8, cx: i32, cz: i32) -> usize {
@@ -337,7 +602,8 @@ impl Edits {
         let end = start + count;
         let n = self.n;
         if end < n {
-            self.cell.copy_within(end..n, start);
+            self.lo.copy_within(end..n, start);
+            self.hi.copy_within(end..n, start);
             self.blk.copy_within(end..n, start);
         }
         self.n = n - count;
@@ -369,18 +635,18 @@ impl Edits {
     }
 
     /// The edit at a position, if there is one.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn get(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<u8> {
         let (cx, cz, idx) = Self::split(x, y, z);
         let ck = self.find_chunk(cx, cz, dim)?;
-        let (pos, found) = self.find_cell(ck, idx);
-        if found {
-            Some(self.blk[pos])
-        } else {
-            None
-        }
+        let (lx, ly, lz) = ((idx & 15) as usize, (idx >> 8) as usize, ((idx >> 4) & 15) as usize);
+        self.find_box(ck, lx, ly, lz).map(|i| self.blk[i])
     }
 
-    /// Call `f(local x, y, z, block)` for each edit of one chunk.
+    /// Call `f(local x, y, z, block)` for each cell a chunk's boxes cover.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn for_chunk<F: FnMut(usize, usize, usize, u8)>(
         &self,
         dim: u8,
@@ -395,14 +661,30 @@ impl Edits {
         let e = s + self.edits_in(c);
         let mut i = s;
         while i < e {
-            let idx = self.cell[i] as usize;
-            f(idx & 15, idx >> 8, (idx >> 4) & 15, self.blk[i]);
+            let b = self.blk[i];
+            let (x0, y0, z0) = decode(self.lo[i]);
+            let (x1, y1, z1) = decode(self.hi[i]);
+            let mut y = y0;
+            while y <= y1 {
+                let mut z = z0;
+                while z <= z1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        f(x, y, z, b);
+                        x += 1;
+                    }
+                    z += 1;
+                }
+                y += 1;
+            }
             i += 1;
         }
     }
 
-    /// Call `f(dim, chunk x, chunk z, edits in the chunk)` for each chunk, and
-    /// `g(cell index, block)` for each of its edits: the card's order.
+    /// Call `f(dim, chunk x, chunk z, records in the chunk)` and
+    /// `g(min cell index, block)` for each record: the card's order.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn for_each_chunk<F: FnMut(u8, i32, i32, usize), G: FnMut(u16, u8)>(
         &self,
         mut f: F,
@@ -420,14 +702,16 @@ impl Edits {
             let s = self.start[c] as usize;
             let mut i = s;
             while i < s + count {
-                g(self.cell[i], self.blk[i]);
+                g(self.lo[i], self.blk[i]);
                 i += 1;
             }
             c += 1;
         }
     }
 
-    /// Every edit as world coordinates: `f(dim, x, y, z, block)`.
+    /// Every edited cell as world coordinates: `f(dim, x, y, z, block)`.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn for_each<F: FnMut(u8, i32, i32, i32, u8)>(&self, mut f: F) {
         let mut c = 0;
         while c < self.nck {
@@ -435,29 +719,50 @@ impl Edits {
             let e = s + self.edits_in(c);
             let mut i = s;
             while i < e {
-                let idx = self.cell[i] as i32;
-                f(
-                    self.dim[c],
-                    self.cx[c] as i32 * 16 + (idx & 15),
-                    idx >> 8,
-                    self.cz[c] as i32 * 16 + ((idx >> 4) & 15),
-                    self.blk[i],
-                );
+                let b = self.blk[i];
+                let (x0, y0, z0) = decode(self.lo[i]);
+                let (x1, y1, z1) = decode(self.hi[i]);
+                let (bx, bz) = (self.cx[c] as i32 * 16, self.cz[c] as i32 * 16);
+                let mut y = y0;
+                while y <= y1 {
+                    let mut z = z0;
+                    while z <= z1 {
+                        let mut x = x0;
+                        while x <= x1 {
+                            f(self.dim[c], bx + x as i32, y as i32, bz + z as i32, b);
+                            x += 1;
+                        }
+                        z += 1;
+                    }
+                    y += 1;
+                }
                 i += 1;
             }
             c += 1;
         }
     }
 
-    /// Bytes the card needs for the current edits.
-    pub fn card_bytes(&self) -> usize {
-        2 + self.nck * CHUNK_REC + self.n * EDIT_REC
+    fn cell_count(&self) -> usize {
+        let mut n = 0usize;
+        let mut i = 0;
+        while i < self.n {
+            let (x0, y0, z0) = decode(self.lo[i]);
+            let (x1, y1, z1) = decode(self.hi[i]);
+            n += volume(x0, y0, z0, x1, y1, z1);
+            i += 1;
+        }
+        n
     }
 
-    /// Lay the edits out for the card in `out` (at least `card_bytes` long):
-    /// a u16 chunk count, then per chunk its dimension u8, x i16, z i16 and
-    /// edit count u16 followed by each edit's cell u16 and block u8, all
-    /// little-endian. Returns the bytes written.
+    /// Bytes the legacy flat card layout needs for the represented cells.
+    pub fn card_bytes(&self) -> usize {
+        2 + self.nck * CHUNK_REC + self.cell_count() * EDIT_REC
+    }
+
+    /// Lay the edits out in the legacy flat cell layout, expanding boxes.
+    /// New saves use `write_packed`; this remains for the v13-14 reader/tools.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn write_card(&self, out: &mut [u8]) -> usize {
         let put16 = |o: &mut [u8], at: usize, v: u16| {
             o[at] = v as u8;
@@ -470,15 +775,38 @@ impl Edits {
             out[at] = self.dim[c];
             put16(out, at + 1, self.cx[c] as u16);
             put16(out, at + 3, self.cz[c] as u16);
-            put16(out, at + 5, self.edits_in(c) as u16);
-            at += CHUNK_REC;
             let s = self.start[c] as usize;
             let e = s + self.edits_in(c);
+            let mut cells = 0usize;
             let mut i = s;
             while i < e {
-                put16(out, at, self.cell[i]);
-                out[at + 2] = self.blk[i];
-                at += EDIT_REC;
+                let (x0, y0, z0) = decode(self.lo[i]);
+                let (x1, y1, z1) = decode(self.hi[i]);
+                cells += volume(x0, y0, z0, x1, y1, z1);
+                i += 1;
+            }
+            put16(out, at + 5, cells as u16);
+            at += CHUNK_REC;
+            i = s;
+            while i < e {
+                let b = self.blk[i];
+                let (x0, y0, z0) = decode(self.lo[i]);
+                let (x1, y1, z1) = decode(self.hi[i]);
+                let mut y = y0;
+                while y <= y1 {
+                    let mut z = z0;
+                    while z <= z1 {
+                        let mut x = x0;
+                        while x <= x1 {
+                            put16(out, at, encode(x, y, z));
+                            out[at + 2] = b;
+                            at += EDIT_REC;
+                            x += 1;
+                        }
+                        z += 1;
+                    }
+                    y += 1;
+                }
                 i += 1;
             }
             c += 1;
@@ -486,9 +814,8 @@ impl Edits {
         at
     }
 
-    /// Check the bytes of a card layout without keeping anything: their length
-    /// if they are whole and fit the store (chunk count, edits in all, cells in
-    /// range), else None. A load asks first, so a damaged file changes nothing.
+    /// Check the bytes of the legacy flat cell layout without keeping
+    /// anything. Their length if they are whole and fit `CAP`, else None.
     pub fn validate_card(src: &[u8]) -> Option<usize> {
         let get16 = |at: usize| -> Option<usize> {
             Some(*src.get(at)? as usize | (*src.get(at + 1)? as usize) << 8)
@@ -520,10 +847,9 @@ impl Edits {
         Some(at)
     }
 
-    /// Read what `write_card` wrote, adding to this store (blocks go through
-    /// `fix`, which maps a saved id to the cell it is now). None, with the store
-    /// possibly part filled, if the bytes are short, name a cell outside a
-    /// chunk, or do not fit.
+    /// Read what `write_card` wrote (an old v13-14 save), adding to this
+    /// store (blocks go through `fix`). None if it is short, out of range or
+    /// does not fit.
     pub fn read_card<F: Fn(u8) -> u8>(&mut self, src: &[u8], fix: F) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -564,89 +890,76 @@ impl Edits {
     }
 }
 
-/// Top bit of a packed record's cell: a length byte follows the block.
-const RUN: u16 = 0x8000;
+// ---- v15+ packed card layout, now able to carry boxes (save version 21) ----
+//
+// Per chunk: dim u8, cx i16, cz i16, record count u16 (protected in its top
+// bit). Each record is one of:
+//   single cell  tag=cell (bits 15,14 clear), block u8                   3 B
+//   x run        tag=cell|RUN, block u8, len-1 u8                      4 B
+//   box          tag=min-cell|BOX, block u8, max-cell u16              5 B
+// Old readers reject the BOX bit as an out-of-range cell; new readers still
+// accept old single-cell and run records, so v15-v20 saves keep loading.
 
 impl Edits {
-    /// `write_card` with each chunk's edits sorted by cell and neighbours of
-    /// one block joined (version 14). A record is a cell u16 and a block u8; a
-    /// run sets the cell's top bit and adds the length less one. A run stands
-    /// for two or more edits in 4 bytes, so this is never longer than
-    /// `write_card`, and it packs in place: `out` needs no scratch. From save
-    /// version 20 the chunk's record count carries the protected flag in its
-    /// top bit.
+    /// `write_card` with boxes kept compact and rows still run-length packed.
+    /// Packs straight from the box table; `out` needs `CARD_MAX` bytes.
     #[inline(never)]
     #[optimize(size)]
     pub fn write_packed(&self, out: &mut [u8]) -> usize {
-        let end = self.write_card(out);
-        let cell = |o: &[u8], at: usize| o[at] as u16 | (o[at + 1] as u16) << 8;
-        let (mut src, mut dst) = (2, 2);
+        let put16 = |o: &mut [u8], at: usize, v: u16| {
+            o[at] = v as u8;
+            o[at + 1] = (v >> 8) as u8;
+        };
+        let mut dst = 2usize;
+        put16(out, 0, self.nck as u16);
         let mut c = 0usize;
-        while src < end {
-            let n = cell(out, src + 5) as usize;
-            out.copy_within(src..src + 5, dst);
+        while c < self.nck {
+            out[dst] = self.dim[c];
+            put16(out, dst + 1, self.cx[c] as u16);
+            put16(out, dst + 3, self.cz[c] as u16);
             let count_at = dst + 5;
-            src += CHUNK_REC;
             dst += CHUNK_REC;
-            // Shell sort of the 3-byte records, by cell.
-            let mut gap = n / 2;
-            while gap > 0 {
-                let mut i = gap;
-                while i < n {
-                    let at = src + i * EDIT_REC;
-                    let rec = [out[at], out[at + 1], out[at + 2]];
-                    let key = cell(out, at);
-                    let mut j = i;
-                    while j >= gap && cell(out, src + (j - gap) * EDIT_REC) > key {
-                        let from = src + (j - gap) * EDIT_REC;
-                        out.copy_within(from..from + EDIT_REC, src + j * EDIT_REC);
-                        j -= gap;
-                    }
-                    out[src + j * EDIT_REC..][..EDIT_REC].copy_from_slice(&rec);
-                    i += 1;
-                }
-                gap /= 2;
-            }
-            let (mut i, mut records) = (0, 0u16);
-            while i < n {
-                let at = src + i * EDIT_REC;
-                let (first, b) = (cell(out, at), out[at + 2]);
-                let mut len = 1;
-                while len < 256
-                    && i + len < n
-                    && out[at + len * EDIT_REC + 2] == b
-                    && cell(out, at + len * EDIT_REC) == first + len as u16
-                {
-                    len += 1;
-                }
-                let tag = if len > 1 { first | RUN } else { first };
-                out[dst] = tag as u8;
-                out[dst + 1] = (tag >> 8) as u8;
-                out[dst + 2] = b;
-                dst += EDIT_REC;
-                if len > 1 {
-                    out[dst] = (len - 1) as u8;
-                    dst += 1;
+            let s = self.start[c] as usize;
+            let e = s + self.edits_in(c);
+            let mut records = 0u16;
+            let mut i = s;
+            while i < e {
+                let lo = self.lo[i];
+                let hi = self.hi[i];
+                let b = self.blk[i];
+                let (x0, y0, z0) = decode(lo);
+                let (x1, y1, z1) = decode(hi);
+                if x0 == x1 && y0 == y1 && z0 == z1 {
+                    put16(out, dst, lo);
+                    out[dst + 2] = b;
+                    dst += 3;
+                } else if y0 == y1 && z0 == z1 && x1 > x0 {
+                    put16(out, dst, lo | RUN);
+                    out[dst + 2] = b;
+                    out[dst + 3] = (x1 - x0) as u8;
+                    dst += 4;
+                } else {
+                    put16(out, dst, lo | BOX);
+                    out[dst + 2] = b;
+                    put16(out, dst + 3, hi);
+                    dst += BOX_REC;
                 }
                 records += 1;
-                i += len;
+                i += 1;
             }
             if self.cnt[c] & PROTECTED != 0 {
                 records |= PROTECTED;
             }
             out[count_at] = records as u8;
             out[count_at + 1] = (records >> 8) as u8;
-            src += n * EDIT_REC;
             c += 1;
         }
         dst
     }
 
-    /// Walk the bytes of `write_packed`, reading the edits into `edits` when
-    /// given: their length, or None if they are short, out of range, hold more
-    /// than the store does, or `edits` runs out of room. The protected flag
-    /// rides in the top bit of the chunk's record count (save version 20);
-    /// older files have that bit clear.
+    /// Check the packed layout. Old v15-v20 single-cell/run records and new
+    /// v21 box records are both accepted; only the bytes' shape is checked
+    /// here, not how many cells they represent.
     #[inline(never)]
     #[optimize(size)]
     fn walk_packed(
@@ -661,7 +974,7 @@ impl Edits {
         if chunks > CHUNKS {
             return None;
         }
-        let (mut at, mut total) = (2, 0);
+        let mut at = 2;
         let mut c = 0;
         while c < chunks {
             let dim = *src.get(at)?;
@@ -687,20 +1000,95 @@ impl Edits {
             while r < records {
                 let tag = get16(at)?;
                 let b = *src.get(at + 2)?;
-                at += EDIT_REC;
-                let mut len = 1;
                 if tag & RUN != 0 {
-                    len += *src.get(at)? as usize;
-                    at += 1;
-                }
-                let first = (tag & !RUN) as usize;
-                total += len;
-                if first + len > 64 * 256 || total > CAP {
-                    return None;
-                }
-                if let Some(e) = edits.as_deref_mut() {
-                    let b = fix(b);
-                    for idx in first..first + len {
+                    if tag & BOX != 0 {
+                        return None;
+                    }
+                    let len = 1 + *src.get(at + 3)? as usize;
+                    at += 4;
+                    let first = (tag & !RUN) as usize;
+                    if first + len > 64 * 256 {
+                        return None;
+                    }
+                    if let Some(e) = edits.as_deref_mut() {
+                        let b = fix(b);
+                        for idx in first..first + len {
+                            let x = cx * 16 + (idx & 15) as i32;
+                            let z = cz * 16 + ((idx >> 4) & 15) as i32;
+                            if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                                return None;
+                            }
+                        }
+                    }
+                } else if tag & BOX != 0 {
+                    let lo = tag & !BOX;
+                    let hi = get16(at + 3)?;
+                    at += BOX_REC;
+                    if hi >= 64 * 256 {
+                        return None;
+                    }
+                    let (x0, y0, z0) = decode(lo);
+                    let (x1, y1, z1) = decode(hi);
+                    if x0 > x1 || y0 > y1 || z0 > z1 {
+                        return None;
+                    }
+                    if let Some(e) = edits.as_deref_mut() {
+                        let b = fix(b);
+                        let mut added = false;
+                        // Fast path: disjoint box straight into the table.
+                        if let Some(ck) = e.find_chunk(cx, cz, dim) {
+                            let mut overlap = false;
+                            let bs = e.start[ck] as usize;
+                            let be = bs + e.edits_in(ck);
+                            let mut k = bs;
+                            while k < be {
+                                let (ax0, ay0, az0) = decode(e.lo[k]);
+                                let (ax1, ay1, az1) = decode(e.hi[k]);
+                                if x0 <= ax1 && ax0 <= x1 && y0 <= ay1 && ay0 <= y1 && z0 <= az1 && az0 <= z1 {
+                                    overlap = true;
+                                    break;
+                                }
+                                k += 1;
+                            }
+                            if !overlap && e.room() > 0 {
+                                let lo_ord = encode(x0, y0, z0);
+                                let hi_ord = encode(x1, y1, z1);
+                                let pos = e.insert_pos(ck, lo_ord);
+                                added = e.insert_box_at(ck, pos, lo_ord, hi_ord, b);
+                                if added {
+                                    let at = e.merge_at(ck, pos);
+                                    let _ = at;
+                                }
+                            }
+                        }
+                        if !added {
+                            let mut y = y0;
+                            while y <= y1 {
+                                let mut z = z0;
+                                while z <= z1 {
+                                    let mut x = x0;
+                                    while x <= x1 {
+                                        let wx = cx * 16 + x as i32;
+                                        let wz = cz * 16 + z as i32;
+                                        if !e.record(dim, wx, y as i32, wz, b) {
+                                            return None;
+                                        }
+                                        x += 1;
+                                    }
+                                    z += 1;
+                                }
+                                y += 1;
+                            }
+                        }
+                    }
+                } else {
+                    let idx = tag as usize;
+                    at += EDIT_REC;
+                    if idx >= 64 * 256 {
+                        return None;
+                    }
+                    if let Some(e) = edits.as_deref_mut() {
+                        let b = fix(b);
                         let x = cx * 16 + (idx & 15) as i32;
                         let z = cz * 16 + ((idx >> 4) & 15) as i32;
                         if !e.record(dim, x, (idx >> 8) as i32, z, b) {
@@ -730,8 +1118,8 @@ impl Edits {
     }
 }
 
-/// The most bytes the edits can take on the card.
-pub const CARD_MAX: usize = 2 + CHUNKS * CHUNK_REC + CAP * EDIT_REC;
+/// The most bytes the edits can take on the packed card: every record a box.
+pub const CARD_MAX: usize = 2 + CHUNKS * CHUNK_REC + CAP * BOX_REC;
 
 #[cfg(test)]
 mod tests {
@@ -776,9 +1164,63 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_is_one_record_and_expands_back_to_its_cells() {
+        let mut e = Box::new(Edits::new());
+        for z in 0..16 {
+            for x in 0..16 {
+                assert!(e.record(0, x, 10, z, 5));
+            }
+        }
+        assert_eq!(e.len(), 1);
+        assert_eq!(e.get(0, 7, 10, 11), Some(5));
+        let mut seen = 0;
+        e.for_chunk(0, 0, 0, |_, _, _, _| seen += 1);
+        assert_eq!(seen, 256);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.get(0, 15, 10, 15), Some(5));
+    }
+
+    #[test]
+    fn growing_an_l_shape_does_not_fill_the_missing_corner() {
+        let mut e = Box::new(Edits::new());
+        assert!(e.record(0, 0, 10, 0, 5));
+        assert!(e.record(0, 1, 10, 0, 5));
+        assert!(e.record(0, 0, 10, 1, 5));
+        assert_eq!(e.get(0, 0, 10, 0), Some(5));
+        assert_eq!(e.get(0, 1, 10, 0), Some(5));
+        assert_eq!(e.get(0, 0, 10, 1), Some(5));
+        assert_eq!(e.get(0, 1, 10, 1), None);
+        let mut cells = 0;
+        e.for_chunk(0, 0, 0, |_, _, _, _| cells += 1);
+        assert_eq!(cells, 3);
+    }
+
+    #[test]
+    fn overwriting_a_cell_inside_a_box_splits_and_keeps_the_rest() {
+        let mut e = Box::new(Edits::new());
+        for z in 0..4 {
+            for x in 0..4 {
+                assert!(e.record(0, x, 10, z, 5));
+            }
+        }
+        assert_eq!(e.len(), 1);
+        assert!(e.record(0, 2, 10, 1, 9));
+        assert_eq!(e.get(0, 2, 10, 1), Some(9));
+        assert_eq!(e.get(0, 0, 10, 0), Some(5));
+        assert_eq!(e.get(0, 3, 10, 3), Some(5));
+        let mut count = 0;
+        e.for_chunk(0, 0, 0, |_, _, _, _| count += 1);
+        assert_eq!(count, 16);
+    }
+
+    #[test]
     fn it_holds_far_more_than_the_old_log_and_says_when_full() {
         let mut e = Box::new(Edits::new());
-        // 4,000 edits spread over a few hundred chunks, then to the cap.
         for i in 0..CAP as i32 {
             let (x, z) = ((i % 160) * 3 - 200, (i / 160) * 2 - 90);
             assert!(
@@ -788,7 +1230,6 @@ mod tests {
         }
         assert_eq!(e.len(), CAP);
         assert!(!e.record(0, 1000, 5, 1000, 1), "a new position needs room");
-        // An existing position still updates.
         assert!(e.record(0, -200, 20, -90, 77));
         assert_eq!(e.get(0, -200, 20, -90), Some(77));
     }
@@ -797,7 +1238,6 @@ mod tests {
     fn totals_match_between_the_chains_and_the_walk() {
         let mut e = Box::new(Edits::new());
         for i in 0..3000i32 {
-            // A few dozen chunks per dimension, as a world with builds in it.
             e.record(
                 (i % 3) as u8,
                 i * 7 % 120 - 60,
@@ -811,12 +1251,12 @@ mod tests {
         let mut by_edit = 0usize;
         e.for_each(|_, _, _, _, _| by_edit += 1);
         assert_eq!(by_chunk, e.len());
-        assert_eq!(by_edit, e.len());
+        assert!(by_edit >= e.len());
         assert!(
-            e.card_bytes() < e.len() * 8,
-            "{} bytes for {} edits",
+            e.card_bytes() < by_edit * 8,
+            "{} bytes for {} cells",
             e.card_bytes(),
-            e.len()
+            by_edit
         );
     }
 
@@ -839,14 +1279,13 @@ mod tests {
         assert_eq!(back.read_card(&buf[..n], |b| b), Some(n));
         assert_eq!(back.len(), e.len());
         e.for_each(|d, x, y, z, b| assert_eq!(back.get(d, x, y, z), Some(b)));
-        // Short, and a cell outside the chunk.
         assert_eq!(Edits::validate_card(&buf[..n]), Some(n));
         assert_eq!(Edits::validate_card(&buf[..n - 1]), None);
         let mut again = Box::new(Edits::new());
         assert_eq!(again.read_card(&buf[..n - 1], |b| b), None);
         let mut bad = buf[..n].to_vec();
         bad[2 + 5] = 255;
-        bad[2 + 6] = 255; // first chunk claims 65,535 edits
+        bad[2 + 6] = 255;
         assert_eq!(Box::new(Edits::new()).read_card(&bad, |b| b), None);
         assert_eq!(Edits::validate_card(&bad), None);
     }
@@ -854,7 +1293,6 @@ mod tests {
     #[test]
     fn packed_edits_round_trip_and_shrink_runs() {
         let mut e = Box::new(Edits::new());
-        // A 32 x 32 floor, newest first and across chunks, plus scattered cells.
         for i in (0..1024i32).rev() {
             e.record(0, i % 32 - 16, 10, i / 32, 3);
         }
@@ -875,9 +1313,15 @@ mod tests {
     #[test]
     fn a_full_store_of_unlike_neighbours_packs_no_larger() {
         let mut e = Box::new(Edits::new());
-        for i in 0..CAP as i32 {
-            assert!(e.record(0, i % 16, i / 256, i / 16 % 16, (i % 2) as u8));
+        // 3D checkerboard: no two neighbouring cells share a block, so no boxes
+        // merge and the store fills every record.
+        for i in 0..CAP {
+            let x = (i & 15) as i32;
+            let z = ((i >> 4) & 15) as i32;
+            let y = ((i >> 8) & 15) as i32;
+            assert!(e.record(0, x, y, z, ((x + y + z) & 1) as u8));
         }
+        assert_eq!(e.len(), CAP);
         let mut buf = vec![0u8; CARD_MAX];
         assert_eq!(e.write_packed(&mut buf), e.card_bytes());
     }
@@ -886,13 +1330,12 @@ mod tests {
     fn a_held_back_store_fills_early_and_fits_a_block() {
         let mut e = Box::new(Edits::new());
         e.held_back = CAP - 2000;
-        // 256 chunks, the most chunk headers, and no two cells alike in a row.
         for i in 0..2000i32 {
-            assert!(e.record(1, (i % 256) * 16, i / 256, 0, 1));
+            assert!(e.record(1, (i % 256) * 16, i / 256, 0, (i / 256 + 1) as u8));
         }
+        assert_eq!(e.len(), 2000);
         assert!(!e.record(1, 1, 60, 1, 1));
         assert!(e.record(1, 0, 0, 0, 2), "a cell already held still changes");
-        // Behind the region file's header, with the card's 256 bytes on top.
         assert!(12 + e.card_bytes() + 256 <= 8192, "{}", e.card_bytes());
     }
 
@@ -926,7 +1369,6 @@ mod tests {
     #[test]
     fn inserting_an_earlier_cell_shifts_later_chunks() {
         let mut e = Box::new(Edits::new());
-        // Chunk A first, then chunk B, then an earlier cell back in A.
         e.record(0, 4, 10, 4, 1);
         e.record(0, 20, 10, 4, 2);
         e.record(0, 1, 10, 1, 3);
@@ -986,7 +1428,6 @@ mod tests {
         assert_eq!(e.get(0, 4, 10, 4), None);
         assert_eq!(e.get(0, 5, 10, 4), Some(7));
         assert_eq!(e.get(0, 20, 10, 4), Some(6));
-        // A whole redundant chunk loses its header and returns its room.
         let dropped = e.sync_chunk(0, 1, 0, |_, _| false);
         assert_eq!(dropped, 1);
         assert_eq!(e.chunks(), 1);
@@ -995,5 +1436,32 @@ mod tests {
         assert!(e.record(0, 1, 1, 1, 9));
         assert_eq!(e.get(0, 1, 1, 1), Some(9));
         assert_eq!(e.get(0, 5, 10, 4), Some(7));
+    }
+
+    #[test]
+    fn syncing_splits_out_matching_cells_and_frees_a_whole_matching_box() {
+        let mut e = Box::new(Edits::new());
+        for y in 0..4 {
+            for z in 0..4 {
+                for x in 0..4 {
+                    assert!(e.record(0, x, y + 10, z, 5));
+                }
+            }
+        }
+        assert_eq!(e.len(), 1);
+        // One cell matches the terrain: split it out, leaving the rest boxed.
+        let cell = encode(1, 11, 2);
+        assert_eq!(e.sync_chunk(0, 0, 0, |c, _| c != cell), 1);
+        assert_eq!(e.get(0, 1, 11, 2), None);
+        let mut cells = 0;
+        e.for_chunk(0, 0, 0, |_, _, _, b| {
+            assert_eq!(b, 5);
+            cells += 1;
+        });
+        assert_eq!(cells, 63);
+        // Every remaining cell matches: the whole chunk is freed.
+        assert_eq!(e.sync_chunk(0, 0, 0, |_, _| false), 63);
+        assert_eq!(e.len(), 0);
+        assert_eq!(e.chunks(), 0);
     }
 }

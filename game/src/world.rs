@@ -207,14 +207,14 @@ const NO_SLOT: u16 = u16::MAX;
 /// ~20% full (48-chunk survey: mean 643 faces, p90 993, max 1219).
 ///
 /// ARENA_PER_SLOT is a budget, not a per-chunk cap: one chunk may still use up
-/// to MAX_FACES as long as the ring's total fits. At 1248 a ring where every
+/// to MAX_FACES as long as the ring's total fits. At 1224 a ring where every
 /// chunk hit the survey maximum (and the streaming reserve slot is live too)
 /// still fits. Past that, arena_alloc compacts and then truncates the mesh (the
 /// same failure the fixed slots have at MAX_FACES).
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
 } else {
-    1248
+    1224
 };
 const ARENA_FACES: usize = POOL * ARENA_PER_SLOT;
 static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];

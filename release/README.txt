@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.5.2
+VoXide Deluxe (PSX)  -  v0.6.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,11 +8,19 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.5.2:
-- PS1 free RAM raised from 10,856 B to 30,200 B by trimming the shared face
-  arena and AO packet pool. Gameplay limits, save format and behaviour are
-  unchanged; AO faces past the budget still draw flat, and the per-chunk face
-  ceiling stays at 3000 so truncation cannot start closer to the camera.
+New in v0.6.0:
+- Edits are stored as axis-aligned boxes: walls, floors, roofs, fence lines,
+  pillars and filled cuboids of one block compress into one record. The same
+  4,096-record budget can now hold tens of thousands of placed blocks.
+- Saving uses VOXS v21 with packed box records; older saves still load.
+  Overwriting a block inside a box splits it cleanly, and chunks regenerate
+  with matching edit cells still pruned.
+- The loading screen now appears before a saved world is read from the memory
+  card and before dimension changes rebuild the chunk ring.
+
+Includes the v0.5.2 additions:
+- PS1 free RAM raised by trimming the shared face arena and AO packet pool;
+  gameplay limits and save compatibility unchanged.
 
 Includes the v0.5.1 additions:
 - RESET CHUNK... can protect chunks with Triangle (`[P]`); protected chunks
