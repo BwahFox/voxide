@@ -45,9 +45,9 @@ made on either version can be copied to the other:
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 20, byte-for-byte the same layout as
-  `game/src/save.rs`. Older versions 1..19 (except the unreleased 14/15) are
-  read; new saves are written as version 20.
+- Payload: `VOXS` version 21, byte-for-byte the same layout as
+  `game/src/save.rs`. Older versions 1..20 (except the unreleased 14/15) are
+  read; new saves are written as version 21.
 
 Default card path, in order:
 
@@ -116,7 +116,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v20 edit list as the game, so saved maps load directly on PS1 or
+the same VOXS v21 edit list as the game, so saved maps load directly on PS1 or
 PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
 seed + edits, exactly like a normal save.
 

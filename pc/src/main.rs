@@ -337,7 +337,7 @@ fn cmd_save(args: &[String]) {
             println!("Card files: BESLES-00000VOXIDE01..99, title '{}'", save::FILE_TITLE);
             println!("Settings file: {}, title '{}'", save::SETTINGS_FILE, save::SETTINGS_TITLE);
             println!("Memory-card image: 131072 bytes (128 KiB), standard PS1 filesystem + PMC1 container");
-            println!("Older save versions 1..19 (except 14/15) are read; new saves are version 20.");
+            println!("Older save versions 1..20 (except 14/15) are read; new saves are version 21.");
             println!("PS1 memory-card file layout is implemented by psx-mc (same crate as the PS1 build).");
         }
         "inspect" => {
