@@ -219,6 +219,10 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
         put(x, y, z, b);
         unsafe { LAST_SECOND = b };
     }
+    if item == DOOR_C {
+        let f = bstate::door_facing(get_block_i32(px, py, pz));
+        mirror_double_door_partner(px, py, pz, f);
+    }
     // A door, piston or block of TNT set down beside power reacts at once.
     crate::redstone::poke(px, py, pz);
     Some((px, py, pz))
@@ -226,9 +230,31 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
 
 // ---- Doors.
 
-/// A door placed beside an existing door along the same wall gets the
-/// opposite facing, so the pair forms a proper double door (hinges on the
-/// outside, leaves opening away from each other).
+/// Mirror one existing door column to `facing_new`, keeping its open state.
+#[inline(never)]
+#[optimize(size)]
+fn mirror_door_column(x: i32, y: i32, z: i32, b: u8, facing_new: u8) {
+    let open = bstate::door_open(b);
+    let low = if bstate::door_upper(b) { y - 1 } else { y };
+    let mut half = 0;
+    while half < 2 {
+        let cy = low + half;
+        let c = get_block_i32(x, cy, z);
+        if bstate::is_door(c) {
+            put(
+                x,
+                cy,
+                z,
+                bstate::door(half == 1, facing_new, open),
+            );
+        }
+        half += 1;
+    }
+}
+
+/// Choose the facing for a new door so a same-wall neighbour forms a double
+/// door: the leaves open outward on opposite sides. Pure (no world writes);
+/// call `mirror_double_door_partner` after the new door is placed.
 #[inline(never)]
 #[optimize(size)]
 pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
@@ -240,12 +266,33 @@ pub fn double_door_facing(x: i32, y: i32, z: i32, facing: u8) -> u8 {
         let nx = x + sx * side;
         let nz = z + sz * side;
         let n = get_block_i32(nx, y, nz);
-        if bstate::is_door(n) && bstate::door_facing(n) == f {
-            return (f + 2) & 3;
+        if bstate::is_door(n) {
+            let g = bstate::door_facing(n);
+            if g == f || g == ((f + 2) & 3) {
+                return if side < 0 { f } else { (f + 2) & 3 };
+            }
         }
         side += 2;
     }
     f
+}
+
+/// After a door is placed facing `facing`, mirror the lower-side neighbour of
+/// its double-door pair if that neighbour faces the wrong way. Existing door
+/// cells are already edits, so this only changes their state.
+#[inline(never)]
+#[optimize(size)]
+pub fn mirror_double_door_partner(x: i32, y: i32, z: i32, facing: u8) {
+    let f = facing & 3;
+    let ex = bstate::FDZ[f as usize];
+    let ez = -bstate::FDX[f as usize];
+    let nx = x - ex;
+    let nz = z - ez;
+    let n = get_block_i32(nx, y, nz);
+    let want = (f + 2) & 3;
+    if bstate::is_door(n) && bstate::door_facing(n) != want {
+        mirror_door_column(nx, y, nz, n, want);
+    }
 }
 
 /// Open or close the door that has a half at (x, y, z): both halves.

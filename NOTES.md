@@ -103,6 +103,6 @@ direction was dropped.
   a 4 KiB line-flag array, canonical 10 directions, length 2..128), VOXS v23
   (line in the 6-byte world record with payload top nibble 0xF; v22 still
   loads), and opposite-facing placement for adjacent doors (double doors).
-  The refreshed 0.7.1 link has 17,128 B free.
+  The refreshed 0.7.1 link has 28,952 B free.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
