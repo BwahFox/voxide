@@ -21,6 +21,7 @@ static mut COUNT: [u16; 4] = [0; 4];
 
 /// Empty the cells without returning anything (a new session; the inventory
 /// is reset with it).
+#[optimize(size)]
 pub fn reset() {
     unsafe {
         KIND = [AIR; 4];
@@ -81,15 +82,18 @@ const SHAPES: [Shape; 5] = [
     },
 ];
 
+#[optimize(size)]
 pub fn kind(c: usize) -> u8 {
     unsafe { KIND[c] }
 }
 
+#[optimize(size)]
 pub fn count(c: usize) -> u16 {
     unsafe { COUNT[c] }
 }
 
 /// The recipe the cells form right now, as (shape index).
+#[optimize(size)]
 fn matched() -> Option<usize> {
     let (k, n) = unsafe { (KIND, COUNT) };
     // The box around the filled cells.
@@ -138,11 +142,13 @@ fn matched() -> Option<usize> {
 }
 
 /// What the output slot shows: the kind and how many one craft makes.
+#[optimize(size)]
 pub fn output() -> Option<(u8, u16)> {
     matched().map(|s| (SHAPES[s].out, SHAPES[s].qty))
 }
 
 /// Whether the pocket grid can make this recipe output at all.
+#[optimize(size)]
 pub fn pocket_craftable(out: u8) -> bool {
     let mut s = 0;
     while s < SHAPES.len() {
@@ -156,6 +162,7 @@ pub fn pocket_craftable(out: u8) -> bool {
 
 /// Craft once: one item leaves each filled cell and the result goes to the
 /// inventory. False when the cells make nothing.
+#[optimize(size)]
 pub fn craft_once() -> bool {
     let Some(s) = matched() else {
         return false;
@@ -177,6 +184,7 @@ pub fn craft_once() -> bool {
 }
 
 /// Craft until the cells run out (Java's shift-click on the output).
+#[optimize(size)]
 pub fn craft_all() -> u16 {
     let mut n = 0;
     while n < 64 && craft_once() {
@@ -186,6 +194,7 @@ pub fn craft_all() -> u16 {
 }
 
 /// Put cell `c` back into the inventory.
+#[optimize(size)]
 pub fn clear_cell(c: usize) {
     unsafe {
         if KIND[c] != AIR && COUNT[c] > 0 {
@@ -197,6 +206,7 @@ pub fn clear_cell(c: usize) {
 }
 
 /// Every cell back into the inventory: the screen is closing.
+#[optimize(size)]
 pub fn return_all() {
     let mut c = 0;
     while c < 4 {
@@ -210,6 +220,7 @@ pub fn return_all() {
 /// Move up to `n` of `kind` from the inventory into cell `c`: into an empty
 /// cell, or onto the same kind up to the stack limit. A different kind in the
 /// cell goes back to the inventory first. Returns how many moved.
+#[optimize(size)]
 pub fn put(c: usize, item: u8, n: u16) -> u16 {
     unsafe {
         if KIND[c] != AIR && KIND[c] != item {
@@ -229,6 +240,7 @@ pub fn put(c: usize, item: u8, n: u16) -> u16 {
 
 /// Take half the stack (rounded up) out of cell `c`, back to the inventory;
 /// returns (kind, how many) for the cursor to hold.
+#[optimize(size)]
 pub fn take_half(c: usize) -> (u8, u16) {
     unsafe {
         let (k, n) = (KIND[c], COUNT[c]);
@@ -246,6 +258,7 @@ pub fn take_half(c: usize) -> (u8, u16) {
 }
 
 /// Take the whole stack out of cell `c`, back to the inventory.
+#[optimize(size)]
 pub fn take_all(c: usize) -> (u8, u16) {
     let (k, n) = unsafe { (KIND[c], COUNT[c]) };
     clear_cell(c);
@@ -255,6 +268,7 @@ pub fn take_all(c: usize) -> (u8, u16) {
 /// The recipe book: lay the shape that makes `out` into the grid, one item a
 /// cell, from the inventory. The grid is emptied first. False when the
 /// inventory cannot pay for it or the grid has no such recipe.
+#[optimize(size)]
 pub fn fill_recipe(out: u8) -> bool {
     let mut s = 0;
     while s < SHAPES.len() && SHAPES[s].out != out {

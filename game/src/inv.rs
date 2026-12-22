@@ -265,6 +265,7 @@ fn box_pages(pad: ButtonState, previous: ButtonState, pane: usize, n: usize) {
     }
 }
 
+#[optimize(size)]
 fn pages_of(n: usize, per: usize) -> usize {
     if n == 0 {
         1
@@ -1115,6 +1116,7 @@ const TAB_ITEMS: [u8; 21] = [
 ];
 const TAB_FOOD: [u8; 5] = [BREAD, COOKED_MEAT, RAW_MEAT, WHEAT_ITEM, SEEDS];
 /// True for the crafting materials the inventory lists under MATERIALS.
+#[optimize(size)]
 pub fn is_material(item: u8) -> bool {
     TAB_MATERIALS.contains(&item)
 }
@@ -1588,6 +1590,7 @@ pub fn tabs(font: &FontAtlas, y: i16, tiles: &[u8], sel: usize) {
 }
 
 /// Unpadded decimal into `buf`, returned as text.
+#[optimize(size)]
 pub fn number(v: u16, buf: &mut [u8; 5]) -> &str {
     psx_math::fmt::u32_dec(&mut buf[..], u32::from(v))
 }
