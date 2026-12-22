@@ -51,6 +51,8 @@ pub enum Out {
     ResetChunk,
     /// A world was loaded from the card: the player may stand in a portal.
     Loaded,
+    /// Save was chosen: show the saving screen before calling `save::begin`.
+    Save,
 }
 
 fn at_title() -> bool {
@@ -276,23 +278,25 @@ pub fn input(
             Out::None
         }
         Kind::SaveWorld => {
-            if let Some((player, day)) = world {
-                save::begin(player, *day);
+            if world.is_some() {
                 unsafe { OPT_MSG = "" };
+                Out::Save
+            } else {
+                Out::None
             }
-            Out::None
         }
         Kind::SaveQuit => {
             // A failed save keeps the player in the menu with the reason
             // (save_step shows it); X again tries the save again.
-            if let Some((player, day)) = world {
-                save::begin(player, *day);
+            if world.is_some() {
                 unsafe {
                     QUIT_PENDING = true;
                     OPT_MSG = "";
                 }
+                Out::Save
+            } else {
+                Out::None
             }
-            Out::None
         }
         Kind::LoadWorld => {
             let Some((player, day)) = world else {

@@ -3678,6 +3678,15 @@ fn main() {
                         // the rebuilt return portal: be immune until you step
                         // out, as on arrival.
                         menus::Out::Loaded => portal_dwell = PORTAL_IMMUNE,
+                        menus::Out::Save => {
+                            // Put the saving screen up before the synchronous
+                            // edit compaction / payload pack can block the CPU.
+                            present_saving(&mut fb, &font);
+                            save::begin(&player, day);
+                            previous = pad;
+                            frame = frame.wrapping_add(1);
+                            continue;
+                        }
                     }
                 } else if menu == MENU_CHEAT {
                     match cheat::input(pad, previous, menu_sel, &mut player) {
