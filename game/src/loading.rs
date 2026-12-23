@@ -35,6 +35,8 @@ pub enum Kind {
     Save,
     /// A saved world is read back.
     Load,
+    /// Loaded chunks are reset to their generated terrain.
+    Reset,
     /// A portal into the Inferno.
     Inferno,
     /// A portal into the Void.
@@ -341,6 +343,7 @@ fn title(kind: Kind) -> &'static str {
         Kind::Generate => "GENERATING WORLD",
         Kind::Save => "SAVING WORLD",
         Kind::Load => "LOADING WORLD",
+        Kind::Reset => "RESETTING CHUNK",
         Kind::Inferno => "ENTERING THE INFERNO",
         Kind::Void => "ENTERING THE VOID",
         Kind::Overworld => "RETURNING TO THE OVERWORLD",

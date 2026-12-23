@@ -6491,7 +6491,8 @@ fn reset_chunks_now(
     mob::reset();
     clear_world_entities();
     torch_forget();
-    loading::set_kind(loading::Kind::Load);
+    loading::set_kind(loading::Kind::Reset);
+    present_loading(fb, font, 0, 1);
     world::reload(dim, world::seed_extra(), bx, bz, |done, total| {
         draw_loading(fb, font, done, total)
     });
