@@ -10631,10 +10631,7 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
             let (x, z) = (shell_x0 + ix as i32 - 1, shell_z0 + iz as i32 - 1);
             if regions::column_shown(x, z) {
                 world::get_span(x, cby - 3, z, &mut col);
-                let top = world::surface_y(x, z);
-                if top > 1 {
-                    sky_top[iz][ix] = (top - 1) as u8;
-                }
+                sky_top[iz][ix] = world::mesh_sky_top_at(x, z);
             }
             let mut iy = 0usize;
             while iy < 6 {
@@ -10715,24 +10712,27 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                             let win = unsafe { MAT_WIN[0][tile] };
                             let cl_hi = unsafe { MAT_CLUT_HI[0][tile] };
                             let tp_hi = unsafe { MAT_TPAGE_HI[0][tile] };
-                            // Match the surrounding mesh's light from the column's
-                            // surface top (surface_y skips leaves/wood, so this can only
-                            // be brighter there, never darker), plus placed-torch tier in
-                            // front. Holding a torch adds the brightest block-light tier;
-                            // the table takes max(sky, torch), so the shell only brightens.
+                            // Same light as the greedy mesh: exact column sky top,
+                            // placed-torch tier, and the owning chunk's non-torch
+                            // emitters (lava/fire/lumistone). The table takes
+                            // max(sky, torch), so matching the mesh can never darken
+                            // the shell; holding a torch adds the brightest tier.
                             let (fx, fy, fz) = (bx + DIRS[dir].0, by + DIRS[dir].1, bz + DIRS[dir].2);
                             let depth = sky_top[iz][ix] as i32 - by;
-                            let sky = if depth <= 2 {
+                            let sky = if depth < 2 {
                                 3usize
                             } else {
                                 let d = (depth - 2) / 2;
                                 (3 - d.min(3)) as usize
                             };
-                            let tier = if held_torch {
-                                3
-                            } else {
-                                torch_tier_at(fx, fy, fz)
-                            };
+                            let mut tier = torch_tier_at(fx, fy, fz);
+                            let emit = world::emitter_tier_at(bx, bz, fx, fy, fz) as usize;
+                            if emit > tier {
+                                tier = emit;
+                            }
+                            if held_torch {
+                                tier = 3;
+                            }
                             let row = unsafe {
                                 &MAT_CCMD[sky | tier << 2][0][shade_of(dir)]
                             };

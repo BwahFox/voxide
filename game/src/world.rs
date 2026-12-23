@@ -147,6 +147,7 @@ pub fn prepare_new_world(extra: i32) {
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
+            CHUNK_SRC_N[s] = 0;
             s += 1;
         }
         let mut p = 0;
@@ -726,6 +727,67 @@ pub fn torch_tier_at(x: i32, y: i32, z: i32) -> u16 {
     torchlight::tier_at(x, y, z)
 }
 
+/// Highest meshable (sky-blocking) y of a resident column, or 0 when the
+/// column is not resident. Matches the mesh's SKY_TOP so close-range shell faces
+/// get the same skylight bucket as the greedy mesh beside them.
+#[inline(never)]
+#[optimize(size)]
+pub fn mesh_sky_top_at(wx: i32, wz: i32) -> u8 {
+    let cx = floor_div(wx, CW);
+    let cz = floor_div(wz, CW);
+    let s = slot(cx, cz);
+    unsafe {
+        if CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz {
+            let col = (wz - cz * CW) as usize * CWU + (wx - cx * CW) as usize;
+            rle::col_mesh_top(s, col)
+        } else {
+            0
+        }
+    }
+}
+
+/// Non-torch emitter tier (0..=3) at world cell (`fx`, `fy`, `fz`) from the
+/// emitter list of the chunk owning block column (`bx`, `bz`), using the same
+/// taxicab reach as light::flood and the mesh's cached source list. Returns 0
+/// when the chunk has none.
+#[inline(never)]
+#[optimize(size)]
+pub fn emitter_tier_at(bx: i32, bz: i32, fx: i32, fy: i32, fz: i32) -> u16 {
+    let cx = floor_div(bx, CW);
+    let cz = floor_div(bz, CW);
+    let s = slot(cx, cz);
+    unsafe {
+        if !(CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz) {
+            return 0;
+        }
+        let n = (CHUNK_SRC_N[s] as usize).min(MAX_SOURCES);
+        let (ox, oz) = (cx * CW, cz * CW);
+        let mut best = 0u16;
+        let mut i = 0;
+        while i < n {
+            let v = CHUNK_SRC[s][i];
+            let sx = ox + (v & 15) as i32;
+            let sy = ((v >> 4) & 63) as i32;
+            let sz = oz + ((v >> 10) & 15) as i32;
+            let d = (fx - sx).abs() + (fy - sy).abs() + (fz - sz).abs();
+            let tier = if d <= light::BRIGHT_REACH[0] {
+                3u16
+            } else if d <= light::BRIGHT_REACH[1] {
+                2u16
+            } else if d <= light::BRIGHT_REACH[2] {
+                1u16
+            } else {
+                0u16
+            };
+            if tier > best {
+                best = tier;
+            }
+            i += 1;
+        }
+        best
+    }
+}
+
 /// Rebuild SKY_TOP and the light tiers from MESH_SCRATCH. The highest sky-blocking
 /// block of a column is the highest set bit of its COL_MESH word (bit 0, the
 /// floor layer, never counts), and only the columns LIGHT_COLS flags can hold a
@@ -784,9 +846,11 @@ fn build_sky_top_inner(s: usize, reflow: Reflow) {
         unsafe {
             MESH_NTORCH = 0;
             MESH_NLIGHT = 0;
+            CHUNK_SRC_N[s] = 0;
         }
         return;
     }
+    save_chunk_sources(s);
     let (cx, cz) = unsafe { (CHUNKS[s].cx, CHUNKS[s].cz) };
     collect_neighbour_torches(cx, cz);
     let mut k = 0;
@@ -836,6 +900,29 @@ static mut MESH_COMMIT_I: usize = 0;
 static mut MESH_LIGHT_SOURCES: [(usize, usize, usize); MAX_SOURCES] = [(0, 0, 0); MAX_SOURCES];
 static mut MESH_NLIGHT: usize = 0;
 static mut MESH_LIGHT_I: usize = 0;
+/// Non-torch emitters (lava, fire, lumistone) of each chunk's last mesh:
+/// packed local x(4) | y(6)<<4 | z(4)<<10. Kept so the close-range shell can
+/// take the same emitter light as the greedy mesh (including its 6-source cap
+/// and which sources won), and so its faces never come out darker than the
+/// mesh beside them.
+static mut CHUNK_SRC: [[u16; MAX_SOURCES]; NCHUNKS] = [[0; MAX_SOURCES]; NCHUNKS];
+static mut CHUNK_SRC_N: [u8; NCHUNKS] = [0; NCHUNKS];
+
+/// Remember the mesh-in-flight chunk's non-torch emitter list for slot `s`.
+#[inline(never)]
+#[optimize(size)]
+fn save_chunk_sources(s: usize) {
+    unsafe {
+        let n = MESH_NLIGHT.min(MAX_SOURCES);
+        let mut i = 0;
+        while i < n {
+            let (lx, ly, lz) = MESH_LIGHT_SOURCES[i];
+            CHUNK_SRC[s][i] = (lx as u16) | ((ly as u16) << 4) | ((lz as u16) << 10);
+            i += 1;
+        }
+        CHUNK_SRC_N[s] = n as u8;
+    }
+}
 /// The neighbouring chunks' torches are in MESH_TORCH_SRC (stream path).
 static mut MESH_NB_DONE: bool = false;
 const STREAM_DECODE_BATCH: usize = 2048;
@@ -1761,6 +1848,7 @@ pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut prog
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
+            CHUNK_SRC_N[s] = 0;
             s += 1;
         }
         let mut p = 0;
@@ -2103,6 +2191,7 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
     unsafe {
         CHUNKS[s].loaded = true;
         CHUNKS[s].dirty = true;
+        CHUNK_SRC_N[s] = 0;
     }
     torchlight::chunk_loaded(cx, cz);
 }
@@ -3402,6 +3491,7 @@ fn lowest_lava_level(x: i32, y: i32, z: i32) -> u8 {
 /// PC16 range, which fails at link time ("out of range PC16 fixup"). It runs
 /// a few times a second (main's FLUID_PERIOD), so the call ABI is free.
 #[inline(never)]
+#[optimize(size)]
 pub fn fluid_tick() {
     // Java runs lava six times slower than water in the overworld and three
     // times slower in the Nether. Rather than a second queue, lava cells only
@@ -3658,6 +3748,7 @@ impl flame::Env for FireEnv {
 /// One sim tick of every flame: age the countdowns, tick up to FIRE_PER_TICK
 /// that are due. Cheap when nothing burns (48 byte compares).
 #[inline(never)]
+#[optimize(size)]
 pub fn fire_tick() {
     if unsafe { FIRE_N } == 0 {
         return;
@@ -5655,6 +5746,7 @@ pub fn recenter(wx: i32, wz: i32) {
             CHUNKS[s].loaded = false; // air / unrendered until gen completes
             CHUNKS[s].cx = best_cx;
             CHUNKS[s].cz = best_cz;
+            CHUNK_SRC_N[s] = 0;
             GEN_S = s;
             GEN_CX = best_cx;
             GEN_CZ = best_cz;
@@ -5974,6 +6066,13 @@ pub fn stream_tick() {
         if MESH_PREP == 1 {
             if !ALLOW_CLAIM {
                 return;
+            }
+            if !MESH_NB_DONE {
+                if FAR_LOD && CHUNKS[s].face_lod == 1 {
+                    CHUNK_SRC_N[s] = 0;
+                } else {
+                    save_chunk_sources(s);
+                }
             }
             // Far-LOD faces are all skylit: no torch light to flood.
             if !(FAR_LOD && CHUNKS[s].face_lod == 1) {
