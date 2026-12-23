@@ -24,7 +24,7 @@ static mut SNAPSHOT_LEN: usize = 0;
 static mut VISITED: [u8; demo::VISITED_BYTES] = [0; demo::VISITED_BYTES];
 static mut ENC: Encoder = Encoder::new();
 static mut SIM: demo::SimEncoder = demo::SimEncoder::new();
-static mut SIM_POS: usize = 0;
+static mut SIM_LEN: usize = 0;
 static mut PROFILE_X: u8 = 100;
 static mut PROFILE_Y: u8 = 100;
 static mut PROFILE_FLAGS: u8 = 0;
@@ -169,7 +169,7 @@ pub(crate) fn reset_session() {
         VISITED = [0; demo::VISITED_BYTES];
         ENC = Encoder::new();
         SIM = demo::SimEncoder::new();
-        SIM_POS = 0;
+        SIM_LEN = 0;
         PROFILE_X = 100;
         PROFILE_Y = 100;
         PROFILE_FLAGS = 0;
@@ -249,7 +249,7 @@ pub(crate) fn begin_recording(
         INPUT_CAP = cap;
         ENC = Encoder::new();
         SIM = demo::SimEncoder::new();
-        SIM_POS = HEADER_LEN + cap;
+        SIM_LEN = 0;
         PROFILE_X = crate::SET_LOOK_PCT.clamp(25, 200) as u8;
         PROFILE_Y = crate::SET_LOOK_PCT_Y.clamp(25, 200) as u8;
         PROFILE_FLAGS = 0;
@@ -294,10 +294,10 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
     let buf = save::card_buf();
     let base = HEADER_LEN;
     let cap = unsafe { INPUT_CAP };
-    let sim_zone = base + cap;
+    let snap_len = unsafe { SNAPSHOT_LEN };
     let event_len = unsafe { ENC.len };
+    let sim_len = unsafe { SIM_LEN };
     let enc_need = unsafe { ENC.bytes_needed(state) };
-    let sim_len_now = sim_zone - unsafe { SIM_POS };
     let mut next_sim = unsafe { SIM };
     let mut run_buf = [0u8; 6];
     let sim_add = match next_sim.push(state.sim_n) {
@@ -306,32 +306,38 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
     };
     let Some(total) = event_len
         .checked_add(enc_need)
-        .and_then(|v| v.checked_add(sim_len_now))
+        .and_then(|v| v.checked_add(sim_len))
         .and_then(|v| v.checked_add(sim_add))
     else {
         unsafe { FULL = true };
         return false;
     };
-    if total > cap {
+    let scratch = save::demo_snapshot_scratch();
+    let Some(sim_end) = snap_len.checked_add(sim_len).and_then(|v| v.checked_add(sim_add)) else {
+        unsafe { FULL = true };
+        return false;
+    };
+    if total > cap || sim_end > scratch.len() {
         unsafe { FULL = true };
         return false;
     }
-    let event_cap = cap - sim_len_now - sim_add;
-    let out = &mut buf[base..base + event_cap];
+    // Event bytes grow up from HEADER_LEN in BUF; the sim-tick RLE grows
+    // forward after the snapshot in JOB scratch, so both streams keep their
+    // chronological order while recording.
+    let out = &mut buf[base..base + cap];
     if !unsafe { ENC.push(out, state) } {
         unsafe { FULL = true };
         return false;
     }
-    unsafe { SIM = next_sim };
     if sim_add != 0 {
-        let pos = unsafe { SIM_POS } - sim_add;
-        buf[pos..pos + sim_add].copy_from_slice(&run_buf[..sim_add]);
-        unsafe { SIM_POS = pos };
+        let scratch = save::demo_snapshot_scratch();
+        let at = snap_len + sim_len;
+        scratch[at..at + sim_add].copy_from_slice(&run_buf[..sim_add]);
     }
-    let new_event_len = unsafe { ENC.len };
-    let new_sim_len = sim_zone - unsafe { SIM_POS };
     unsafe {
-        INPUT_LEN = new_event_len + new_sim_len;
+        SIM = next_sim;
+        SIM_LEN = sim_len + sim_add;
+        INPUT_LEN = ENC.len + SIM_LEN;
         FRAME_COUNT = FRAME_COUNT.wrapping_add(1);
         SIM_TICKS = SIM_TICKS.wrapping_add(state.sim_n as u32);
     }
@@ -395,6 +401,38 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         return None;
     }
     let full_snap = unsafe { SNAPSHOT_LEN };
+    let cap = unsafe { INPUT_CAP };
+    let event_len = unsafe { ENC.len };
+    let mut sim_len = unsafe { SIM_LEN };
+    let mut sim = unsafe { SIM };
+    if let Some((value, run)) = sim.finish() {
+        let mut run_buf = [0u8; 6];
+        let n = demo::encode_sim_run(value, run, &mut run_buf);
+        if event_len + sim_len + n > cap {
+            return None;
+        }
+        let scratch = save::demo_snapshot_scratch();
+        let at = full_snap + sim_len;
+        if at + n > scratch.len() {
+            return None;
+        }
+        scratch[at..at + n].copy_from_slice(&run_buf[..n]);
+        sim_len += n;
+    }
+    let input_len = event_len + sim_len;
+    if input_len > cap {
+        return None;
+    }
+    let audio_len = unsafe { AUDIO_LEN };
+    let audio_off = HEADER_LEN + cap;
+    let blocks = unsafe { CHOSEN_BLOCKS } as usize;
+    if HEADER_LEN + input_len + audio_len + full_snap > demo::payload_capacity(blocks)
+        || full_snap + sim_len > save::demo_snapshot_scratch().len()
+    {
+        return None;
+    }
+    // Prune the snapshot in place in JOB; the sim-tick stream lives right
+    // after the full snapshot there and pruning never touches it.
     let pruned_len = {
         let scratch = save::demo_snapshot_scratch();
         if full_snap > scratch.len() {
@@ -406,49 +444,24 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         })
         .unwrap_or(full_snap)
     };
-    let cap = unsafe { INPUT_CAP };
-    let event_len = unsafe { ENC.len };
-    let sim_zone = HEADER_LEN + cap;
-    let mut sim_pos = unsafe { SIM_POS };
-    let mut sim = unsafe { SIM };
-    if let Some((value, run)) = sim.finish() {
-        let mut run_buf = [0u8; 6];
-        let n = demo::encode_sim_run(value, run, &mut run_buf);
-        let sim_len_now = sim_zone - sim_pos;
-        if event_len + sim_len_now + n > cap {
-            return None;
-        }
-        sim_pos -= n;
-        let buf = save::card_buf();
-        buf[sim_pos..sim_pos + n].copy_from_slice(&run_buf[..n]);
-    }
-    let sim_len = sim_zone - sim_pos;
-    let input_len = event_len + sim_len;
-    if input_len > cap {
-        return None;
-    }
-    let audio_len = unsafe { AUDIO_LEN };
-    let audio_off = sim_zone;
-    let blocks = unsafe { CHOSEN_BLOCKS } as usize;
     let total = HEADER_LEN + input_len + audio_len + pruned_len;
     if total > demo::payload_capacity(blocks) || total > save::card_buf().len() {
         return None;
     }
-    let scratch = save::demo_snapshot_scratch();
-    if pruned_len > scratch.len() {
-        return None;
-    }
     let buf = save::card_buf();
-    // Move the sim-tick RLE stream down after the event stream, then the
-    // fixed audio reserve after it, then copy the pruned snapshot.
     if sim_len != 0 {
-        buf.copy_within(sim_pos..sim_zone, HEADER_LEN + event_len);
+        let scratch = save::demo_snapshot_scratch();
+        buf[HEADER_LEN + event_len..HEADER_LEN + input_len]
+            .copy_from_slice(&scratch[full_snap..full_snap + sim_len]);
     }
     if audio_len != 0 {
         buf.copy_within(audio_off..audio_off + audio_len, HEADER_LEN + input_len);
     }
     let snap_at = HEADER_LEN + input_len + audio_len;
-    buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
+    {
+        let scratch = save::demo_snapshot_scratch();
+        buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
+    }
     let mut h = Header::EMPTY;
     h.flags = (if audio_len != 0 { demo::FLAG_AUDIO } else { 0 })
         | demo::FLAG_MODAL_FRAMES
@@ -478,7 +491,7 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         FRAME_COUNT = 0;
         SIM_TICKS = 0;
         SIM = demo::SimEncoder::new();
-        SIM_POS = 0;
+        SIM_LEN = 0;
     }
     save::reset_demo_scratch();
     Some(total)
