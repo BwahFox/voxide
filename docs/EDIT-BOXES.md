@@ -107,7 +107,8 @@ adds 4 KiB; with the refreshed PGO profile/layout the 0.7.1 shipping link
 leaves 14,376 B free (0.7.2 adds the 512 B bit-packed 16x16x16 AIR-coalescing scratch grid and
 the save/load reboxing pass, leaving 9,144 B free; 0.7.3 wolf sit/stand adds
 a small mob field and render/AI branches, leaving 8,248 B free; 0.8.0's v24
-ribbons plus Sky Islands/cheats and the size pass leave 9,656 B free). Faces past
+ribbons plus Sky Islands/cheats and the size pass leave 9,656 B free; 0.8.1's
+loading-backdrop and reset-screen fixes leave 9,560 B free). Faces past
 the 384-quad AO budget draw flat, so dense lit scenes lose more per-vertex AO than with 640; `MAX_FACES`
 stays 3000.
 
