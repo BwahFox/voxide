@@ -29,7 +29,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 38,184 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 37,384 B
   free RAM (see `LIMITS.md`).
 
 ## Summary
@@ -169,7 +169,7 @@ Capture and replay this state for every gameplay frame:
 | `buttons` | `u16` | `ButtonState::bits()` |
 | `left_x`, `left_y` | `u8` each | raw pad bytes, centred at `0x80` |
 | `right_x`, `right_y` | `u8` each | raw pad bytes, centred at `0x80` |
-| `sim_n` | `u8` | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3) |
+| `sim_n` | `u8` | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3; 0 for modal UI frames such as sign read/edit) |
 
 **Quantise sticks before feeding the game while recording**: clear the low two
 bits of each stick byte (`raw & 0xFC`), which keeps `0x80` centred and gives 64
@@ -258,7 +258,7 @@ All integers little-endian. Header, 40 bytes:
 | ---: | ---: | --- |
 | 0 | 4 | magic `VXDM` |
 | 4 | 2 | format version `1` |
-| 6 | 2 | flags (bit 0 = audio command table present, bit 1 = GOD MODE, bit 2 = HIDE HUD, bit 3 = flying) |
+| 6 | 2 | flags (bit 0 = audio command table present, bit 1 = GOD MODE, bit 2 = HIDE HUD, bit 3 = flying, bit 4 = modal UI frames in the input stream) |
 | 8 | 4 | `frame_count` |
 | 12 | 4 | `sim_ticks` total |
 | 16 | 2 | `input_len` |
@@ -453,9 +453,12 @@ stall playback:
 
 - **Jukebox:** record actions in the audio table; playback applies them and does
   not open the picker UI.
-- **Signs:** playback allows the read popup and the placement editor UI; they
-  edit only in-RAM sign state (never the memory card), and replay resumes when
-  the viewer closes the modal.
+- **Signs:** the read popup and placement editor run as modal UI frames in the
+  same input stream (`sim_n = 0`, between gameplay frames). Recording appends
+  one modal frame per UI poll; playback consumes those frames to drive the
+  same keyboard/popup UI and resumes the game when the recorded modal closes.
+  They edit only in-RAM sign state (never the memory card). Any real pad input
+  during playback still exits the demo immediately, including inside a modal.
 - **Pause/options/controls/cheats/world list/OSK:** never recorded. Pressing
   START during recording opens the normal pause tree with recording suspended
   (simulation paused and frame clock frozen, so no catch-up frames are captured
@@ -596,11 +599,12 @@ its physics/mob/render logic:
    interactions match the recording.
 4. Suppress modal interactions that cannot be replayed (jukebox UI,
    card/options/quit/exit); apply recorded jukebox commands from the side table.
-   Sign read/edit UI is allowed (RAM only; no memory-card writes) and resumes
-   playback when the viewer closes it. Recorded main-loop input
+   Sign read/edit UI frames are recorded in the input stream and replayed
+   inside the modal (RAM only; no memory-card writes). Recorded main-loop input
    (walk/use/break/craft/inventory/chest) runs through the normal code. Card
    writes/format/delete/save and world-exit paths remain disabled for the whole
-   playback.
+   playback. Any real pad input immediately exits playback, including from a
+   sign modal.
 5. Draw the `DEMO` overlay through the normal UI path (small label, e.g. top-right
    or under the HUD); HUD stays as in the concept capture. Optional blinking is
    fine, but do not let overlay drawing alter simulation.

@@ -20,10 +20,13 @@ pub const FLAG_CHEAT_GOD: u16 = 1 << 1;
 pub const FLAG_CHEAT_HUD: u16 = 1 << 2;
 /// Header flag: the demo starts with the player flying.
 pub const FLAG_CHEAT_FLY: u16 = 1 << 3;
-/// All header flag bits understood by this version.
+/// Header flag: the input stream includes modal UI frames (`sim_n = 0`, e.g.
+/// sign read/edit keyboards) that are consumed inside those modals.
+pub const FLAG_MODAL_FRAMES: u16 = 1 << 4;
+/// All cheat state bits in the header.
 pub const FLAG_CHEAT_MASK: u16 = FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY;
 /// All known header flags.
-pub const FLAGS_KNOWN: u16 = FLAG_AUDIO | FLAG_CHEAT_MASK;
+pub const FLAGS_KNOWN: u16 = FLAG_AUDIO | FLAG_CHEAT_MASK | FLAG_MODAL_FRAMES;
 /// Fixed reserve for the jukebox command table.
 pub const AUDIO_CAP: usize = 256;
 /// One jukebox command record.

@@ -23,7 +23,7 @@ New in v0.9.0:
   chest no longer triggers sneak).
 - Looking straight up keeps a clean sky dome (no horizon/ground haze across
   the lower screen and no clipped sun/moon).
-- PS1 size pass: release opt-level 2; shipping link has 38,184 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 37,384 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

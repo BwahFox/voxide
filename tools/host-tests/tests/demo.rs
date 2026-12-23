@@ -98,6 +98,31 @@ fn malformed_streams_are_rejected() {
 }
 
 #[test]
+fn sim_zero_modal_frames_round_trip_without_ticks() {
+    let states = [
+        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 1),
+        FrameState::from_raw(0x0080, 0x80, 0x80, 0x80, 0x80, 0),
+        FrameState::from_raw(0x4000, 0x80, 0x80, 0x80, 0x80, 0),
+        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 1),
+    ];
+    let mut out = [0u8; 64];
+    let mut enc = Encoder::new();
+    let mut ticks = 0u32;
+    for st in states {
+        assert!(enc.push(&mut out, st));
+        ticks += st.sim_n as u32;
+    }
+    assert_eq!(ticks, 2);
+    let stream = &out[..enc.len];
+    assert!(validate_stream(stream, states.len() as u32, ticks));
+    let mut dec = Decoder::new(states.len() as u32, ticks);
+    for expected in states {
+        assert_eq!(dec.next_frame(stream), DecodeStep::Frame(expected));
+    }
+    assert_eq!(dec.next_frame(stream), DecodeStep::End);
+}
+
+#[test]
 fn header_checksum_and_slot_patch_round_trip() {
     let body = b"hello demo body";
     let mut file = vec![0u8; HEADER_LEN + body.len()];

@@ -34,6 +34,7 @@ static mut PLAY_AUDIO_OFF: usize = 0;
 static mut PLAY_AUDIO_LEN: usize = 0;
 static mut PLAY_AUDIO_POS: usize = 0;
 static mut PLAY_CD: bool = false;
+static mut PLAY_MODAL: bool = false;
 static mut CHEAT_FLAGS: u16 = 0;
 
 pub(crate) fn recording() -> bool {
@@ -64,7 +65,49 @@ pub(crate) fn input_near_full() -> bool {
 /// modal that is not part of the recorded stream cannot leak its pad into the
 /// next gameplay frame's edge detector.
 pub(crate) fn prev_buttons() -> ButtonState {
-    ButtonState::from_bits(unsafe { ENC.prev.buttons })
+    if playing() {
+        ButtonState::from_bits(unsafe { DEC.prev.buttons })
+    } else {
+        ButtonState::from_bits(unsafe { ENC.prev.buttons })
+    }
+}
+
+/// True while a demo has modal-UI frames in its input stream.
+pub(crate) fn modal_frames() -> bool {
+    unsafe { PLAY_MODAL }
+}
+
+/// Any real player input: a newly pressed button or an intentional stick move.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn real_input(state: &PadState, prev: ButtonState) -> bool {
+    if state.buttons.bits() & !prev.bits() != 0 {
+        return true;
+    }
+    let moved = |v: u8| (v as i32 - 128).abs() > 24;
+    let s = state.sticks;
+    moved(s.left_x) || moved(s.left_y) || moved(s.right_x) || moved(s.right_y)
+}
+
+/// Pad buttons for one frame of a modal UI (sign read/editor).
+/// Recording appends a `sim_n = 0` frame to the input stream; playback
+/// consumes the next recorded frame and aborts on any real pad input.
+/// `None` means playback must exit the demo.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn modal_pad(state: &PadState, real_prev: &mut ButtonState) -> Option<ButtonState> {
+    if playing() {
+        if real_input(state, *real_prev) {
+            return None;
+        }
+        *real_prev = state.buttons;
+        return next_playback_frame().map(|st| ButtonState::from_bits(st.buttons));
+    }
+    if recording() {
+        let st = FrameState::from_raw(state.buttons.bits(), 0x80, 0x80, 0x80, 0x80, 0);
+        let _ = record_frame(st);
+    }
+    Some(state.buttons)
 }
 
 pub(crate) fn frames() -> u32 {
@@ -99,6 +142,7 @@ pub(crate) fn reset_session() {
         PLAY_AUDIO_LEN = 0;
         PLAY_AUDIO_POS = 0;
         PLAY_CD = false;
+        PLAY_MODAL = false;
         CHEAT_FLAGS = 0;
     }
     if !save::busy() {
@@ -294,6 +338,7 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
     let mut h = Header::EMPTY;
     h.flags = (if audio_len != 0 { demo::FLAG_AUDIO } else { 0 })
+        | demo::FLAG_MODAL_FRAMES
         | unsafe { CHEAT_FLAGS };
     h.frame_count = unsafe { FRAME_COUNT };
     h.sim_ticks = unsafe { SIM_TICKS };
@@ -334,6 +379,7 @@ fn start_playback(h: Header, source_cd: bool) {
         PLAY_AUDIO_LEN = h.audio_len as usize;
         PLAY_AUDIO_POS = 0;
         PLAY_CD = source_cd;
+        PLAY_MODAL = h.flags & demo::FLAG_MODAL_FRAMES != 0;
         STATE = PLAYING;
     }
 }

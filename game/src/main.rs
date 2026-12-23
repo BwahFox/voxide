@@ -3575,16 +3575,12 @@ fn main() {
             let mut rstick = state.sticks.right_centered();
             let mut rec_state: Option<demo::FrameState> = None;
             if demo_run::playing() {
-                // Real pad is only for cancelling playback; gameplay receives the
-                // recorded buttons/sticks and sim_n.
-                let real_pad = pad;
-                if real_pad.pressed_since(
-                    real_prev,
-                    button::START | button::CROSS | button::CIRCLE,
-                ) {
+                // Any real pad input instantly cancels playback; gameplay
+                // receives the recorded buttons/sticks and sim_n.
+                if demo_run::real_input(&state, real_prev) {
                     break;
                 }
-                real_prev = real_pad;
+                real_prev = state.buttons;
                 if demo_run::playing_cd() && frame % 20 == 0 && !music::disc_is_game() {
                     set_title_notice("DEMO STOPPED: REINSERT GAME DISC");
                     break;
@@ -4326,19 +4322,25 @@ fn main() {
                         }
                     } else if bstate::is_sign(tb) {
                         used = true;
-                        // Sign read UI is allowed during playback: it only
-                        // reads/changes RAM, never the memory card. Playback
-                        // resumes when the viewer closes the popup.
-                        sign::read(&font, &mut fb, bstate::sign_slot(tb));
+                        // Sign UI is part of the recorded modal input stream;
+                        // it edits RAM only and never writes the memory card.
+                        // A real pad press during playback exits the demo.
+                        if !sign::read(&font, &mut fb, bstate::sign_slot(tb), pad) {
+                            break;
+                        }
                         let now = poll_pad().buttons;
-                        previous = if demo_run::recording() {
-                            demo_run::prev_buttons()
-                        } else {
-                            now
-                        };
-                        menu_held = menu_tree::latch_buttons(now);
                         if demo_run::playing() {
+                            let last = demo_run::prev_buttons();
+                            previous = last;
+                            menu_held = menu_tree::latch_buttons(last);
                             real_prev = now;
+                        } else if demo_run::recording() {
+                            let last = demo_run::prev_buttons();
+                            previous = last;
+                            menu_held = menu_tree::latch_buttons(last);
+                        } else {
+                            previous = now;
+                            menu_held = menu_tree::latch_buttons(now);
                         }
                         // Modal time must not become a catch-up burst in the
                         // recorded/world clock.
@@ -4692,20 +4694,25 @@ fn main() {
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
                             } else if player.selected == SIGN {
-                                // The editor is allowed during playback too;
-                                // it edits the in-RAM sign only (no card write)
-                                // and the demo resumes after the keyboard closes.
+                                // Editor frames are recorded/replayed like the
+                                // read popup; the in-RAM sign only, no card write.
                                 let b = get_block_i32(px, py, pz);
-                                sign::edit(&font, &mut fb, bstate::sign_slot(b));
+                                if !sign::edit(&font, &mut fb, bstate::sign_slot(b), pad) {
+                                    break;
+                                }
                                 let now = poll_pad().buttons;
-                                previous = if demo_run::recording() {
-                                    demo_run::prev_buttons()
-                                } else {
-                                    now
-                                };
-                                menu_held = menu_tree::latch_buttons(now);
                                 if demo_run::playing() {
+                                    let last = demo_run::prev_buttons();
+                                    previous = last;
+                                    menu_held = menu_tree::latch_buttons(last);
                                     real_prev = now;
+                                } else if demo_run::recording() {
+                                    let last = demo_run::prev_buttons();
+                                    previous = last;
+                                    menu_held = menu_tree::latch_buttons(last);
+                                } else {
+                                    previous = now;
+                                    menu_held = menu_tree::latch_buttons(now);
                                 }
                                 prev_vbl = interrupts::vblank_count();
                                 game_clock.realign(prev_vbl.wrapping_add(1));

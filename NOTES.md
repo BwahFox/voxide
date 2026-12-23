@@ -160,12 +160,15 @@ direction was dropped.
   `make pack`. VOXS stays v24. Snow now spreads to open dirt like grass (5/20,
   grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
   the world on the closing poll (menu-owned latch through release). Release
-  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 38,184 B free
+  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 37,384 B free
   in the shipping link (unprofiled off build has more). Gate checks cover card
   demo play/cancel/natural end/no second attract, delete, record-save-play, and
-  card fixtures stay unchanged during playback. Sign read/edit UI is allowed
-  during playback (in-RAM only, no card write) and modal close buttons stay
-  latched through release so they do not leak into the world or re-open pause.
+  card fixtures stay unchanged during playback. Sign read/edit UI frames are
+  recorded with `sim_n = 0` and replayed inside the modal during playback
+  (in-RAM only, no card write); any real button or stick input exits the demo,
+  including from a sign modal. Older demos without the modal-frames flag skip
+  sign UI rather than stalling. Modal close buttons stay latched through
+  release so they do not leak into the world or re-open pause.
   Initial HIDE HUD/GOD/flight cheats are stored in VXDM header flags (mode
   flags stay in VOXS) and restored on recording start and playback; the CHEATS
   page is locked while recording to avoid unrecorded state changes.

@@ -159,22 +159,35 @@ fn draw_text(font: &FontAtlas, x: i16, y: i16, bytes: &[u8], color: (u8, u8, u8)
 /// The keyboard editor for a freshly placed sign. CIRCLE leaves it blank.
 #[inline(never)]
 #[optimize(size)]
-pub fn edit(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
+pub fn edit(
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+    slot: u8,
+    prev_pad: ButtonState,
+) -> bool {
     if slot as usize >= MAX_SIGNS {
-        return;
+        return true;
+    }
+    // Demos recorded before modal replay skipped the sign UI; don't stall them.
+    if crate::demo_run::playing() && !crate::demo_run::modal_frames() {
+        return true;
     }
     let mut buf = [0u8; MAX_TEXT];
     let mut len = 0usize;
     let mut kb = Keyboard::new();
-    let mut prev = poll_pad().buttons;
+    let mut prev = prev_pad;
+    let mut real_prev = ButtonState::NONE;
     let (mut rl, mut rr, mut ru, mut rd) = (0u16, 0u16, 0u16, 0u16);
     loop {
         sfx::tick();
         music::tick();
-        let pad = poll_pad().buttons;
+        let state = poll_pad();
+        let Some(pad) = crate::demo_run::modal_pad(&state, &mut real_prev) else {
+            return false;
+        };
         if pad.pressed_since(prev, button::CIRCLE) {
             sfx::blip();
-            return;
+            return true;
         }
         if nav_repeat(pad.is_held(button::LEFT), &mut rl) {
             kb.step(Direction::Left);
@@ -217,7 +230,7 @@ pub fn edit(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
                         }
                     }
                     sfx::confirm();
-                    return;
+                    return true;
                 }
                 OskAction::None => sfx::blip(),
             }
@@ -244,6 +257,7 @@ pub fn edit(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
         gpu::draw_sync();
         fb.swap();
     }
+    true
 }
 
 #[optimize(size)]
@@ -254,16 +268,29 @@ fn amber() -> (u8, u8, u8) {
 /// Read a placed sign: a dark card with its four lines; O/X closes.
 #[inline(never)]
 #[optimize(size)]
-pub fn read(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
+pub fn read(
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+    slot: u8,
+    prev_pad: ButtonState,
+) -> bool {
     let slot = slot as usize;
     if slot >= MAX_SIGNS {
-        return;
+        return true;
     }
-    let mut prev = poll_pad().buttons;
+    // Demos recorded before modal replay skipped the sign UI; don't stall them.
+    if crate::demo_run::playing() && !crate::demo_run::modal_frames() {
+        return true;
+    }
+    let mut prev = prev_pad;
+    let mut real_prev = ButtonState::NONE;
     loop {
         sfx::tick();
         music::tick();
-        let pad = poll_pad().buttons;
+        let state = poll_pad();
+        let Some(pad) = crate::demo_run::modal_pad(&state, &mut real_prev) else {
+            return false;
+        };
         if pad.pressed_since(prev, button::CIRCLE)
             || pad.pressed_since(prev, button::CROSS)
             || pad.pressed_since(prev, button::START)
@@ -301,4 +328,5 @@ pub fn read(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) {
         gpu::draw_sync();
         fb.swap();
     }
+    true
 }

@@ -281,10 +281,10 @@ and replays the chosen play/stop actions; audio CDs are blocked.
 Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
 demo, Square deletes it after confirmation, Circle backs out. Playback shows a
 small `DEMO` label, disables all card writes/saves, formatting and pause/exit
-menus, and ends normally or on a real Start/Cross/Circle press by returning to
-the title without saving. Sign reading and the sign editor still open during
-playback (the demo resumes when you close them), but sign edits stay in RAM
-and nothing is written to the memory card. When the title song ends naturally, the game checks
+menus, and ends normally or on any real controller input by returning to the
+title without saving. Sign reading and the sign editor replay their recorded
+modal input frames (so the popup/typing UI and text play back automatically),
+but sign edits stay in RAM and nothing is written to the memory card. When the title song ends naturally, the game checks
 the memory card and picks one demo at random from every valid recorded card
 demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root; CD
 demos load behind `Loading world from CD...` and `Do not remove the CD from
@@ -401,7 +401,7 @@ sandboxing. Snow now spreads to open dirt like grass; closing a menu no
 longer leaks the closing button into the world (closing a chest no longer
 sneaks); and looking straight up keeps a clean sky dome instead of painting
 ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **38,184 B free RAM** (updated after the sky
+`opt-level = 2`; shipping link: **37,384 B free RAM** (updated after the sky
 fix; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
