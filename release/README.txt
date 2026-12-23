@@ -32,7 +32,7 @@ New in v0.8.0:
 - Triangle-button UI badges now show `/\` instead of `T`/`TRI`.
 - PC port: Options adds a persistent 30 FPS CAP (off by default), and the
   port is synced with Sky Islands, time lock, HUD hide and v24 saves.
-- PS1 shipping link: 7,736 B free RAM, 1,156 B boot-overlay headroom.
+- PS1 shipping link: 9,816 B free RAM, 3,236 B boot-overlay headroom.
 
 Includes the v0.7.3 additions:
 - Tamed wolves can sit: L2 on PS1 / right-click on PC with a non-food item

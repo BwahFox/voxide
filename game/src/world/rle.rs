@@ -48,6 +48,28 @@ pub(super) static mut BLK_ROTATES: u32 = 0;
 /// the same ascending index order the per-cell decode used.
 pub(super) static mut SPEC: [[u32; 8]; CHU] = [[0; 8]; CHU];
 
+/// Highest sky-blocking (CLS_MESH) block y in a resident column, top-down
+/// through its runs; matches mesh SKY_TOP (bit 0 excluded).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn col_mesh_top(s: usize, col: usize) -> u8 {
+    unsafe {
+        let mut o = RBASE[s] as usize + COL_OFF[s][col] as usize;
+        let mut top = CHU;
+        while top > 1 {
+            let b = BLK[o];
+            let n = BLK[o + 1] as usize;
+            let lo = top - n;
+            if super::BCLASS[b as usize] & super::CLS_MESH != 0 {
+                return (top - 1) as u8;
+            }
+            top = lo;
+            o += 2;
+        }
+        0
+    }
+}
+
 /// Block at chunk-local index `i` of resident slot `s`.
 #[inline(always)]
 pub(super) fn rget(s: usize, i: usize) -> u8 {
