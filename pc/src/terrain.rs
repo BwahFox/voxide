@@ -113,7 +113,7 @@ pub fn seedx(seed_extra: i32) -> i32 {
 
 /// Sky Islands world type: `(surface y, bottom y)` for a floating island, or
 /// None for open sky. Mirrors game/src/world.rs::sky_column exactly.
-const SKY_SALT: i32 = 0x51A7;
+const SKY_SALT: i32 = 0x3D42;
 
 fn sky_column(seed_extra: i32, wx: i32, wz: i32) -> Option<(i32, i32)> {
     let s = seedx(seed_extra) + SKY_SALT;
