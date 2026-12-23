@@ -1904,23 +1904,46 @@ impl Game {
         }
         let old_x = self.xf;
         let old_z = self.zf;
-        // Move x then z with collision.
+        // Move x then z with collision, auto-stepping up half-blocks (slabs
+        // and stairs). Only a grounded, non-flying player steps, and at most
+        // once per tick so a diagonal corner cannot climb a full block.
+        let mut stepped = false;
         if vx != 0.0 {
             let nx = self.xf + vx;
-            if !self
-                .world
-                .aabb_collides(nx.round() as i32, self.yf.round() as i32, self.zf.round() as i32)
+            let nx_i = nx.round() as i32;
+            let feet = self.yf.round() as i32;
+            let z_i = self.zf.round() as i32;
+            if !self.world.aabb_collides(nx_i, feet, z_i) {
+                self.xf = nx;
+            } else if self.on_ground
+                && !self.save.player.fly
+                && !stepped
+                && self.world.can_step_up(nx_i, feet, z_i)
             {
                 self.xf = nx;
+                self.yf = (feet + BLOCK / 2) as f32;
+                self.vy = 0.0;
+                self.on_ground = true;
+                stepped = true;
             }
         }
         if vz != 0.0 {
             let nz = self.zf + vz;
-            if !self
-                .world
-                .aabb_collides(self.xf.round() as i32, self.yf.round() as i32, nz.round() as i32)
+            let x_i = self.xf.round() as i32;
+            let feet = self.yf.round() as i32;
+            let nz_i = nz.round() as i32;
+            if !self.world.aabb_collides(x_i, feet, nz_i) {
+                self.zf = nz;
+            } else if self.on_ground
+                && !self.save.player.fly
+                && !stepped
+                && self.world.can_step_up(x_i, feet, nz_i)
             {
                 self.zf = nz;
+                self.yf = (feet + BLOCK / 2) as f32;
+                self.vy = 0.0;
+                self.on_ground = true;
+                stepped = true;
             }
         }
         let move_dist = ((self.xf - old_x).powi(2) + (self.zf - old_z).powi(2)).sqrt();
@@ -5423,6 +5446,35 @@ mod tests {
         // A new left-hand door is planned as hinge 1; a clear site is unchanged.
         assert_eq!(g.double_door_plan_at(0, bx - 1, by, bz, 0), 4);
         assert_eq!(g.double_door_plan_at(0, bx + 1, by, bz + 3, 0), 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn player_can_step_up_slabs_and_stairs_but_not_full_blocks() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("step-up");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let (bx, bz) = (12, 12);
+        let sy = g.world.surface_y(0, bx, bz);
+        let x = bx * BLOCK + 32;
+        let z = bz * BLOCK + 32;
+        let base = sy * BLOCK;
+        g.world.set(0, bx, sy, bz, crate::SLAB);
+        assert!(g.world.aabb_collides(x, base, z));
+        assert!(g.world.can_step_up(x, base, z));
+        assert!(g.world.supported(x, base + BLOCK / 2, z));
+        g.world.set(0, bx, sy, bz, crate::STONE);
+        assert!(!g.world.can_step_up(x, base, z));
+        // A stair's front low half steps up half a block, then its high half
+        // steps up the second half from the raised standing height.
+        g.world.set(0, bx, sy, bz, crate::STAIRS_N);
+        let z_front = bz * BLOCK + 10; // footprint stays off the +Z high step
+        assert!(g.world.can_step_up(x, base, z_front));
+        let z_high = bz * BLOCK + 32;
+        assert!(g.world.aabb_collides(x, base + BLOCK / 2, z_high));
+        assert!(g.world.can_step_up(x, base + BLOCK / 2, z_high));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

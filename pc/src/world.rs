@@ -252,6 +252,14 @@ impl World {
         self.aabb_collides_dims(cx, feet - 2, cz, PLAYER_HALF_W, PLAYER_HEIGHT)
     }
 
+    /// Can a grounded body at (cx, feet, cz) step up onto a half-block
+    /// (slab or stair level)? Needs headroom at the raised height and a solid
+    /// surface just below the new feet.
+    pub fn can_step_up(&self, cx: i32, feet: i32, cz: i32) -> bool {
+        let ny = feet + BLOCK / 2;
+        !self.aabb_collides(cx, ny, cz) && self.supported(cx, ny, cz)
+    }
+
     /// Voxel raycast from the eye along a look vector (in Q12 sin/cos angles),
     /// up to `reach` world units. Returns the hit block cell, the face normal
     /// (pointing back toward the player) and the adjacent placement cell.
