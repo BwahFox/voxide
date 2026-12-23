@@ -10,22 +10,31 @@ A demo is a **deterministic replay of player input** from a saved starting world
 snapshot. It is not a video, does not store frames or sound, and does not need
 to stream from the CD during playback.
 
-One demo is one hidden memory-card file:
+One demo is **one hidden memory-card file** (`BESLES-00000VXDEMO01..99`):
 
 - a small header;
-- an event-compressed input stream whose recording budget is chosen at start in
-  memory-card data blocks (default 1 block, selectable up to the card/RAM limit);
+- the event-compressed input stream whose block budget is chosen at start;
 - an optional tiny jukebox-command table;
-- a normal `VOXS` world snapshot of the starting state.
+- a normal `VOXS` world snapshot of the starting state, pruned at stop to only
+  the chunks the demo actually loads/visits.
 
-The whole file is self-contained: the snapshot is created when recording starts,
-so the world does not need to be saved separately and the demo survives deleting
-or changing ordinary world slots. Playback reads the file once into the existing
-`save::BUF` scratch area and runs the normal gameplay loop with recorded input.
+The snapshot is still loaded exactly like a normal saved world: it is parsed into
+the player/`EDITS`/world statics through the existing save loader. During
+recording, the full starting snapshot lives in the idle `save::JOB` card-job
+scratch (not in `BUF`), so `BUF` is free for the input stream and no temporary
+card file is needed. At stop, the snapshot is pruned in place to the visited
+chunks, then input + audio + pruned snapshot are packed into one file in `BUF`
+and written to the card once. Deleting a demo deletes one file and frees all its
+blocks.
 
-CD demos use the same file format but live as files in the game disc's root
-directory. They are selected randomly when the title song finishes naturally and
-play as attract mode.
+Keeping one file instead of a paired snapshot+input set saves a whole card
+block's first-block overhead (and one directory entry) on every demo, which
+matters on a 15-block card. Pruning means a demo started in a large edited world
+(e.g. Castle Town's 23 KB save) still stores only the edit records for chunks it
+actually loads.
+
+CD demos use the same single-file format (`DEMO1.VXD..` in the game disc root)
+and are selected randomly when the title song finishes naturally.
 
 ## Goals and constraints
 
@@ -34,9 +43,12 @@ Required behaviour:
 - Record from the pause menu while the game disc is inserted.
 - Store only the starting world state and compressed input; no card saves during
   demo playback.
-- Let the player choose how many memory-card data blocks ("slots") one
+- Let the player choose how many memory-card data blocks ("slots") one demo
   recording may use at start, so longer demos can be recorded; one block is the
-  default/minimum, and the saved file uses only the blocks it actually needs.
+  default/minimum and the saved file uses only the blocks it actually needs.
+- Store only the snapshot edits for chunks the demo loads/visits (e.g. Castle
+  Town's 23 KB save prunes to a small snapshot rather than carrying the whole
+  world), shrinking the final file/card footprint.
 - Compress input well enough that a 2-minute demo fits reasonably even in the
   default one-block budget.
 - Keep demos hidden from the normal WORLDS menu; `Triangle` on WORLDS opens the
@@ -184,11 +196,11 @@ disc as usual. Audio-CD entries are hidden/refused while recording, and
 the disc-removed recording pause. The side table is tiny and optional; if it
 fills, stop recording or disable further jukebox changes while keeping the take.
 
-## Demo file format (v1)
+## Demo file (v1)
 
-### Card names
+### Card name
 
-Use hidden game files with the same 20-byte BIOS name shape as worlds:
+Use one hidden game file with the same 20-byte BIOS name shape as worlds:
 
 - `BESLES-00000VXDEMO01` through `BESLES-00000VXDEMO99`
 - file title: `VOXIDE DEMO`
@@ -198,14 +210,12 @@ The prefix differs from `VOXIDE01..99` (`VXDEMO` vs `VOXIDE`), so
 `is_game_file` beside the world helpers so card space accounting does not call
 them other games' files; add a `demos` block count to `save::Space` (or fold it
 into this game's files in the create-world space display). The console BIOS
-memory-card manager still shows them as ordinary save files; that is a platform
-feature, not a bug.
+memory-card manager shows it as an ordinary save file; that is a platform
+feature, not a bug. Deleting a demo deletes its one file.
 
 ### Layout
 
-All integers little-endian.
-
-Header, 40 bytes:
+All integers little-endian. Header, 40 bytes:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
@@ -216,100 +226,139 @@ Header, 40 bytes:
 | 12 | 4 | `sim_ticks` total |
 | 16 | 2 | `input_len` |
 | 18 | 2 | `audio_len` |
-| 20 | 4 | `snapshot_len` |
+| 20 | 4 | `snapshot_len` (pruned `VOXS` payload bytes) |
 | 24 | 4 | checksum (FNV-1a over header with checksum zeroed + body) |
 | 28 | 8 | world display name (for the demo list) |
-| 36 | 4 | reserved (0) |
+| 36 | 1 | demo slot (`0..98`, also in the file name) |
+| 37 | 3 | reserved (0) |
 
 Body, in order:
 
 1. `input_len` bytes of event stream;
 2. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
-3. `snapshot_len` bytes of a standard `VOXS` payload (the starting world).
+3. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
 
 Total `40 + input_len + audio_len + snapshot_len` must fit `save::BUF`
-(`32,560 B`) and the block budget chosen at recording start. Use the exact card
-rule (`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
+(`32,560 B`) and the chosen block budget. Use the exact card rule
+(`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
 allowance) when preflighting:
 
-- `chosen_blocks` is in `1..=MAX_BLOCKS`, where `MAX_BLOCKS` is the smaller of
-  the card's free data blocks and the buffer's block capacity;
+- `chosen_blocks` is in `1..=4` (see below; four blocks are the `BUF`/card
+  practical ceiling for a single file that playback reads whole into `BUF`);
 - `audio_len <= 256 B`;
-- `snapshot_len` leaves at least the minimum input budget (e.g. 64 B) inside the
-  chosen blocks and `save::BUF`;
-- the file uses only the blocks the final length needs — the chosen allocation
+- the file uses only the blocks its final length needs — the chosen allocation
   is a maximum budget, not zero-padded blocks.
+
+The input header checksum covers the final compact header + input + audio +
+snapshot.
+
+### Snapshot handling (loaded like a normal world, pruned to visited chunks)
+
+The snapshot is a standard `VOXS` payload of the starting state, created with
+the existing `save::serialize` layout and loaded with the same parser as a normal
+world save. No demo wrapper is needed around the snapshot.
+
+During recording the full starting snapshot lives in the idle `save::JOB`
+scratch (`46,288 B`), not in `BUF`:
+
+- `save::JOB` is a `CardJob` that is only live while `save::busy()`. Demo
+  recording and playback are mutually exclusive with save jobs; expose a
+  `demo_snapshot_scratch()` byte slice over that storage (or a small union/helper
+  in `save.rs`) that is valid only while no card job is active. A full save
+  payload fits comfortably in it (normal save max is inside `BUF`, 32,560 B).
+- At recording start, serialize the full snapshot into that scratch, compute
+  `snapshot_len`, clean-reload the world from that payload through the normal
+  load path, and leave the snapshot bytes untouched for stop-time pruning. `BUF`
+  is then free for the input stream.
+- Track visited chunks in a small static hash bitset (e.g. 256 B = 1024 bits
+  keyed by hash of dimension + chunk `(cx, cz)`). Mark every chunk in the 5×5
+  loaded ring at recording start and whenever the loaded ring changes or the
+  dimension changes. Hash collisions only mark extra bits and keep extra edit
+  records (safe); they never drop a needed record.
+- At stop, prune the full snapshot in place in `JOB`: parse the `VOXS` header and
+  non-edit sections (player/inventory/chests/furnaces/signs/weather/world), then
+  walk the packed edit section and keep any record whose bounding box intersects
+  a marked chunk; drop records entirely in unvisited chunks. Copy the kept
+  packed records forward in place (destination <= source), update the header
+  edit count and total payload length, and leave all non-edit sections
+  unchanged. A record that spans a visited chunk is kept whole, so cross-chunk
+  walls/lines/ribbons remain intact. Containers/signs are few and are kept whole
+  for v1.
+- Unvisited chunks regenerate from the seed exactly as they did during recording
+  because they were never loaded/edited, so the pruned snapshot reproduces the
+  same played experience while shrinking Castle Town's 23 KB save to roughly the
+  chunks touched by the demo (typically a few hundred bytes to a few KB).
+- If pruning is not possible for any reason, keep the full snapshot (still valid
+  and already covered by the budget).
 
 ### Recording-size budget (memory-card blocks)
 
-Allow a per-recording block allocation choice at start:
+The block budget applies to the **single demo file** (header + input + audio +
+pruned snapshot). The final file is normally much smaller than the full
+snapshot's blocks once pruning runs, and the card gets those blocks back:
 
-- Serialize the starting snapshot first (into `BUF`) to learn `snapshot_len`.
-- Compute `min_blocks` from the header + snapshot + audio cap + a small minimum
-  input; compute `max_blocks` from the card's free blocks and from `save::BUF`
-  capacity. With `BUF = 32,560 B`, four blocks are the practical ceiling
-  (`blocks_for(16 + len) <= 4` gives up to ~32,496 payload bytes); choosing more
-  slots than that would need either a larger scratch or writing parts to the
-  card during recording, which v1 deliberately avoids.
-- Show a small allocation prompt on the pause/record dialog: e.g.
+- Serialize the full snapshot into `JOB` scratch to learn `snapshot_len` and
+  compute how many blocks each candidate size needs with the exact
+  `psx_mc::blocks_for(16 + total)`.
+- `min_blocks` is the smallest block count that fits `40 + snapshot_len + 256 B
+  audio cap + a minimal input budget` (e.g. 64 B); `max_blocks` is
+  `min(4, free_blocks)` from the card.
+- Show a small allocation prompt on the pause/record dialog, e.g.
   `RECORDING SIZE: 2 BLOCKS (MAX 4)`, `LEFT/RIGHT` to step
-  `min_blocks..=max_blocks`, showing free card blocks and the resulting budget;
-  `Cross` starts, `Circle` backs out. Default is 1 block (or `min_blocks` if the
-  snapshot itself requires more).
-- Preflight that the card has at least the selected blocks free; the actual
+  `min_blocks..=max_blocks`, showing free card blocks and the resulting input
+  budget; `Cross` starts, `Circle` backs out. Default is `min_blocks` (1 for
+  normal worlds).
+- Preflight that the card has at least the selected blocks free. The actual
   write on stop uses the exact blocks for the final file and gives back any
   unused part of the budget to the card.
-- `input_cap = chosen_payload_capacity - 40 - 256 - snapshot_len`, clamped to
-  `BUF`; recording auto-stops when that cap is reached. A fresh-world snapshot is
-  roughly 0.6–1 KiB, so choosing 4 blocks leaves ~31 KiB for input, roughly four
-  times the default one-block stream.
+- `input_cap = blocks_payload_capacity(chosen_blocks) - 40 - 256 - snapshot_len`
+  (clamped to `BUF`). Reserving the full snapshot size here guarantees the
+  stop-time assembly always fits `BUF` and the chosen block budget even before
+  pruning; pruning then shrinks the stored file/card blocks. A fresh-world
+  snapshot is roughly 0.6–1 KiB, so choosing 4 blocks leaves ~31 KiB for input,
+  roughly 4× the default one-block stream. A Castle Town snapshot (23,031 B)
+  under a 4-block budget still reserves its full size while recording and lets
+  pruning shrink the final file to the visited chunks afterwards.
+- Selecting more than 4 blocks would need either a larger scratch or writing
+  parts to the card during recording, which v1 deliberately avoids.
 
-The snapshot budget still covers every existing example world (largest is Castle
-Town at 23,031 B) and nearly every normal save. If the snapshot cannot fit even
-the maximum useful allocation, refuse before recording with a clear
-`WORLD TOO LARGE FOR DEMO` message. Do not try to prune edits in v1: a full
-snapshot makes recording and playback provably identical. If pruning becomes
-necessary later, it must preserve every edit that could touch a visited chunk
-and be validated as a normal VOXS payload; treat that as a separate optimisation.
+### `BUF` / `JOB` use
 
-With the default one-block budget, a demo of a fresh unedited world (snapshot
-around 0.6–1 KiB) fits short/medium event-compressed lengths in **one card
-block**; selecting 2–4 blocks extends it proportionally for longer or busier
-demos. Deleting a demo deletes its one file.
+`save::BUF` never holds snapshot and input simultaneously; the full snapshot
+lives in idle `JOB` scratch while recording, and the pruned snapshot is copied
+after input only at stop:
+
+```
+Recording start:  snapshot -> JOB -> normal load/restore world -> JOB keeps full snapshot
+During recording: [ 40 B header ][ input <= input_cap ][ 256 B audio ][ room for pruned snapshot <= snapshot_len ]
+At stop:          prune JOB snapshot -> copy after input/audio in BUF -> header/checksum -> write one file
+Playback:         read one file -> BUF -> parse header -> restore snapshot slice -> replay input slice
+```
+
+- At recording start, reserve the layout in `BUF` (header placeholder at 0,
+  input from 40, audio at `40 + input_cap`, snapshot room after), serialize the
+  full snapshot into `JOB` scratch, clean reload the world from it like a normal
+  load, and start capture. Total reserved layout is
+  `40 + input_cap + 256 + snapshot_len = chosen payload capacity <= BUF`.
+- While recording, input grows from offset 40 and audio commands go in the fixed
+  reserve; no snapshot bytes are in `BUF` yet.
+- At stop, prune the `JOB` snapshot in place, copy the pruned bytes into `BUF`
+  after `40 + input_len + audio_len` (move audio down first with forward copies;
+  destinations are below sources), fill the header/checksum, and write one
+  contiguous file. Then `JOB` is free for the normal card job/other saves.
+- Playback reads the single file into `BUF`, parses the header, restores the
+  world from the snapshot slice at `40 + input_len + audio_len` through the
+  normal loader, leaves the input slice in place, and replays. `JOB` is not
+  needed during playback.
+
+This keeps all demo state in memory that already exists and leaves the 9.5 KiB
+of free link RAM for code and small state only. Demo recording/playback must
+refuse or wait if `save::busy()` so `BUF`/`JOB` never conflict with a save job.
 
 `save::serialize` should be factored into a helper that writes into any slice
 (`serialize_into(out, player, day)`) and `save::load`'s parsing should be
 factored into a helper that restores globals from a `VOXS` payload slice. Keep
-the card path using the same helpers.
-
-### `BUF` use while recording
-
-`save::BUF` is reserved for the whole recording session. Let `total_cap` be
-the chosen block budget's payload capacity (capped to `BUF.len()`); after
-serializing the snapshot, place it at the tail of that region and compute the
-usable input cap:
-
-```
-[ 40 B header ][ input <= input_cap ][ 256 B audio cap ][ snapshot_len ][ unused pad ]
-|<---------------------------- total_cap (<= 32,560 B) --------------------------->|
-```
-
-- At recording start, serialize the snapshot (temporarily at the start of
-  `BUF`), choose the block budget, then move the snapshot to
-  `total_cap - snapshot_len` (copy backwards so the overlap is safe) and compute
-  `input_cap = total_cap - 40 - 256 - snapshot_len`.
-- Build the snapshot and clean reload first, then start writing input into the
-  fixed front region while playing. The snapshot tail remains untouched.
-- At stop, compact audio down to `40 + input_len` and the snapshot down to
-  `40 + input_len + audio_len` (forward copies; destinations are below sources),
-  fill in the header and checksum, then write the contiguous file to the card.
-  The file's real length determines its blocks; the unused tail of the chosen
-  budget is not written.
-- Playback reads the whole file into `BUF` and uses the header lengths to slice
-  input, audio and snapshot.
-
-This keeps all demo state in memory that already exists and leaves the 9.5 KiB
-of free link RAM for code and small state only.
+the card path, recording snapshot, prune and playback using the same helpers.
 
 ## Recording flow
 
@@ -320,26 +369,27 @@ Add a `RECORD DEMO` row to the pause menu (near SAVE WORLD). Selecting it:
 1. Require the game disc: `music::disc_state() == Game` (and jukebox stopped if
    audio CD was active). If not, show `INSERT GAME DISC TO RECORD DEMO` and stay
    in the pause menu.
-2. Require a formatted card with enough free blocks. Serialize the snapshot into
-   `BUF` to learn its length, compute `min_blocks`/`max_blocks` from the real
-   `psx_mc` block rule and free blocks, and prompt for the recording block
-   allocation (`min_blocks..=max_blocks`, default 1 or `min_blocks`). If the card
-   cannot fit the header + snapshot + audio cap + a minimal input even at the
-   largest useful allocation, show `MEMORY CARD FULL` and refuse before
-   recording. Otherwise preflight the selected block count and derive
-   `input_cap` from the selected budget exactly as above so the take cannot
-   become unsaveable.
+2. Require a formatted card with enough free blocks and no save job active.
+   Serialize the full snapshot into `JOB` scratch to learn its length/blocks,
+   compute `min_blocks`/`max_blocks` from the real `psx_mc` block rule and free
+   blocks, and prompt for the single-file block allocation
+   (`min_blocks..=max_blocks`, default `min_blocks`, max 4). If the card cannot
+   fit header + full snapshot + audio cap + minimal input even at 4 blocks, show
+   `MEMORY CARD FULL` / `WORLD TOO LARGE FOR DEMO` and refuse before recording.
+   Otherwise preflight the selected block count and derive `input_cap` as above.
 3. Require a single-region (endless) world (`world_regions() < 2`) for v1; the
    finite 128×128 multi-region format is retired and its edits live in separate
    files. Refuse others explicitly rather than record a different world.
-4. Clean reload from the snapshot behind a loading screen (`PREPARING DEMO`).
+4. Clean reload the world from the snapshot payload in `JOB` behind a
+   `PREPARING DEMO` loading screen, using the normal world-load path.
 5. Reset the recording state: `frame = 0`, `SIM_TICK = 0`, input/audio buffers
-   empty, `recording = true`, `paused = false`. Return to gameplay with a small
-   `REC` overlay and optionally elapsed time/remaining capacity.
+   empty, visited-chunk bitset marked with the starting loaded ring,
+   `recording = true`, `paused = false`. Return to gameplay with a small `REC`
+   overlay and optionally elapsed time/remaining capacity.
 
 The clean reload is also the easiest way to guarantee the snapshot matches the
 recorded start: both recording and playback call the same
-`restore_snapshot(payload)` routine.
+`restore_snapshot(payload)` routine (the normal world-load path).
 
 ### In-game capture
 
@@ -355,6 +405,9 @@ Each unpaused frame:
    game and enter recording pause with a warning.
 5. If the jukebox is opened, apply the recording restriction described below and
    append its actions to the audio table.
+6. Mark the currently loaded chunk ring in the visited-chunk bitset whenever the
+   player crosses a chunk boundary or the dimension changes; collisions retain
+   extra edit records, never lose needed ones.
 
 Inputs that open main-loop menus (inventory, crafting strip, chest/furnace
 panels, death screen) can stay in the stream because they run in the same
@@ -377,28 +430,30 @@ frames are recorded while it is open:
 
 - title `RECORDING DEMO`, elapsed time/frames and buffer usage;
 - `RESUME RECORDING`;
-- `STOP AND SAVE` (finish buffer, compact, write the demo file behind a saving
-  screen with card warning; report result and return to game);
+- `STOP AND SAVE` (prune the `JOB` snapshot to visited chunks, assemble one
+  file in `BUF`, write it behind a saving screen with card warning; report
+  result and return to game);
 - `DISCARD` (throw away the in-RAM take and any partial file, return to game).
 
 If the game disc is removed while recording, it opens this screen automatically
 with an amber warning `GAME DISC REMOVED`. It cannot resume until the game disc
 is back; `STOP AND SAVE` still saves the buffered take to the card, and
-`DISCARD` deletes/abandons any leftover data. If a card write is interrupted
-(card pulled/full), delete the partial demo file best-effort and report
-`CARD REMOVED - DEMO NOT SAVED` / `MEMORY CARD FULL`; the demos menu can also
-clean up any orphan demo file that fails header validation.
+`DISCARD` deletes/abandons any partial leftover data. If a card write is
+interrupted (card pulled/full), delete the partial demo file best-effort and
+report `CARD REMOVED - DEMO NOT SAVED` / `MEMORY CARD FULL`; the demos menu can
+also clean up any orphan demo file that fails header/stream validation.
 
 When stopped by a full input buffer, the same screen appears with
 `DEMO BUFFER FULL` and SAVE/DISCARD choices.
 
 ### Card write
 
-Use the existing `save.rs` card helpers and `CardJob`/saving screen so a demo
-write gets the same staged-space preflight and commit waits as a world save.
-Write to the first free demo slot (or a newly freed slot); no old file is
-overwritten. The demo write must never touch world files or `CUR_SLOT`/
-`TABLE`/`SAVE_SEQ`.
+Use the existing `save.rs` card helpers and `CardJob`/saving screen so demo
+writes get the same staged-space preflight and commit waits as a world save.
+(Assemble the pruned snapshot into `BUF` first, so `JOB` is free for the card
+job.) Write to the first free demo slot; no old file is overwritten. The demo
+write must never touch world files, `CUR_SLOT`, `TABLE` or `SAVE_SEQ`. If a write
+is interrupted, delete the partial demo file best-effort.
 
 ## Playback flow
 
@@ -406,9 +461,11 @@ overwritten. The demo write must never touch world files or `CUR_SLOT`/
 
 **Card demo:** Open from the Triangle demos menu. Use the existing card loading
 screen (`loading::Kind::Load`, text `Loading world from Memory Card Slot 1...`
-with the normal do-not-remove-card warning), read the whole file into `BUF`, and
-validate magic/version/caps/lengths/checksum and the input stream. If invalid,
-return to the menu with a message.
+with the normal do-not-remove-card warning). Read the single demo file into
+`BUF`, validate magic/version/caps/lengths/checksum and the input stream, check
+the embedded snapshot slice is a valid readable `VOXS` payload, then restore
+the world from the snapshot slice through the normal save loader. If invalid,
+return to the menu with `BAD DEMO` and leave it available for delete.
 
 **CD demo:** Triggered from the title attract path (see below). Stop/park the XA
 scheduler and wait for the drive to be free, present a new loading kind with the
@@ -419,19 +476,22 @@ Loading world from CD...
 Do not remove the CD from the drive!
 ```
 
-Read the selected root-directory file cached at boot into `BUF` in sectors,
-checking the drive/read result between chunks. If the disc disappears or a read
-fails, abort immediately back to the title with a warning (for example
-`DEMO STOPPED: INSERT GAME DISC`) and do not start playback. After the file is in
+CD demos are single files `DEMO1.VXD` through `DEMO8.VXD` in the disc root,
+cached at boot with `(lba, size)`. Read the selected file in sectors into `BUF`
+(checking the drive/read result between chunks). If the disc disappears or a
+read fails, abort immediately back to the title with a warning (for example
+`DEMO STOPPED: INSERT GAME DISC`) and do not start playback. Validate/restore the
+embedded snapshot slice, then replay the input slice. After the file is in
 `BUF`, no further disc data reads occur during the demo; the drive is free for
 normal built-in music if the game disc remains present.
 
 ### Restoring the starting state
 
-Call the shared `restore_snapshot` routine used by recording:
+Call the shared `restore_snapshot` routine used by recording and playback:
 
-- parse the embedded `VOXS` payload through the existing save reader (supports
-  current/older VOXS versions);
+- parse the `VOXS` payload slice (from the demo file's snapshot section, or from
+  the `JOB` snapshot at recording start) through the existing save reader
+  (supports current/older VOXS versions);
 - set mode flags, player, inventory, hotbar, equipment, chests, furnaces, signs,
   weather, day, wolves and edits;
 - `world::reload` around the snapshot player position, `finish_loading`,
@@ -478,21 +538,22 @@ No memory-card reads or writes occur inside the demo loop.
 
 ### Disc files and tooling
 
-CD demos use the same `.VXD` format and live in the game disc root with 8.3
-uppercase names `DEMO1.VXD` through `DEMO8.VXD` (at most 8 entries). They are
-built from the example worlds by a host-side tool (`tools/voxide-tools` or a
-small builder in `pc/examples`) that takes a `.voxs` snapshot plus a scripted
-input track and emits `DEMO<n>.VXD`; commit the small generated files under
-`assets/demos/` and have `Makefile pack` pass them to `mkisopsx` with `--file`
-names matching those root names. They contain no licensed content.
+CD demos use the same single-file `.VXD` format and live in the game disc root
+with 8.3 uppercase names `DEMO1.VXD` through `DEMO8.VXD` (at most 8 entries). They
+are built from the example worlds by a host-side tool (`tools/voxide-tools` or a
+small builder in `pc/examples`) that takes a `.voxs` snapshot (already pruned to
+the scripted path's chunks) plus a scripted input track and emits `DEMO<n>.VXD`;
+commit the small generated files under `assets/demos/` and have `Makefile pack`
+pass them to `mkisopsx` with `--file` names matching those root names. They
+contain no licensed content.
 
 ### Boot scan
 
 The music init path already opens a `psx_io::iso::SectorReader` before the XA
 player starts. Extend that boot-time scan (or a second scan in the same reader
 session) to locate `DEMO1.VXD..DEMO8.VXD` in the disc root and cache each
-`(lba, size)` plus count in a tiny static (8 × 8 B). No disc data reads happen
-after boot until the title song ends and a demo is chosen.
+`(lba, size)` plus count in a tiny static (8 × 8 B = 64 B). No disc data reads
+happen after boot until the title song ends and a demo is chosen.
 
 ### Title-song-end hook
 
@@ -546,13 +607,15 @@ Add loading kinds/lines:
 
 - `game/src/demo.rs` (new): state machine (`Idle`, `Recording`, `RecPaused`,
   `Playback`), input codec encoder/decoder, header/checksum, `BUF` layout
-  helpers, jukebox side-table, card demo list/delete/read/write wrappers and
-  CD demo table/loader. Keep it `#[optimize(size)]` and out of hot gameplay
-  paths where possible.
-- `game/src/save.rs`: expose `BUF`/card helpers to `demo.rs`; factor
-  `serialize_into(slice, ...)` and `load_payload` from `serialize`/`load`;
-  add `demo_slot_of`/`is_demo_file` and space accounting; ensure demo names are
-  ignored by `worlds()` and `is_world_file` semantics.
+  helpers, visited-chunk bitset/prune orchestration, jukebox side-table, card
+  demo list/delete/read/write wrappers and CD demo table/loader. Keep it
+  `#[optimize(size)]` and out of hot gameplay paths where possible.
+- `game/src/save.rs`: expose `BUF`/card helpers and the idle `JOB` snapshot
+  scratch to `demo.rs`; factor `serialize_into(slice, ...)` and `load_payload`
+  from `serialize`/`load`; add `demo_slot_of`/`is_demo_file`, space accounting,
+  and packed-snapshot edit pruning (or put the walker in `edits.rs` with save
+  section offsets); ensure demo names are ignored by `worlds()` and
+  `is_world_file` semantics.
 - `game/src/main.rs`: recording row in pause menu; recording-pause screen;
   clean snapshot restore shared by record/playback; demo overlay; inject demo
   input/`sim_n` into gameplay loop; guard modal/quit/save paths; title trigger
@@ -579,8 +642,8 @@ Add loading kinds/lines:
 
 - No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only.
 - New statics are small: recording/playback state, decode cursor/previous
-  state, CD demo cache (<= 64 B), maybe card demo header scratch if not reusing
-  stack; target well under 256 B of `.bss`.
+  state, visited-chunk bitset (~256 B), CD demo cache (<= 64 B), maybe card demo
+  header scratch if not reusing stack; target well under 0.5 KiB of `.bss`.
 - New code is the main cost: codec (~0.5–1 KiB), recording-pause UI (~0.5–1 KiB),
   card menu/loader (~1 KiB), CD trigger/loader (~0.5–1 KiB). The 0.8.1 shipping
   link has only **9,560 B free RAM** (code+data+bss); run `make compile`,
@@ -593,11 +656,13 @@ Add loading kinds/lines:
 ## Implementation order
 
 1. **Core + host tests:** `demo.rs` header/codec/checksum; `serialize_into` and
-   payload-slice loader; codec round-trip/fuzz/truncation tests in
-   `tools/host-tests`.
-2. **Card record/playback:** clean snapshot reload, recording capture, recording
-   pause save/discard, card preflight/write, demo list/delete on Triangle,
-   playback injection and `DEMO` overlay. Verify no world file/save changes.
+   payload-slice loader; packed snapshot prune helper; `JOB` scratch helper;
+   codec/prune round-trip/fuzz/truncation tests in `tools/host-tests`.
+2. **Card record/playback:** `JOB` snapshot write/restore + clean reload, visited
+   bitset, input capture, recording pause save/discard, block-budget preflight,
+   stop-time prune/assemble/write one file, demo list/delete on Triangle,
+   playback snapshot-slice-then-input injection and `DEMO` overlay. Verify no
+   world file/save changes and no leftover partial file on failure.
 3. **Recording guards:** game disc required, periodic disc check/auto-pause,
    jukebox built-in-only filter + audio side-table, full-buffer auto-stop, card
    failure cleanup.
@@ -612,12 +677,14 @@ Add loading kinds/lines:
 
 - **Host tests:** codec encode/decode for neutral/idle/held/rapid-turn/random
   streams; varint boundaries; `sim_n` changes; malformed/truncated/overlong
-  streams; header checksum; snapshot length caps; demo slot name parsing vs
-  world slot parsing; card block preflight exactness; no collision between
-  demo names and `worlds()`/`is_world_file`/`space()`.
-- **Emulator gate journey:** boot, create/load world, open pause menu, start
-  recording, script inputs (walk/look/place), open recording pause, stop+save,
-  assert one demo file on card and no world file changed; enter Triangle demos
+  streams; header checksum; snapshot pruning keeps every edit touching a marked
+  chunk (including cross-chunk boxes/lines/ribbons) and drops unvisited ones;
+  single-file layout/BUF budget; demo slot parsing vs world slot parsing; no
+  collision between demo names and `worlds()`/`is_world_file`/`space()`.
+- **Emulator gate journey:** boot, create/load world, open pause menu, choose
+  demo blocks, start recording, script inputs (walk/look/place), open recording
+  pause, stop+save, assert one demo file on card with the pruned snapshot
+  smaller than the full snapshot and no world file changed; enter Triangle demos
   menu, play demo, compare a demo receipt/world state at a fixed frame against
   the recording run; let demo end and assert return to title; delete demo and
   assert blocks freed; run a card demo with save/quit inputs masked to prove no
@@ -633,20 +700,25 @@ Add loading kinds/lines:
 
 ## Recommended defaults (locked unless changed)
 
-- Per-recording block budget selectable at start: `min_blocks..=max_blocks`
-  (default 1 block, capped by free card blocks and `save::BUF`; four data blocks
-  are the practical ceiling in v1). Actual file uses only the blocks it needs.
-- Audio cap `256 B`, header `40 B`, and `input_cap = selected block budget -
-  40 - 256 - snapshot_len` inside `save::BUF`.
+- Per-recording whole-file block budget selectable at start:
+  `min_blocks..=min(4, free_blocks)`, default `min_blocks` (1 for normal
+  worlds); actual file uses only the blocks it needs after snapshot pruning.
+- Audio cap `256 B`, header `40 B`, `input_cap = selected block capacity -
+  40 - 256 - full_snapshot_len`; full snapshot lives in idle `save::JOB` scratch
+  while recording, input in `BUF`.
 - Event/RLE input with quantised sticks (`raw & 0xFC`), varint skip, bitmask
   field deltas, recorded `sim_n`; playback ignores wall-clock catch-up.
 - Recording starts from a clean reload of a full `VOXS` snapshot; transient
   entities cleared; RNGs reset; `frame = SIM_TICK = 0`.
-- One hidden file per demo: `BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`.
+- One hidden single file per demo: `BESLES-00000VXDEMO01..99`, title
+  `VOXIDE DEMO`, containing header + input + audio + pruned snapshot.
 - Card demos via Triangle on WORLDS; CD demos only in title-song-end attract
   mode; demo end / real Start/Cross/Circle exits to title.
 - CD demo files `DEMO1.VXD..` in disc root, scanned at boot; loading text
   `Loading world from CD...` / `Do not remove the CD from the drive!`.
+- Full starting snapshot held in idle `save::JOB` scratch during recording,
+  loaded like a normal world, pruned to visited chunks at stop so the single
+  demo file stays small on the card.
 - Built-in jukebox actions recorded in a side table; audio CDs blocked while
   recording; remove-disc during recording auto-opens the recording pause screen
   with stop/save or discard.
