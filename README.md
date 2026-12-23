@@ -360,19 +360,18 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**Unreleased (experimental)**: Sky Islands world type (deterministic floating
-islands with open sky and a void fall/respawn), a persistent time-of-day lock
-cheat, and a HIDE HUD cheat; the PC port adds F1 HUD hide and L time lock.
-Save/load coalescing now also re-boxes
-fragmented non-AIR edits (glass, stone, plank and other remodelled blocks)
-alongside AIR; diagonal stair/ramp/bridge strips (row-built or column-built,
-including existing box strips during compaction) can be stored as one ribbon
-edit record (VOXS v24, older saves still load); packed-save validation rejects
-undefined line payload bits and the direct loader checks canonical record order;
-grown-tree reserve drops from 128 to 40 slots; streaming base-match edit sync
-scans only the local home-chunk window. Host tools `save-inspect` and
-`save-vacuum` inspect or conservatively repack worlds (including ribbons) on a
-raw `.mcd`/`.mcr` card image. See the changelog for details.
+**0.8.0**: Sky Islands world type -- a deterministic archipelago of floating
+grass/dirt/stone islands with open sky between them, a void fall/respawn, ore
+veins placed relative to each island's stone band, and a tuned default seed;
+coal is also more common in normal worlds. New cheats: LOCK TIME (persistent
+world clock freeze) and HIDE HUD on PS1; PC adds F1 HUD hide and L time lock.
+Save format is now VOXS v24 with diagonal ribbon edit records (thickness
+2..16) while v1..v23 still load; save/load compaction re-boxes fragmented
+records of every block kind, packed-save validation rejects undefined line bits
+and out-of-order records, grown trees reserve 40 slots, and streaming base-match
+sync scans only the local home-chunk window. Host tools `save-inspect` and
+`save-vacuum` inspect/repack worlds on raw `.mcd`/`.mcr` images. PS1 link:
+9,144 B free RAM, 2,564 B boot-overlay headroom. See the changelog for details.
 
 **0.7.3**: tamed wolves can sit and stand with L2 / right-click
 (use a non-food item; meat still heals), stay put while sitting, and keep their
