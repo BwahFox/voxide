@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1 | 2026-12-23
+
+- Loading screen backdrop no longer fades to white (or black) on real hardware when BRIGHTNESS is set away from DEFAULT: the dirty-rectangle repaint reused untouched pixels while the brightness overlay was applied every frame, so the overlay accumulated outside the block and text rectangles; the loading screen now repaints the full backdrop whenever a brightness overlay is active. This affected boot, save, load and portal loading screens.
+- Resetting chunks now uses its own `RESETTING CHUNK` loading screen instead of reusing the memory-card `LOADING WORLD` screen, and presents the loading screen before the rebuild starts.
+- PS1 shipping link: 9,560 B free RAM, 2,980 B boot-overlay headroom.
+
 ## 0.8.0 | 2026-12-22
 
 - Sky Islands world type: a deterministic archipelago of floating grass/dirt/stone islands with open sky between them, selectable on PS1 and PC create-world screens (uses a new v18+ mode flag bit; older saves read as Normal and v24 format layout is unchanged). Spawn search picks an open, flat-topped island; falling below the world voids the player and respawns them, and island generation matches byte-for-byte between PS1 and PC. The layout salt was tuned so default seed 0 gives a compact archipelago with a flat main island and a close neighbour; `pc/examples/sky_citadel.rs` builds the new Sky Citadel showcase save (seed 0, 349 edits / 11,357 cells / 1 card block) on it.

@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.8.0
+VoXide Deluxe (PSX)  -  v0.8.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,15 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.8.0:
+New in v0.8.1:
+- Fixed the loading screen backdrop fading to white (or black) on real
+  hardware when BRIGHTNESS was not DEFAULT, across boot, save, load and portal
+  loading screens.
+- RESET CHUNK now shows its own RESETTING CHUNK loading screen instead of the
+  memory-card loading warning.
+- PS1 shipping link: 9,560 B free RAM, 2,980 B boot-overlay headroom.
+
+Includes the v0.8.0 additions:
 - Sky Islands world type: a deterministic archipelago of floating grass,
   dirt and stone islands with open sky between them, selectable on the create
   screen (Normal / Flat / Sky Islands). Spawn picks an open flat-topped island,

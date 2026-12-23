@@ -360,6 +360,13 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**0.8.1**: fixed the loading screen backdrop fading to white (or black) on
+real hardware when a non-default BRIGHTNESS setting was active, across boot,
+save, load and portal loading screens, and gave chunk resets their own
+`RESETTING CHUNK` loading screen instead of the memory-card load screen. PS1
+link: 9,560 B free RAM, 2,980 B boot-overlay headroom. See the changelog for
+details.
+
 **0.8.0**: Sky Islands world type -- a deterministic archipelago of floating
 grass/dirt/stone islands with open sky between them, a void fall/respawn, ore
 veins placed relative to each island's stone band, and a tuned default seed;
