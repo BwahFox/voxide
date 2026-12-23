@@ -4895,6 +4895,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 TITLE_UNREADABLE = false;
                 TITLE_PROBE = save::probe();
             }
+            sfx::confirm();
             match worldlist::menu(font, fb, t as i32 | 1, true) {
                 worldlist::Action::Load(slot) => {
                     unsafe {
