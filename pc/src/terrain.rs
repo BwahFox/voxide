@@ -290,15 +290,32 @@ pub fn pick_spawn(seed_extra: i32, bx: i32, bz: i32) -> (i32, i32) {
 }
 
 const ORE_VEINS: [(u8, i32, i32, i32); 4] = [
-    (COAL_ORE, 10, 58, 9),
+    (COAL_ORE, 18, 58, 9),
     (IRON_ORE, 8, 46, 7),
     (GOLD_ORE, 5, 26, 5),
     (DIAMOND_ORE, 3, 13, 4),
 ];
 
-fn scatter_ores(blk: &mut [u8; CHUNK_VOL], seed_extra: i32, cx: i32, cz: i32) {
+/// Sky islands are thin floating slabs around y=18..56 with stone only a few
+/// layers thick, so seed veins relative to the island top instead.
+const SKY_ORE_VEINS: [(u8, i32, i32, i32); 4] = [
+    (COAL_ORE, 12, 8, 9),
+    (IRON_ORE, 6, 8, 7),
+    (GOLD_ORE, 3, 8, 5),
+    (DIAMOND_ORE, 2, 8, 4),
+];
+
+fn scatter_ores(
+    blk: &mut [u8; CHUNK_VOL],
+    seed_extra: i32,
+    cx: i32,
+    cz: i32,
+    heights: &[i32; CHUNK_AREA],
+) {
     let sx = seedx(seed_extra);
-    for (t, &(kind, tries, max_y, walk)) in ORE_VEINS.iter().enumerate() {
+    let sky = crate::mode::sky();
+    let veins = if sky { &SKY_ORE_VEINS } else { &ORE_VEINS };
+    for (t, &(kind, tries, span, walk)) in veins.iter().enumerate() {
         for i in 0..tries {
             let salt = sx + 91 + t as i32 * 17 + i * 131;
             let a = hash2(cx, cz, salt);
@@ -306,7 +323,21 @@ fn scatter_ores(blk: &mut [u8; CHUNK_VOL], seed_extra: i32, cx: i32, cz: i32) {
             let c = hash2(cx - 13, cz + 41, salt);
             let mut lx = (a as usize) & 15;
             let mut lz = (b as usize) & 15;
-            let mut ly = (c * c / 255 * (max_y - 2) / 255 + 1) as usize;
+            let mut ly = (c * c / 255 * (span - 2) / 255 + 1) as usize;
+            if sky {
+                // Most of a sky chunk is open air; step to a land column.
+                let mut n = 0;
+                while n < 4 && heights[lz * CWU + lx] == 0 {
+                    lx = (lx + 1) & 15;
+                    lz = (lz + 3) & 15;
+                    n += 1;
+                }
+                let top = heights[lz * CWU + lx];
+                if top == 0 {
+                    continue;
+                }
+                ly = (top - 3 - c * span / 255).max(1) as usize;
+            }
             for step in 0..walk {
                 if ly < CHU && blk[lidx(lx, ly, lz)] == STONE {
                     blk[lidx(lx, ly, lz)] = kind;
@@ -671,7 +702,7 @@ pub fn gen_chunk(
                 biomes[col] = B_MOUNTAIN;
             }
         }
-        scatter_ores(&mut blk, seed_extra, cx, cz);
+        scatter_ores(&mut blk, seed_extra, cx, cz, &heights);
         for col in 0..CHUNK_AREA {
             let lx = col % CWU;
             let lz = col / CWU;
@@ -696,7 +727,7 @@ pub fn gen_chunk(
         biomes[col] = bm;
         gen_column(&mut blk, seed_extra, lx, lz, wx, wz, h, bm);
     }
-    scatter_ores(&mut blk, seed_extra, cx, cz);
+    scatter_ores(&mut blk, seed_extra, cx, cz, &heights);
     for col in 0..CHUNK_AREA {
         let lx = col % CWU;
         let lz = col / CWU;
@@ -790,6 +821,35 @@ mod tests {
             }
         }
         assert!(sky > 0, "sky spawn neighbourhood should touch open sky");
+        crate::mode::reset();
+    }
+
+    #[test]
+    fn sky_chunks_have_all_ores() {
+        let _g = LOCK.lock().unwrap();
+        crate::mode::reset();
+        crate::mode::set_sky(true);
+        let (bx, bz) = pick_spawn(0, 8, 8);
+        let (cx, cz) = (floor_div(bx, 16), floor_div(bz, 16));
+        let mut get = |_: i32, _: i32, _: i32| AIR;
+        let (mut coal, mut iron, mut gold, mut diamond) = (0, 0, 0, 0);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let blk = gen_chunk(0, 0, cx + dx, cz + dz, &mut get);
+                for &b in blk.iter() {
+                    match b {
+                        COAL_ORE => coal += 1,
+                        IRON_ORE => iron += 1,
+                        GOLD_ORE => gold += 1,
+                        DIAMOND_ORE => diamond += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(coal > 0 && iron > 0 && gold > 0 && diamond > 0,
+            "sky ores coal={coal} iron={iron} gold={gold} diamond={diamond}");
+        assert!(coal > diamond, "coal should be the most common sky ore");
         crate::mode::reset();
     }
 
