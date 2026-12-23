@@ -12,114 +12,180 @@ mod edits;
 use demo::*;
 use edits::{Edits, CARD_MAX};
 
+fn encode_frames(states: &[FrameState]) -> (Vec<u8>, Vec<u8>) {
+    let mut events = vec![0u8; states.len() * 16 + 16];
+    let mut enc = Encoder::new();
+    let mut sim_enc = SimEncoder::new();
+    let mut sim = Vec::new();
+    let mut run_buf = [0u8; 6];
+    for &st in states {
+        assert!(enc.push(&mut events, st));
+        if let Some((value, run)) = sim_enc.push(st.sim_n) {
+            let n = encode_sim_run(value, run, &mut run_buf);
+            sim.extend_from_slice(&run_buf[..n]);
+        }
+    }
+    if let Some((value, run)) = sim_enc.finish() {
+        let n = encode_sim_run(value, run, &mut run_buf);
+        sim.extend_from_slice(&run_buf[..n]);
+    }
+    events.truncate(enc.len);
+    (events, sim)
+}
+
+fn decode_all(events: &[u8], sim: &[u8], frames: u32, ticks: u32) -> Vec<FrameState> {
+    assert!(validate_stream(events, sim, frames, ticks));
+    let mut dec = Decoder::new(frames, ticks);
+    let mut out = Vec::new();
+    while let DecodeStep::Frame(st) = dec.next_frame(events, sim) {
+        out.push(st);
+    }
+    assert_eq!(dec.next_frame(events, sim), DecodeStep::End);
+    out
+}
+
+#[test]
+fn stick_codec_round_trips_and_scales_like_psx_pad() {
+    assert_eq!(encode_stick(0, 0), (0, 0));
+    assert_eq!(decode_stick(0, 0), (0, 0));
+    // Every scaled vector within a small tolerance decodes close to itself.
+    for &(x, y) in &[
+        (127, 0),
+        (0, 127),
+        (-127, 0),
+        (0, -127),
+        (127, 127),
+        (-127, 127),
+        (127, -127),
+        (-127, -127),
+        (64, 32),
+        (-31, 74),
+        (12, -5),
+        (1, 0),
+    ] {
+        let (d, s) = encode_stick(x, y);
+        let (qx, qy) = decode_stick(d, s);
+        assert_eq!(s, x.abs().max(y.abs()) as u8);
+        assert!((qx as i32 - x as i32).abs() <= 2, "x {x} -> {qx} d{d} s{s}");
+        assert!((qy as i32 - y as i32).abs() <= 2, "y {y} -> {qy} d{d} s{s}");
+    }
+    // Deadzone scaling matches the SDK's controller helper exactly.
+    let mut seed = 12345u32;
+    for dz in [0i16, 4, 12, 18, 32, 60] {
+        let mut rng = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as i16 % 129 - 64
+        };
+        for _ in 0..200 {
+            let (x, y) = (rng(), rng());
+            let ours = scale_stick(x, y, dz);
+            let theirs = psx_pad::Deadzone::new(dz)
+                .scaled(x, y)
+                .map_or((0, 0), |p| p);
+            assert_eq!(ours, theirs, "dz {dz} raw {x},{y}");
+        }
+    }
+}
+
 #[test]
 fn neutral_encoder_is_empty_and_decodes_as_held_neutral() {
-    let mut out = [0u8; 32];
-    let mut enc = Encoder::new();
-    for _ in 0..30 {
-        assert!(enc.push(&mut out, FrameState::NEUTRAL));
-    }
-    assert_eq!(enc.len, 0);
-    assert!(validate_stream(&out[..0], 30, 30));
-    let mut dec = Decoder::new(30, 30);
-    let mut n = 0;
-    while let DecodeStep::Frame(st) = dec.next_frame(&out[..0]) {
-        assert_eq!(st, FrameState::NEUTRAL);
-        n += 1;
-    }
-    assert_eq!(n, 30);
+    let frames = vec![FrameState::NEUTRAL; 30];
+    let (events, sim) = encode_frames(&frames);
+    assert!(events.is_empty());
+    assert_eq!(sim, vec![1, 29]); // one run of 30 frames of 1 tick
+    let decoded = decode_all(&events, &sim, 30, 30);
+    assert_eq!(decoded, frames);
 }
 
 #[test]
 fn encode_decode_held_changed_and_tail_frames() {
     let states = [
         FrameState::NEUTRAL,
-        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 2),
-        FrameState::from_raw(0x0100, 0x20, 0x80, 0x84, 0x80, 2),
-        FrameState::from_raw(0x0100, 0x20, 0x80, 0x84, 0x80, 2),
-        FrameState::from_raw(0x8100, 0xFC, 0x84, 0x80, 0xFC, 3),
-        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 1),
+        FrameState::from_semantic(0, (0, 0), (0, 0), 2),
+        FrameState::from_semantic(0x0100, (12, 20), (3, 4), 2),
+        FrameState::from_semantic(0x0100, (12, 20), (3, 4), 2),
+        FrameState::from_semantic(0x8100, (200, 127), (255, 127), 3),
+        FrameState::from_semantic(0, (0, 0), (0, 0), 1),
     ];
-    let mut out = [0u8; 128];
-    let mut enc = Encoder::new();
-    let mut ticks = 0u32;
-    for s in states {
-        assert!(enc.push(&mut out, s));
-        ticks += s.sim_n as u32;
-    }
-    let stream = &out[..enc.len];
-    assert!(validate_stream(stream, states.len() as u32, ticks));
-    let mut dec = Decoder::new(states.len() as u32, ticks);
-    for expected in states {
-        match dec.next_frame(stream) {
-            DecodeStep::Frame(s) => assert_eq!(s, expected),
-            other => panic!("expected frame, got {other:?}"),
-        }
-    }
-    assert_eq!(dec.next_frame(stream), DecodeStep::End);
+    let (events, sim) = encode_frames(&states);
+    assert!(events.len() < states.len() * 8);
+    let ticks: u32 = states.iter().map(|s| s.sim_n as u32).sum();
+    let decoded = decode_all(&events, &sim, states.len() as u32, ticks);
+    assert_eq!(decoded, states);
 }
 
 #[test]
 fn encoder_rejects_without_partial_write_when_full() {
-    let mut out = [0u8; 3];
+    let mut out = [0u8; 4];
     let mut enc = Encoder::new();
-    let changed = FrameState::from_raw(0xFFFF, 0, 0, 0, 0, 3);
+    let changed = FrameState::from_semantic(0xFFFF, (1, 50), (2, 60), 3);
+    assert_eq!(enc.bytes_needed(changed), 7);
     assert!(!enc.push(&mut out, changed));
     assert_eq!(enc.len, 0);
     assert_eq!(enc.skip, 0);
     assert_eq!(enc.prev, FrameState::NEUTRAL);
+    // A small event fits, then the next one is refused atomically.
+    let small = FrameState::with_buttons(1, 1);
+    assert!(enc.push(&mut out, small));
+    assert_eq!(enc.len, 3);
+    assert!(!enc.push(&mut out, changed));
+    assert_eq!(enc.len, 3);
+}
+
+#[test]
+fn sim_rle_runs_and_modal_frames_round_trip() {
+    let states = [
+        FrameState::with_buttons(0, 1),
+        FrameState::with_buttons(0x0080, 0),
+        FrameState::with_buttons(0x4000, 0),
+        FrameState::with_buttons(0x4000, 1),
+        FrameState::with_buttons(0x4000, 1),
+        FrameState::with_buttons(0, 3),
+    ];
+    let (events, sim) = encode_frames(&states);
+    let ticks: u32 = states.iter().map(|s| s.sim_n as u32).sum();
+    assert_eq!(ticks, 6);
+    assert_eq!(decode_all(&events, &sim, states.len() as u32, ticks), states);
+    // Long runs use a multi-byte LEB128.
+    let long = vec![FrameState::with_buttons(0, 2); 300];
+    let (events, sim) = encode_frames(&long);
+    assert!(events.is_empty());
+    assert_eq!(decode_all(&events, &sim, 300, 600), long);
 }
 
 #[test]
 fn malformed_streams_are_rejected() {
-    let mut out = [0u8; 64];
-    let mut enc = Encoder::new();
-    assert!(enc.push(&mut out, FrameState::from_raw(1, 0x80, 0x80, 0x80, 0x80, 1)));
-    let stream = &out[..enc.len];
-    // Truncated.
-    assert!(!validate_stream(&stream[..stream.len() - 1], 1, 1));
-    // Unknown mask bit.
-    let mut bad = stream.to_vec();
-    bad[1] |= 0x80;
-    assert!(!validate_stream(&bad, 1, 1));
-    // Wrong tick total.
-    assert!(!validate_stream(stream, 1, 2));
-    // Too many frames claimed by an event.
-    assert!(!validate_stream(stream, 0, 0));
-    // Overlong/non-canonical varint.
-    let bad_varint = [0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x01, 0x80];
-    assert!(!validate_stream(&bad_varint, 2, 2));
-    let non_canon = [0x80, 0x00, 0x00, 0x01, 0x80];
-    assert!(!validate_stream(&non_canon, 1, 1));
-    // Extra bytes after frame_count.
-    let mut extra = stream.to_vec();
-    extra.extend_from_slice(&[0, 0]);
-    assert!(!validate_stream(&extra, 1, 1));
-}
-
-#[test]
-fn sim_zero_modal_frames_round_trip_without_ticks() {
     let states = [
-        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 1),
-        FrameState::from_raw(0x0080, 0x80, 0x80, 0x80, 0x80, 0),
-        FrameState::from_raw(0x4000, 0x80, 0x80, 0x80, 0x80, 0),
-        FrameState::from_raw(0, 0x80, 0x80, 0x80, 0x80, 1),
+        FrameState::from_semantic(1, (20, 64), (0, 0), 1),
+        FrameState::from_semantic(1, (20, 64), (0, 0), 1),
     ];
-    let mut out = [0u8; 64];
-    let mut enc = Encoder::new();
-    let mut ticks = 0u32;
-    for st in states {
-        assert!(enc.push(&mut out, st));
-        ticks += st.sim_n as u32;
-    }
-    assert_eq!(ticks, 2);
-    let stream = &out[..enc.len];
-    assert!(validate_stream(stream, states.len() as u32, ticks));
-    let mut dec = Decoder::new(states.len() as u32, ticks);
-    for expected in states {
-        assert_eq!(dec.next_frame(stream), DecodeStep::Frame(expected));
-    }
-    assert_eq!(dec.next_frame(stream), DecodeStep::End);
+    let (events, sim) = encode_frames(&states);
+    assert!(validate_stream(&events, &sim, 2, 2));
+    // Truncated event / sim streams.
+    assert!(!validate_stream(&events[..events.len() - 1], &sim, 2, 2));
+    assert!(!validate_stream(&events, &sim[..sim.len() - 1], 2, 2));
+    // Wrong tick total.
+    assert!(!validate_stream(&events, &sim, 2, 3));
+    // Zero mask event is invalid.
+    assert!(!validate_stream(&[0x00], &sim, 2, 2));
+    // Unknown speed > 127 and dir without speed.
+    assert!(!validate_stream(&[0x04, 128], &sim, 1, 1));
+    assert!(!validate_stream(&[0x02, 5], &sim, 1, 1));
+    // Escape skip below 7 is non-canonical; skip beyond frame count fails.
+    assert!(!validate_stream(&[0xE1, 3, 1, 0], &sim, 2, 2));
+    assert!(!validate_stream(&[0xE1, 9, 1, 0], &sim, 2, 2));
+    // Overlong / non-canonical varints in the sim stream.
+    let bad_varint = [1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00];
+    assert!(!validate_stream(&events, &bad_varint, 2, 2));
+    let non_canon = [1, 0x80, 0x00];
+    assert!(!validate_stream(&events, &non_canon, 2, 2));
+    // Sim run overruns frame_count or leaves bytes after the last frame.
+    assert!(!validate_stream(&[], &[1, 31], 30, 30));
+    assert!(!validate_stream(&[], &[1, 30, 1, 0], 30, 30));
+    // Extra event bytes after the last frame.
+    let mut extra = events.clone();
+    extra.extend_from_slice(&[0x01, 0x00, 0x00]);
+    assert!(!validate_stream(&extra, &sim, 2, 2));
 }
 
 #[test]
@@ -131,11 +197,15 @@ fn header_checksum_and_slot_patch_round_trip() {
         frame_count: 0,
         sim_ticks: 0,
         input_len: 0,
+        sim_len: 0,
         audio_len: 0,
         snapshot_len: body.len() as u32,
         checksum: 0,
         world_name: *b"WORLD 01",
         slot: 0,
+        look_speed_x: 120,
+        look_speed_y: 80,
+        profile_flags: PROFILE_INVERT_Y | PROFILE_BOBBING,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);
@@ -146,9 +216,14 @@ fn header_checksum_and_slot_patch_round_trip() {
     let parsed = parse_file(&file).unwrap();
     assert_eq!(parsed.world_name, *b"WORLD 01");
     assert_eq!(parsed.slot, 0);
+    assert_eq!(parsed.look_speed_x, 120);
+    assert_eq!(parsed.look_speed_y, 80);
+    assert_eq!(parsed.profile_flags, PROFILE_INVERT_Y | PROFILE_BOBBING);
     assert!(patch_slot(&mut file, 41));
     let parsed = parse_file(&file).unwrap();
     assert_eq!(parsed.slot, 41);
+    assert_eq!(parsed.look_speed_x, 120);
+    assert_eq!(parsed.profile_flags, PROFILE_INVERT_Y | PROFILE_BOBBING);
     // Flip a body byte: checksum must fail.
     let n = file.len();
     file[n - 1] ^= 1;
@@ -164,11 +239,15 @@ fn header_cheat_flags_round_trip_and_unknown_bits_are_rejected() {
         frame_count: 0,
         sim_ticks: 0,
         input_len: 0,
+        sim_len: 0,
         audio_len: 0,
         snapshot_len: body.len() as u32,
         checksum: 0,
         world_name: *b"CHEATS  ",
         slot: 0,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);
@@ -181,6 +260,16 @@ fn header_cheat_flags_round_trip_and_unknown_bits_are_rejected() {
     // Unknown flag bits stay rejected.
     let mut bad = file.clone();
     bad[6] |= 0x80;
+    assert!(parse_file(&bad).is_none());
+    // Unknown profile bits and out-of-range look speeds are rejected.
+    let mut bad = file.clone();
+    bad[39] |= 0x80;
+    assert!(parse_file(&bad).is_none());
+    let mut bad = file.clone();
+    bad[37] = 0;
+    assert!(parse_file(&bad).is_none());
+    let mut bad = file;
+    bad[42] = 1;
     assert!(parse_file(&bad).is_none());
 }
 
@@ -216,7 +305,7 @@ fn block_budget_matches_card_geometry_and_four_block_ceiling() {
     assert_eq!(min_blocks(23_031), Some(3));
     assert_eq!(min_blocks(31_000), Some(4));
     assert_eq!(min_blocks(32_200), None);
-    assert_eq!(input_cap(4, 700), Some(payload_capacity(4) - 40 - 256 - 700));
+    assert_eq!(input_cap(4, 700), Some(payload_capacity(4) - HEADER_LEN - 256 - 700));
 }
 
 #[test]

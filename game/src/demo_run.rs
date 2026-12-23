@@ -23,6 +23,11 @@ static mut CHOSEN_BLOCKS: u8 = 1;
 static mut SNAPSHOT_LEN: usize = 0;
 static mut VISITED: [u8; demo::VISITED_BYTES] = [0; demo::VISITED_BYTES];
 static mut ENC: Encoder = Encoder::new();
+static mut SIM: demo::SimEncoder = demo::SimEncoder::new();
+static mut SIM_POS: usize = 0;
+static mut PROFILE_X: u8 = 100;
+static mut PROFILE_Y: u8 = 100;
+static mut PROFILE_FLAGS: u8 = 0;
 static mut FULL: bool = false;
 static mut LAST_DIM: u8 = 0xFF;
 static mut LAST_CX: i32 = i32::MAX;
@@ -30,6 +35,8 @@ static mut LAST_CZ: i32 = i32::MAX;
 
 static mut DEC: Decoder = Decoder::new(0, 0);
 static mut PLAY_INPUT_LEN: usize = 0;
+static mut PLAY_SIM_OFF: usize = 0;
+static mut PLAY_SIM_LEN: usize = 0;
 static mut PLAY_AUDIO_OFF: usize = 0;
 static mut PLAY_AUDIO_LEN: usize = 0;
 static mut PLAY_AUDIO_POS: usize = 0;
@@ -47,6 +54,35 @@ pub(crate) fn playing() -> bool {
 
 pub(crate) fn playing_cd() -> bool {
     unsafe { STATE == PLAYING && PLAY_CD }
+}
+
+/// True while a recording or demo playback drives semantic stick input.
+pub(crate) fn input_semantic() -> bool {
+    unsafe { STATE != IDLE }
+}
+
+pub(crate) fn look_speed_x() -> i32 {
+    unsafe { PROFILE_X as i32 }
+}
+
+pub(crate) fn look_speed_y() -> i32 {
+    unsafe { PROFILE_Y as i32 }
+}
+
+pub(crate) fn invert_y() -> bool {
+    unsafe { PROFILE_FLAGS & demo::PROFILE_INVERT_Y != 0 }
+}
+
+pub(crate) fn sprint_toggle() -> bool {
+    unsafe { PROFILE_FLAGS & demo::PROFILE_SPRINT_TOGGLE != 0 }
+}
+
+pub(crate) fn sneak_toggle() -> bool {
+    unsafe { PROFILE_FLAGS & demo::PROFILE_SNEAK_TOGGLE != 0 }
+}
+
+pub(crate) fn bobbing() -> bool {
+    unsafe { PROFILE_FLAGS & demo::PROFILE_BOBBING != 0 }
 }
 
 pub(crate) fn input_used() -> usize {
@@ -104,7 +140,7 @@ pub(crate) fn modal_pad(state: &PadState, real_prev: &mut ButtonState) -> Option
         return next_playback_frame().map(|st| ButtonState::from_bits(st.buttons));
     }
     if recording() {
-        let st = FrameState::from_raw(state.buttons.bits(), 0x80, 0x80, 0x80, 0x80, 0);
+        let st = FrameState::with_buttons(state.buttons.bits(), 0);
         let _ = record_frame(st);
     }
     Some(state.buttons)
@@ -132,12 +168,19 @@ pub(crate) fn reset_session() {
         SNAPSHOT_LEN = 0;
         VISITED = [0; demo::VISITED_BYTES];
         ENC = Encoder::new();
+        SIM = demo::SimEncoder::new();
+        SIM_POS = 0;
+        PROFILE_X = 100;
+        PROFILE_Y = 100;
+        PROFILE_FLAGS = 0;
         FULL = false;
         LAST_DIM = 0xFF;
         LAST_CX = i32::MAX;
         LAST_CZ = i32::MAX;
         DEC = Decoder::new(0, 0);
         PLAY_INPUT_LEN = 0;
+        PLAY_SIM_OFF = 0;
+        PLAY_SIM_LEN = 0;
         PLAY_AUDIO_OFF = 0;
         PLAY_AUDIO_LEN = 0;
         PLAY_AUDIO_POS = 0;
@@ -204,13 +247,30 @@ pub(crate) fn begin_recording(
     unsafe {
         STATE = RECORDING;
         INPUT_CAP = cap;
+        ENC = Encoder::new();
+        SIM = demo::SimEncoder::new();
+        SIM_POS = HEADER_LEN + cap;
+        PROFILE_X = crate::SET_LOOK_PCT.clamp(25, 200) as u8;
+        PROFILE_Y = crate::SET_LOOK_PCT_Y.clamp(25, 200) as u8;
+        PROFILE_FLAGS = 0;
+        if crate::SET_INVERT_Y {
+            PROFILE_FLAGS |= demo::PROFILE_INVERT_Y;
+        }
+        if crate::SET_SPRINT_TOGGLE {
+            PROFILE_FLAGS |= demo::PROFILE_SPRINT_TOGGLE;
+        }
+        if crate::SET_SNEAK_TOGGLE {
+            PROFILE_FLAGS |= demo::PROFILE_SNEAK_TOGGLE;
+        }
+        if crate::SET_BOBBING {
+            PROFILE_FLAGS |= demo::PROFILE_BOBBING;
+        }
         INPUT_LEN = 0;
         AUDIO_LEN = 0;
         FRAME_COUNT = 0;
         SIM_TICKS = 0;
         CHOSEN_BLOCKS = blocks;
         SNAPSHOT_LEN = snapshot_len;
-        ENC = Encoder::new();
         FULL = false;
         VISITED = [0; demo::VISITED_BYTES];
         LAST_DIM = 0xFF;
@@ -232,15 +292,46 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
         return false;
     }
     let buf = save::card_buf();
+    let base = HEADER_LEN;
     let cap = unsafe { INPUT_CAP };
-    let out = &mut buf[HEADER_LEN..HEADER_LEN + cap];
-    let enc = unsafe { &mut *core::ptr::addr_of_mut!(ENC) };
-    if !enc.push(out, state) {
+    let sim_zone = base + cap;
+    let event_len = unsafe { ENC.len };
+    let enc_need = unsafe { ENC.bytes_needed(state) };
+    let sim_len_now = sim_zone - unsafe { SIM_POS };
+    let mut next_sim = unsafe { SIM };
+    let mut run_buf = [0u8; 6];
+    let sim_add = match next_sim.push(state.sim_n) {
+        Some((value, run)) => demo::encode_sim_run(value, run, &mut run_buf),
+        None => 0,
+    };
+    let Some(total) = event_len
+        .checked_add(enc_need)
+        .and_then(|v| v.checked_add(sim_len_now))
+        .and_then(|v| v.checked_add(sim_add))
+    else {
+        unsafe { FULL = true };
+        return false;
+    };
+    if total > cap {
         unsafe { FULL = true };
         return false;
     }
+    let event_cap = cap - sim_len_now - sim_add;
+    let out = &mut buf[base..base + event_cap];
+    if !unsafe { ENC.push(out, state) } {
+        unsafe { FULL = true };
+        return false;
+    }
+    unsafe { SIM = next_sim };
+    if sim_add != 0 {
+        let pos = unsafe { SIM_POS } - sim_add;
+        buf[pos..pos + sim_add].copy_from_slice(&run_buf[..sim_add]);
+        unsafe { SIM_POS = pos };
+    }
+    let new_event_len = unsafe { ENC.len };
+    let new_sim_len = sim_zone - unsafe { SIM_POS };
     unsafe {
-        INPUT_LEN = enc.len;
+        INPUT_LEN = new_event_len + new_sim_len;
         FRAME_COUNT = FRAME_COUNT.wrapping_add(1);
         SIM_TICKS = SIM_TICKS.wrapping_add(state.sim_n as u32);
     }
@@ -315,9 +406,29 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         })
         .unwrap_or(full_snap)
     };
-    let input_len = unsafe { INPUT_LEN };
+    let cap = unsafe { INPUT_CAP };
+    let event_len = unsafe { ENC.len };
+    let sim_zone = HEADER_LEN + cap;
+    let mut sim_pos = unsafe { SIM_POS };
+    let mut sim = unsafe { SIM };
+    if let Some((value, run)) = sim.finish() {
+        let mut run_buf = [0u8; 6];
+        let n = demo::encode_sim_run(value, run, &mut run_buf);
+        let sim_len_now = sim_zone - sim_pos;
+        if event_len + sim_len_now + n > cap {
+            return None;
+        }
+        sim_pos -= n;
+        let buf = save::card_buf();
+        buf[sim_pos..sim_pos + n].copy_from_slice(&run_buf[..n]);
+    }
+    let sim_len = sim_zone - sim_pos;
+    let input_len = event_len + sim_len;
+    if input_len > cap {
+        return None;
+    }
     let audio_len = unsafe { AUDIO_LEN };
-    let audio_off = HEADER_LEN + unsafe { INPUT_CAP };
+    let audio_off = sim_zone;
     let blocks = unsafe { CHOSEN_BLOCKS } as usize;
     let total = HEADER_LEN + input_len + audio_len + pruned_len;
     if total > demo::payload_capacity(blocks) || total > save::card_buf().len() {
@@ -328,9 +439,11 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         return None;
     }
     let buf = save::card_buf();
-    // Move the fixed audio reserve down after the input stream, then copy the
-    // pruned snapshot after it. Both destinations are below their sources or
-    // in the other scratch buffer, so forward copies are safe.
+    // Move the sim-tick RLE stream down after the event stream, then the
+    // fixed audio reserve after it, then copy the pruned snapshot.
+    if sim_len != 0 {
+        buf.copy_within(sim_pos..sim_zone, HEADER_LEN + event_len);
+    }
     if audio_len != 0 {
         buf.copy_within(audio_off..audio_off + audio_len, HEADER_LEN + input_len);
     }
@@ -342,11 +455,15 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         | unsafe { CHEAT_FLAGS };
     h.frame_count = unsafe { FRAME_COUNT };
     h.sim_ticks = unsafe { SIM_TICKS };
-    h.input_len = input_len as u16;
+    h.input_len = event_len as u16;
+    h.sim_len = sim_len as u16;
     h.audio_len = audio_len as u16;
     h.snapshot_len = pruned_len as u32;
     h.world_name = save::current_name();
     h.slot = 0;
+    h.look_speed_x = unsafe { PROFILE_X };
+    h.look_speed_y = unsafe { PROFILE_Y };
+    h.profile_flags = unsafe { PROFILE_FLAGS };
     let mut hdr = [0u8; HEADER_LEN];
     demo::write_header(&mut hdr, &h);
     buf[..HEADER_LEN].copy_from_slice(&hdr);
@@ -360,6 +477,8 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         AUDIO_LEN = 0;
         FRAME_COUNT = 0;
         SIM_TICKS = 0;
+        SIM = demo::SimEncoder::new();
+        SIM_POS = 0;
     }
     save::reset_demo_scratch();
     Some(total)
@@ -372,14 +491,20 @@ pub(crate) fn assemble_recording() -> Option<usize> {
 #[optimize(size)]
 fn start_playback(h: Header, source_cd: bool) {
     let input_len = h.input_len as usize;
+    let sim_len = h.sim_len as usize;
     unsafe {
         DEC = Decoder::new(h.frame_count, h.sim_ticks);
         PLAY_INPUT_LEN = input_len;
-        PLAY_AUDIO_OFF = HEADER_LEN + input_len;
+        PLAY_SIM_OFF = HEADER_LEN + input_len;
+        PLAY_SIM_LEN = sim_len;
+        PLAY_AUDIO_OFF = HEADER_LEN + input_len + sim_len;
         PLAY_AUDIO_LEN = h.audio_len as usize;
         PLAY_AUDIO_POS = 0;
         PLAY_CD = source_cd;
         PLAY_MODAL = h.flags & demo::FLAG_MODAL_FRAMES != 0;
+        PROFILE_X = h.look_speed_x;
+        PROFILE_Y = h.look_speed_y;
+        PROFILE_FLAGS = h.profile_flags;
         STATE = PLAYING;
     }
 }
@@ -394,12 +519,17 @@ pub(crate) fn next_playback_frame() -> Option<FrameState> {
     }
     let buf = save::card_buf();
     let input_len = unsafe { PLAY_INPUT_LEN };
-    if HEADER_LEN + input_len > buf.len() {
+    let sim_off = unsafe { PLAY_SIM_OFF };
+    let sim_len = unsafe { PLAY_SIM_LEN };
+    if sim_off.checked_add(sim_len).map_or(true, |e| e > buf.len())
+        || HEADER_LEN + input_len > buf.len()
+    {
         return None;
     }
-    let input = &buf[HEADER_LEN..HEADER_LEN + input_len];
+    let events = &buf[HEADER_LEN..HEADER_LEN + input_len];
+    let sim = &buf[sim_off..sim_off + sim_len];
     let dec = unsafe { &mut *core::ptr::addr_of_mut!(DEC) };
-    match dec.next_frame(input) {
+    match dec.next_frame(events, sim) {
         DecodeStep::Frame(st) => Some(st),
         DecodeStep::End | DecodeStep::Error => None,
     }
@@ -919,7 +1049,7 @@ fn finish_demo_load(
             return Err(LoadFailure::BadDemo);
         }
     }
-    let snap_at = HEADER_LEN + h.input_len as usize + h.audio_len as usize;
+    let snap_at = HEADER_LEN + h.input_len as usize + h.sim_len as usize + h.audio_len as usize;
     let snap_end = snap_at + h.snapshot_len as usize;
     if snap_end != len || !save::payload_valid(&buf[snap_at..snap_end]) {
         return Err(LoadFailure::BadDemo);

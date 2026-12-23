@@ -7,11 +7,11 @@
 //! state. All integers are little-endian.
 
 /// Demo container header bytes.
-pub const HEADER_LEN: usize = 40;
+pub const HEADER_LEN: usize = 44;
 /// Magic at the start of every demo file.
 pub const MAGIC: [u8; 4] = *b"VXDM";
 /// Current demo format version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Header flag: the 7-byte jukebox command table is non-empty.
 pub const FLAG_AUDIO: u16 = 1;
 /// Header flag: the demo starts with GOD MODE enabled.
@@ -27,6 +27,17 @@ pub const FLAG_MODAL_FRAMES: u16 = 1 << 4;
 pub const FLAG_CHEAT_MASK: u16 = FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY;
 /// All known header flags.
 pub const FLAGS_KNOWN: u16 = FLAG_AUDIO | FLAG_CHEAT_MASK | FLAG_MODAL_FRAMES;
+/// Profile flag: vertical look is inverted.
+pub const PROFILE_INVERT_Y: u8 = 1 << 0;
+/// Profile flag: L3 toggles sprint.
+pub const PROFILE_SPRINT_TOGGLE: u8 = 1 << 1;
+/// Profile flag: Circle toggles sneak.
+pub const PROFILE_SNEAK_TOGGLE: u8 = 1 << 2;
+/// Profile flag: walk view bobbing is enabled.
+pub const PROFILE_BOBBING: u8 = 1 << 3;
+/// All profile flag bits this format knows.
+pub const PROFILE_FLAGS_KNOWN: u8 =
+    PROFILE_INVERT_Y | PROFILE_SPRINT_TOGGLE | PROFILE_SNEAK_TOGGLE | PROFILE_BOBBING;
 /// Fixed reserve for the jukebox command table.
 pub const AUDIO_CAP: usize = 256;
 /// One jukebox command record.
@@ -55,12 +66,21 @@ pub struct Header {
     pub flags: u16,
     pub frame_count: u32,
     pub sim_ticks: u32,
+    /// Event-stream bytes.
     pub input_len: u16,
+    /// Sim-tick RLE bytes.
+    pub sim_len: u16,
     pub audio_len: u16,
     pub snapshot_len: u32,
     pub checksum: u32,
     pub world_name: [u8; NAME_BYTES],
     pub slot: u8,
+    /// Look speed X, percent.
+    pub look_speed_x: u8,
+    /// Look speed Y, percent.
+    pub look_speed_y: u8,
+    /// `PROFILE_*` flags captured at recording start.
+    pub profile_flags: u8,
 }
 
 impl Header {
@@ -69,17 +89,22 @@ impl Header {
         frame_count: 0,
         sim_ticks: 0,
         input_len: 0,
+        sim_len: 0,
         audio_len: 0,
         snapshot_len: 0,
         checksum: 0,
         world_name: [b' '; NAME_BYTES],
         slot: 0,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
     };
 
     /// Total file length described by the header.
     #[inline(always)]
     pub fn file_len(&self) -> Option<usize> {
         let body = (self.input_len as usize)
+            .checked_add(self.sim_len as usize)?
             .checked_add(self.audio_len as usize)?
             .checked_add(self.snapshot_len as usize)?;
         HEADER_LEN.checked_add(body)
@@ -106,8 +131,8 @@ fn put_u32(b: &mut [u8], o: usize, v: u32) {
     b[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-/// FNV-1a over the 40-byte header with the checksum field treated as zero,
-/// then the body bytes.
+/// FNV-1a over the header with the checksum field treated as zero, then the
+/// body bytes.
 #[inline(never)]
 #[optimize(size)]
 pub fn checksum(header: &[u8], body: &[u8]) -> u32 {
@@ -132,8 +157,8 @@ pub fn checksum(header: &[u8], body: &[u8]) -> u32 {
     h
 }
 
-/// Parse and range-check a 40-byte header, without verifying the checksum or
-/// the body. `buf` must include at least the header.
+/// Parse and range-check a header, without verifying the checksum or the
+/// body. `buf` must include at least the header.
 #[inline(never)]
 #[optimize(size)]
 pub fn parse_header(buf: &[u8]) -> Option<Header> {
@@ -156,7 +181,17 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
     let mut world_name = [0u8; NAME_BYTES];
     world_name.copy_from_slice(&buf[28..36]);
     let slot = buf[36];
-    if slot as usize >= MAX_SLOTS || buf[37] != 0 || buf[38] != 0 || buf[39] != 0 {
+    let look_speed_x = buf[37];
+    let look_speed_y = buf[38];
+    let profile_flags = buf[39];
+    let sim_len = get_u16(buf, 40);
+    if slot as usize >= MAX_SLOTS
+        || buf[42] != 0
+        || buf[43] != 0
+        || !(25..=200).contains(&look_speed_x)
+        || !(25..=200).contains(&look_speed_y)
+        || profile_flags & !PROFILE_FLAGS_KNOWN != 0
+    {
         return None;
     }
     if audio_len as usize > AUDIO_CAP || audio_len as usize % AUDIO_REC != 0 {
@@ -176,11 +211,15 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
         frame_count,
         sim_ticks,
         input_len,
+        sim_len,
         audio_len,
         snapshot_len,
         checksum,
         world_name,
         slot,
+        look_speed_x,
+        look_speed_y,
+        profile_flags,
     };
     let total = h.file_len()?;
     if total > buf.len() {
@@ -189,8 +228,8 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
     Some(h)
 }
 
-/// Serialize a header into 40 bytes. The checksum field is written as given
-/// (use zero before sealing).
+/// Serialize a header into `HEADER_LEN` bytes. The checksum field is written
+/// as given (use zero before sealing).
 #[inline(always)]
 pub fn write_header(out: &mut [u8; HEADER_LEN], h: &Header) {
     out[..4].copy_from_slice(&MAGIC);
@@ -204,14 +243,17 @@ pub fn write_header(out: &mut [u8; HEADER_LEN], h: &Header) {
     put_u32(out, 24, h.checksum);
     out[28..36].copy_from_slice(&h.world_name);
     out[36] = h.slot;
-    out[37] = 0;
-    out[38] = 0;
-    out[39] = 0;
+    out[37] = h.look_speed_x;
+    out[38] = h.look_speed_y;
+    out[39] = h.profile_flags;
+    put_u16(out, 40, h.sim_len);
+    out[42] = 0;
+    out[43] = 0;
 }
 
 /// Fill in the header's checksum over `buf[..len]` (header + body). The
-/// header fields must already be in `buf[0..40]`; the checksum itself is
-/// zeroed for the hash and then written.
+/// header fields must already be in `buf[..HEADER_LEN]`; the checksum itself
+/// is zeroed for the hash and then written.
 #[inline(never)]
 #[optimize(size)]
 pub fn seal(buf: &mut [u8], len: usize) -> bool {
@@ -224,8 +266,8 @@ pub fn seal(buf: &mut [u8], len: usize) -> bool {
     true
 }
 
-/// Patch the demo slot byte (and reserved bytes) and recompute the checksum.
-/// The header and body must already describe `buf.len()` bytes.
+/// Patch the demo slot byte and recompute the checksum. The header and body
+/// must already describe `buf.len()` bytes.
 #[inline(never)]
 #[optimize(size)]
 pub fn patch_slot(buf: &mut [u8], slot: u8) -> bool {
@@ -234,15 +276,12 @@ pub fn patch_slot(buf: &mut [u8], slot: u8) -> bool {
     }
     let len = buf.len();
     buf[36] = slot;
-    buf[37] = 0;
-    buf[38] = 0;
-    buf[39] = 0;
     seal(buf, len)
 }
 
-/// Validate a complete demo file: header, exact length, checksum, input
-/// stream, audio table and snapshot length. Does not parse the VOXS snapshot
-/// itself (the save loader does that).
+/// Validate a complete demo file: header, exact length, checksum, event and
+/// sim-tick streams, audio table and snapshot length. Does not parse the VOXS
+/// snapshot itself (the save loader does that).
 #[inline(never)]
 #[optimize(size)]
 pub fn parse_file(buf: &[u8]) -> Option<Header> {
@@ -253,10 +292,12 @@ pub fn parse_file(buf: &[u8]) -> Option<Header> {
     }
     let body = &buf[HEADER_LEN..];
     let input_end = h.input_len as usize;
-    let audio_end = input_end + h.audio_len as usize;
-    let input = &body[..input_end];
-    let audio = &body[input_end..audio_end];
-    if !validate_stream(input, h.frame_count, h.sim_ticks) {
+    let sim_end = input_end + h.sim_len as usize;
+    let audio_end = sim_end + h.audio_len as usize;
+    let events = &body[..input_end];
+    let sim = &body[input_end..sim_end];
+    let audio = &body[sim_end..audio_end];
+    if !validate_stream(events, sim, h.frame_count, h.sim_ticks) {
         return None;
     }
     if !validate_audio(audio, h.frame_count) {
@@ -270,12 +311,12 @@ pub fn parse_file(buf: &[u8]) -> Option<Header> {
 
 // ---- Input stream codec ----------------------------------------------------
 
-/// One recorded gameplay frame. Sticks are raw pad bytes centred at 0x80,
-/// quantised to 64 levels with `& 0xFC`.
+/// One recorded gameplay frame. `sticks` is `[left_dir, left_speed,
+/// right_dir, right_speed]` in the semantic stick encoding below; `sim_n` is
+/// carried by the separate sim-tick RLE stream.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FrameState {
     pub buttons: u16,
-    /// Left X/Y, right X/Y raw pad bytes (quantised, centred at 0x80).
     pub sticks: [u8; 4],
     pub sim_n: u8,
 }
@@ -283,23 +324,30 @@ pub struct FrameState {
 impl FrameState {
     pub const NEUTRAL: FrameState = FrameState {
         buttons: 0,
-        sticks: [0x80; 4],
+        sticks: [0; 4],
         sim_n: 1,
     };
 
-    /// Quantise the four raw stick bytes and keep the buttons and sim tick
-    /// count.
-    pub const fn from_raw(
+    /// Buttons only, sticks centred, and the given tick count (0 for modal
+    /// UI frames).
+    pub const fn with_buttons(buttons: u16, sim_n: u8) -> FrameState {
+        FrameState {
+            buttons,
+            sticks: [0; 4],
+            sim_n,
+        }
+    }
+
+    /// Build a frame from already-encoded semantic sticks.
+    pub fn from_semantic(
         buttons: u16,
-        left_x: u8,
-        left_y: u8,
-        right_x: u8,
-        right_y: u8,
+        left: (u8, u8),
+        right: (u8, u8),
         sim_n: u32,
     ) -> FrameState {
         FrameState {
             buttons,
-            sticks: [left_x & 0xFC, left_y & 0xFC, right_x & 0xFC, right_y & 0xFC],
+            sticks: [left.0, left.1, right.0, right.1],
             sim_n: if sim_n > u8::MAX as u32 {
                 u8::MAX
             } else {
@@ -307,14 +355,202 @@ impl FrameState {
             },
         }
     }
+
+    /// Map raw centred stick counts through the player's deadzones and the
+    /// semantic direction/speed quantiser. Recording feeds the decoded result
+    /// to gameplay and playback feeds the same decoded result, so the two
+    /// passes cannot disagree.
+    pub fn from_raw_sticks(
+        buttons: u16,
+        left_x: i16,
+        left_y: i16,
+        right_x: i16,
+        right_y: i16,
+        move_dz: i16,
+        look_dz: i16,
+        sim_n: u32,
+    ) -> FrameState {
+        let l = scale_stick(left_x, left_y, move_dz);
+        let r = scale_stick(right_x, right_y, look_dz);
+        let (ld, ls) = encode_stick(l.0, l.1);
+        let (rd, rs) = encode_stick(r.0, r.1);
+        FrameState::from_semantic(buttons, (ld, ls), (rd, rs), sim_n)
+    }
+
+    /// The deadzone-scaled stick vector this frame replays.
+    pub fn stick_vectors(&self) -> ((i16, i16), (i16, i16)) {
+        (
+            decode_stick(self.sticks[0], self.sticks[1]),
+            decode_stick(self.sticks[2], self.sticks[3]),
+        )
+    }
 }
 
-const MASK_BUTTONS: u8 = 1 << 0;
-const MASK_SIM: u8 = 1 << 5;
+/// Exact integer floor square root for small non-negative values.
+#[inline]
+fn isqrt_u32(mut value: u32) -> u32 {
+    if value == 0 {
+        return 0;
+    }
+    let mut root: u32 = 0;
+    let mut bit: u32 = 1 << 30;
+    while bit > value {
+        bit >>= 2;
+    }
+    while bit != 0 {
+        if value >= root + bit {
+            value -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    root
+}
 
-/// Encode the event-RLE input stream incrementally. Unchanged frames only
-/// bump a skip counter; a changed frame emits a LEB128 skip, a changed-field
-/// mask and the new field values.
+/// Radial deadzone with the game's scaled response (mirrors psx-pad's
+/// `Deadzone::new(deadzone).scaled`). Inputs and outputs are centred counts.
+#[inline]
+pub fn scale_stick(x: i16, y: i16, deadzone: i16) -> (i16, i16) {
+    let inner = if deadzone < 0 { 0 } else { deadzone as i32 };
+    let (fx, fy) = (x as i32, y as i32);
+    let magnitude = isqrt_u32((fx * fx + fy * fy) as u32) as i32;
+    if magnitude <= inner {
+        return (0, 0);
+    }
+    let span = (127 - inner).max(1);
+    let scaled = (((magnitude - inner) * 127) / span).min(127);
+    (
+        ((fx * scaled) / magnitude) as i16,
+        ((fy * scaled) / magnitude) as i16,
+    )
+}
+
+/// First-octant angle table: atan(i / 128) in 1/256-turn units (0..32).
+const OCT: [u8; 129] = [
+    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5,
+    5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 10,
+    10, 10, 11, 11, 11, 11, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14,
+    15, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19,
+    19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23,
+    23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 25, 26, 26, 26,
+    26, 26, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 29, 29, 29, 29,
+    29, 29, 30, 30, 30, 30, 30, 31, 31, 31, 31, 31, 31, 32, 32, 32,
+    32,
+];
+
+/// Unit directions in 1/256 turns, normalised so the larger axis is 127.
+const DIRS: [(i8, i8); 256] = [
+    (127, 0), (127, 3), (127, 6), (127, 9), (127, 13), (127, 16), (127, 19), (127, 22),
+    (127, 25), (127, 29), (127, 32), (127, 35), (127, 39), (127, 42), (127, 45), (127, 49),
+    (127, 53), (127, 56), (127, 60), (127, 64), (127, 68), (127, 72), (127, 76), (127, 80),
+    (127, 85), (127, 89), (127, 94), (127, 99), (127, 104), (127, 110), (127, 115), (127, 121),
+    (127, 127), (121, 127), (115, 127), (110, 127), (104, 127), (99, 127), (94, 127), (89, 127),
+    (85, 127), (80, 127), (76, 127), (72, 127), (68, 127), (64, 127), (60, 127), (56, 127),
+    (53, 127), (49, 127), (45, 127), (42, 127), (39, 127), (35, 127), (32, 127), (29, 127),
+    (25, 127), (22, 127), (19, 127), (16, 127), (13, 127), (9, 127), (6, 127), (3, 127),
+    (0, 127), (-3, 127), (-6, 127), (-9, 127), (-13, 127), (-16, 127), (-19, 127), (-22, 127),
+    (-25, 127), (-29, 127), (-32, 127), (-35, 127), (-39, 127), (-42, 127), (-45, 127), (-49, 127),
+    (-53, 127), (-56, 127), (-60, 127), (-64, 127), (-68, 127), (-72, 127), (-76, 127), (-80, 127),
+    (-85, 127), (-89, 127), (-94, 127), (-99, 127), (-104, 127), (-110, 127), (-115, 127), (-121, 127),
+    (-127, 127), (-127, 121), (-127, 115), (-127, 110), (-127, 104), (-127, 99), (-127, 94), (-127, 89),
+    (-127, 85), (-127, 80), (-127, 76), (-127, 72), (-127, 68), (-127, 64), (-127, 60), (-127, 56),
+    (-127, 53), (-127, 49), (-127, 45), (-127, 42), (-127, 39), (-127, 35), (-127, 32), (-127, 29),
+    (-127, 25), (-127, 22), (-127, 19), (-127, 16), (-127, 13), (-127, 9), (-127, 6), (-127, 3),
+    (-127, 0), (-127, -3), (-127, -6), (-127, -9), (-127, -13), (-127, -16), (-127, -19), (-127, -22),
+    (-127, -25), (-127, -29), (-127, -32), (-127, -35), (-127, -39), (-127, -42), (-127, -45), (-127, -49),
+    (-127, -53), (-127, -56), (-127, -60), (-127, -64), (-127, -68), (-127, -72), (-127, -76), (-127, -80),
+    (-127, -85), (-127, -89), (-127, -94), (-127, -99), (-127, -104), (-127, -110), (-127, -115), (-127, -121),
+    (-127, -127), (-121, -127), (-115, -127), (-110, -127), (-104, -127), (-99, -127), (-94, -127), (-89, -127),
+    (-85, -127), (-80, -127), (-76, -127), (-72, -127), (-68, -127), (-64, -127), (-60, -127), (-56, -127),
+    (-53, -127), (-49, -127), (-45, -127), (-42, -127), (-39, -127), (-35, -127), (-32, -127), (-29, -127),
+    (-25, -127), (-22, -127), (-19, -127), (-16, -127), (-13, -127), (-9, -127), (-6, -127), (-3, -127),
+    (0, -127), (3, -127), (6, -127), (9, -127), (13, -127), (16, -127), (19, -127), (22, -127),
+    (25, -127), (29, -127), (32, -127), (35, -127), (39, -127), (42, -127), (45, -127), (49, -127),
+    (53, -127), (56, -127), (60, -127), (64, -127), (68, -127), (72, -127), (76, -127), (80, -127),
+    (85, -127), (89, -127), (94, -127), (99, -127), (104, -127), (110, -127), (115, -127), (121, -127),
+    (127, -127), (127, -121), (127, -115), (127, -110), (127, -104), (127, -99), (127, -94), (127, -89),
+    (127, -85), (127, -80), (127, -76), (127, -72), (127, -68), (127, -64), (127, -60), (127, -56),
+    (127, -53), (127, -49), (127, -45), (127, -42), (127, -39), (127, -35), (127, -32), (127, -29),
+    (127, -25), (127, -22), (127, -19), (127, -16), (127, -13), (127, -9), (127, -6), (127, -3),
+];
+
+/// Quantise a deadzone-scaled vector (-127..=127 per axis) into
+/// `(direction sector, speed)`. Speed is the larger axis magnitude (0..=127),
+/// so full deflection is 127 on every heading. `(0, 0)` is neutral.
+#[inline]
+pub fn encode_stick(x: i16, y: i16) -> (u8, u8) {
+    let x = (x as i32).clamp(-127, 127);
+    let y = (y as i32).clamp(-127, 127);
+    if x == 0 && y == 0 {
+        return (0, 0);
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    let speed = ax.max(ay) as u8;
+    let a = if ax >= ay {
+        OCT[((ay * 128) / ax) as usize] as i32
+    } else {
+        OCT[((ax * 128) / ay) as usize] as i32
+    };
+    let d = if ax >= ay {
+        if x >= 0 {
+            if y >= 0 {
+                a
+            } else {
+                256 - a
+            }
+        } else if y >= 0 {
+            128 - a
+        } else {
+            128 + a
+        }
+    } else if y >= 0 {
+        if x >= 0 {
+            64 - a
+        } else {
+            64 + a
+        }
+    } else if x >= 0 {
+        192 + a
+    } else {
+        192 - a
+    };
+    ((d & 255) as u8, speed)
+}
+
+/// Reconstruct the deadzone-scaled vector for a semantic stick state.
+#[inline]
+pub fn decode_stick(dir: u8, speed: u8) -> (i16, i16) {
+    let s = if speed > 127 { 127 } else { speed } as i32;
+    if s == 0 {
+        return (0, 0);
+    }
+    let (ux, uy) = DIRS[dir as usize];
+    let round = |v: i32| -> i16 {
+        let p = v * s;
+        if p >= 0 {
+            ((p + 63) / 127) as i16
+        } else {
+            ((p - 63) / 127) as i16
+        }
+    };
+    (round(ux as i32), round(uy as i32))
+}
+
+fn uleb_size(mut v: u32) -> usize {
+    let mut n = 1;
+    while v >= 0x80 {
+        v >>= 7;
+        n += 1;
+    }
+    n
+}
+
+/// Encode the buttons and semantic stick fields as a change-event stream.
+/// Each event header packs the 5-bit changed-field mask and the skip count
+/// when it is 0..=6; skip 7 is an escape followed by a LEB128 skip count.
 pub struct Encoder {
     pub prev: FrameState,
     pub skip: u32,
@@ -330,86 +566,166 @@ impl Encoder {
         }
     }
 
-    /// Append one frame to `out`. Returns false, changing nothing, if the
-    /// changed event would not fit before `out.len()`.
-    #[inline(never)]
-    #[optimize(size)]
-    pub fn push(&mut self, out: &mut [u8], state: FrameState) -> bool {
-        if state == self.prev {
-            self.skip = self.skip.saturating_add(1);
-            return true;
-        }
+    fn split(&self, state: FrameState) -> (u8, usize) {
         let p = self.prev;
         let mut mask = 0u8;
-        let mut vals = [0u8; 6];
+        let mut fields = 0usize;
         if state.buttons != p.buttons {
-            mask |= MASK_BUTTONS;
-            let x = state.buttons ^ p.buttons;
-            vals[0] = x as u8;
-            vals[1] = (x >> 8) as u8;
+            mask |= 1;
+            fields += 2;
         }
         let mut i = 0;
         while i < 4 {
             if state.sticks[i] != p.sticks[i] {
                 mask |= 1 << (i + 1);
-                vals[i + 2] = state.sticks[i];
+                fields += 1;
             }
             i += 1;
         }
-        if state.sim_n != p.sim_n {
-            mask |= MASK_SIM;
+        (mask, fields)
+    }
+
+    /// Bytes `push` would append for `state` (0 when it only advances skip).
+    pub fn bytes_needed(&self, state: FrameState) -> usize {
+        let (mask, fields) = self.split(state);
+        if mask == 0 {
+            return 0;
         }
-        let fields = (if mask & MASK_BUTTONS != 0 { 2 } else { 0 })
-            + (mask & !MASK_BUTTONS).count_ones() as usize;
-        let mut skip_bytes = 1;
-        let mut v = self.skip;
-        while v >= 0x80 {
-            v >>= 7;
-            skip_bytes += 1;
+        1 + if self.skip >= 7 {
+            uleb_size(self.skip)
+        } else {
+            0
+        } + fields
+    }
+
+    /// Append one frame's event fields. Returns false, changing nothing, if
+    /// the event would not fit before `out.len()`.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn push(&mut self, out: &mut [u8], state: FrameState) -> bool {
+        let (mask, fields) = self.split(state);
+        if mask == 0 {
+            self.skip = self.skip.saturating_add(1);
+            return true;
         }
-        let Some(end) = self.len.checked_add(skip_bytes + 1 + fields) else {
+        let skip = self.skip;
+        let extra = if skip >= 7 { uleb_size(skip) } else { 0 };
+        let add = 1 + extra + fields;
+        let Some(end) = self.len.checked_add(add) else {
             return false;
         };
         if end > out.len() {
             return false;
         }
         let mut at = self.len;
-        let mut v = self.skip;
-        loop {
-            let mut b = (v & 0x7f) as u8;
-            v >>= 7;
-            if v != 0 {
-                b |= 0x80;
-            }
-            out[at] = b;
+        if skip < 7 {
+            out[at] = ((skip as u8) << 5) | mask;
             at += 1;
-            if v == 0 {
-                break;
+        } else {
+            out[at] = (7 << 5) | mask;
+            at += 1;
+            let mut v = skip;
+            loop {
+                let mut b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v != 0 {
+                    b |= 0x80;
+                }
+                out[at] = b;
+                at += 1;
+                if v == 0 {
+                    break;
+                }
             }
         }
-        out[at] = mask;
-        at += 1;
-        if mask & MASK_BUTTONS != 0 {
-            out[at] = vals[0];
-            out[at + 1] = vals[1];
+        if mask & 1 != 0 {
+            let x = state.buttons ^ self.prev.buttons;
+            out[at] = x as u8;
+            out[at + 1] = (x >> 8) as u8;
             at += 2;
         }
-        let mut i = 1;
-        while i < 5 {
-            if mask & (1 << i) != 0 {
-                out[at] = vals[i + 1];
+        let mut i = 0;
+        while i < 4 {
+            if mask & (1 << (i + 1)) != 0 {
+                out[at] = state.sticks[i];
                 at += 1;
             }
             i += 1;
-        }
-        if mask & MASK_SIM != 0 {
-            out[at] = state.sim_n;
         }
         self.prev = state;
         self.skip = 0;
         self.len = end;
         true
     }
+}
+
+/// Run-length encoder for the per-frame `sim_n` sequence (value byte, then
+/// LEB128 of run_len - 1).
+#[derive(Copy, Clone)]
+pub struct SimEncoder {
+    pub prev: u8,
+    pub run: u32,
+    started: bool,
+}
+
+impl SimEncoder {
+    pub const fn new() -> Self {
+        SimEncoder {
+            prev: 1,
+            run: 0,
+            started: false,
+        }
+    }
+
+    /// Feed one frame's tick count; returns the completed run when the value
+    /// changes.
+    pub fn push(&mut self, sim_n: u8) -> Option<(u8, u32)> {
+        if !self.started {
+            self.started = true;
+            self.prev = sim_n;
+            self.run = 1;
+            return None;
+        }
+        if sim_n == self.prev {
+            self.run = self.run.saturating_add(1);
+            None
+        } else {
+            let old = (self.prev, self.run);
+            self.prev = sim_n;
+            self.run = 1;
+            Some(old)
+        }
+    }
+
+    /// Close the final run, if any.
+    pub fn finish(&mut self) -> Option<(u8, u32)> {
+        if !self.started {
+            return None;
+        }
+        self.started = false;
+        Some((self.prev, self.run))
+    }
+}
+
+/// Encode one sim run into `out[..n]` (needs 6 bytes).
+#[optimize(size)]
+pub fn encode_sim_run(value: u8, run: u32, out: &mut [u8; 6]) -> usize {
+    out[0] = value;
+    let mut v = run.saturating_sub(1);
+    let mut at = 1usize;
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out[at] = b;
+        at += 1;
+        if v == 0 {
+            break;
+        }
+    }
+    at
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -419,14 +735,16 @@ pub enum DecodeStep {
     Error,
 }
 
-/// Decode a stream frame by frame. The tail of the stream holds the last
-/// state until `frame_count` frames have been produced.
+/// Decode the event stream and the sim-tick RLE stream frame by frame.
 #[derive(Copy, Clone)]
 pub struct Decoder {
     pub at: usize,
     pub prev: FrameState,
     pub skip: u32,
     pub pending: Option<FrameState>,
+    pub sim_at: usize,
+    pub sim_left: u32,
+    pub sim_value: u8,
     pub frames_done: u32,
     pub ticks_done: u32,
     pub frame_count: u32,
@@ -441,6 +759,9 @@ impl Decoder {
             prev: FrameState::NEUTRAL,
             skip: 0,
             pending: None,
+            sim_at: 0,
+            sim_left: 0,
+            sim_value: 0,
             frames_done: 0,
             ticks_done: 0,
             frame_count,
@@ -486,17 +807,45 @@ impl Decoder {
 
     #[inline(never)]
     #[optimize(size)]
-    fn emit(&mut self, st: FrameState) -> DecodeStep {
-        self.frames_done += 1;
-        self.ticks_done = self.ticks_done.wrapping_add(st.sim_n as u32);
+    fn next_sim(&mut self, sim: &[u8]) -> Option<u8> {
+        if self.sim_left == 0 {
+            if self.sim_at >= sim.len() {
+                return None;
+            }
+            let value = sim[self.sim_at];
+            self.sim_at += 1;
+            let run_m1 = Self::read_uleb(sim, &mut self.sim_at)?;
+            let run = run_m1.checked_add(1)?;
+            let remaining = self.frame_count.saturating_sub(self.frames_done);
+            if run > remaining {
+                return None;
+            }
+            self.sim_value = value;
+            self.sim_left = run;
+        }
+        self.sim_left -= 1;
+        Some(self.sim_value)
+    }
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn emit(&mut self, mut st: FrameState, sim: &[u8]) -> DecodeStep {
+        let Some(sim_n) = self.next_sim(sim) else {
+            return self.fail();
+        };
+        st.sim_n = sim_n;
+        self.prev = st;
+        self.frames_done = self.frames_done.wrapping_add(1);
+        self.ticks_done = self.ticks_done.wrapping_add(sim_n as u32);
         DecodeStep::Frame(st)
     }
 
-    /// Decode the next frame from `input`. Once `frame_count` frames have
-    /// been returned this returns End; malformed/overlong streams return
-    /// Error and latch `failed`.
+    /// Decode the next frame from the event stream and sim-tick stream. Once
+    /// `frame_count` frames have been returned this returns End; malformed or
+    /// overlong streams return Error and latch `failed`.
+    #[inline(never)]
     #[optimize(size)]
-    pub fn next_frame(&mut self, input: &[u8]) -> DecodeStep {
+    pub fn next_frame(&mut self, events: &[u8], sim: &[u8]) -> DecodeStep {
         if self.failed {
             return DecodeStep::Error;
         }
@@ -504,33 +853,44 @@ impl Decoder {
             return DecodeStep::End;
         }
         if self.pending.is_none() {
-            if self.at >= input.len() {
+            if self.at >= events.len() {
                 let st = self.prev;
-                return self.emit(st);
+                return self.emit(st, sim);
             }
             let mut at = self.at;
-            let Some(skip) = Self::read_uleb(input, &mut at) else {
-                return self.fail();
-            };
-            let Some(&mask) = input.get(at) else {
-                return self.fail();
-            };
+            let hdr = events[at];
             at += 1;
-            if mask & 0xC0 != 0 || skip >= self.frame_count - self.frames_done {
+            let mask = hdr & 0x1f;
+            if mask == 0 {
+                return self.fail();
+            }
+            let code = hdr >> 5;
+            let skip = if code < 7 {
+                code as u32
+            } else {
+                let Some(s) = Self::read_uleb(events, &mut at) else {
+                    return self.fail();
+                };
+                if s < 7 {
+                    return self.fail();
+                }
+                s
+            };
+            if skip >= self.frame_count - self.frames_done {
                 return self.fail();
             }
             let mut st = self.prev;
-            if mask & MASK_BUTTONS != 0 {
-                if at + 2 > input.len() {
+            if mask & 1 != 0 {
+                if at + 2 > events.len() {
                     return self.fail();
                 }
-                st.buttons = self.prev.buttons ^ get_u16(input, at);
+                st.buttons ^= get_u16(events, at);
                 at += 2;
             }
             let mut i = 0;
             while i < 4 {
                 if mask & (1 << (i + 1)) != 0 {
-                    let Some(&b) = input.get(at) else {
+                    let Some(&b) = events.get(at) else {
                         return self.fail();
                     };
                     st.sticks[i] = b;
@@ -538,12 +898,13 @@ impl Decoder {
                 }
                 i += 1;
             }
-            if mask & MASK_SIM != 0 {
-                let Some(&b) = input.get(at) else {
-                    return self.fail();
-                };
-                st.sim_n = b;
-                at += 1;
+            if st.sticks[1] > 127
+                || st.sticks[3] > 127
+                || (st.sticks[1] == 0 && st.sticks[0] != 0)
+                || (st.sticks[3] == 0 && st.sticks[2] != 0)
+                || (st.buttons == self.prev.buttons && st.sticks == self.prev.sticks)
+            {
+                return self.fail();
             }
             self.at = at;
             self.pending = Some(st);
@@ -552,23 +913,22 @@ impl Decoder {
         if self.skip > 0 {
             self.skip -= 1;
             let st = self.prev;
-            return self.emit(st);
+            return self.emit(st, sim);
         }
         let Some(st) = self.pending.take() else {
             return self.fail();
         };
-        self.prev = st;
-        self.emit(st)
+        self.emit(st, sim)
     }
 }
 
-/// Fully validate an encoded input stream against the header counts.
+/// Fully validate the event and sim-tick streams against the header counts.
 #[inline(always)]
-pub fn validate_stream(input: &[u8], frame_count: u32, sim_ticks: u32) -> bool {
+pub fn validate_stream(events: &[u8], sim: &[u8], frame_count: u32, sim_ticks: u32) -> bool {
     let mut d = Decoder::new(frame_count, sim_ticks);
     let mut n = 0u32;
     loop {
-        match d.next_frame(input) {
+        match d.next_frame(events, sim) {
             DecodeStep::Frame(_) => {
                 n += 1;
                 if n > frame_count {
@@ -581,9 +941,11 @@ pub fn validate_stream(input: &[u8], frame_count: u32, sim_ticks: u32) -> bool {
     }
     d.frames_done == frame_count
         && d.ticks_done == sim_ticks
-        && d.at == input.len()
+        && d.at == events.len()
         && d.pending.is_none()
         && d.skip == 0
+        && d.sim_at == sim.len()
+        && d.sim_left == 0
 }
 
 // ---- Jukebox command side-table --------------------------------------------

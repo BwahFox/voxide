@@ -211,6 +211,13 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
     };
     // A direction and Cross in the same poll must not toggle twice.
     let cross = pad.pressed_since(prev, button::CROSS);
+    if crate::demo_run::recording()
+        && matches!(kind, Kind::Set(_) | Kind::Tutorial | Kind::Difficulty)
+    {
+        unsafe { OPT_MSG = "LOCKED WHILE RECORDING" };
+        sfx::blip();
+        return None;
+    }
     match kind {
         Kind::Set(i)
             if dir != 0

@@ -268,8 +268,10 @@ game requires the game disc and a formatted card, then asks how many card
 blocks (1 to 4) the demo may use; Cross starts from a clean reload of the
 current world (behind `PREPARING DEMO`) and shows a small `REC` label. Active
 cheats such as HIDE HUD, GOD MODE and flight are captured with the recording
-and restored during playback; the CHEATS menu is locked while recording so
-mid-take changes cannot desync the replay. While
+and restored during playback; the CHEATS menu and settings/difficulty rows are
+locked while recording so mid-take changes cannot desync the replay, and the
+input stream stores compact semantic stick direction/speed states plus a
+separate run-length sim-tick stream. While
 recording, Start opens the menu with the take suspended and the row changes to
 STOP RECORDING..., which offers resume, save or discard. Saving prunes the
 starting snapshot to the chunks the take visited and writes one hidden
@@ -395,13 +397,15 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 **0.9.0**: demo recording and playback -- record from the pause menu with a
 1..4 block card budget, hidden `BESLES-00000VXDEMO01..99` single files with
-input/audio/pruned VOXS snapshot, Triangle DEMOS list with play/delete, CD
-`DEMO*.VXD` title attract with CD loading/removal warnings, and full playback
-sandboxing. Snow now spreads to open dirt like grass; closing a menu no
+semantic direction/speed sticks, event + sim-tick RLE input, optional audio and
+a pruned VOXS snapshot, Triangle DEMOS list with play/delete, CD `DEMO*.VXD`
+title attract with CD loading/removal warnings, and full playback sandboxing;
+existing demos were converted to VXDM v2 (all example-card demos now fit 2
+blocks each). Snow now spreads to open dirt like grass; closing a menu no
 longer leaks the closing button into the world (closing a chest no longer
 sneaks); and looking straight up keeps a clean sky dome instead of painting
 ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **37,384 B free RAM** (updated after the sky
+`opt-level = 2`; shipping link: **32,120 B free RAM** (updated after the sky
 fix; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on

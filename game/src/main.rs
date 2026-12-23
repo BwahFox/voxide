@@ -3587,27 +3587,31 @@ fn main() {
                 }
                 if let Some(st) = play_frame {
                     pad = ButtonState::from_bits(st.buttons);
-                    lstick = (st.sticks[0] as i16 - 128, st.sticks[1] as i16 - 128);
-                    rstick = (st.sticks[2] as i16 - 128, st.sticks[3] as i16 - 128);
+                    let (lv, rv) = st.stick_vectors();
+                    lstick = lv;
+                    rstick = rv;
                     demo_run::apply_audio_at(frame);
                 }
             } else if demo_run::recording() {
-                // Quantise sticks before feeding gameplay so recording and
-                // playback see identical bytes.
-                let lx = state.sticks.left_x & 0xFC;
-                let ly = state.sticks.left_y & 0xFC;
-                let rx = state.sticks.right_x & 0xFC;
-                let ry = state.sticks.right_y & 0xFC;
-                lstick = (lx as i16 - 128, ly as i16 - 128);
-                rstick = (rx as i16 - 128, ry as i16 - 128);
-                rec_state = Some(demo::FrameState::from_raw(
+                // Map live sticks through the deadzones into the canonical
+                // direction/speed codec, then feed gameplay the decoded
+                // result so recording and playback see identical input.
+                let l = state.sticks.left_centered();
+                let r = state.sticks.right_centered();
+                let st = demo::FrameState::from_raw_sticks(
                     pad.bits(),
-                    lx,
-                    ly,
-                    rx,
-                    ry,
+                    l.0,
+                    l.1,
+                    r.0,
+                    r.1,
+                    unsafe { SET_MOVE_DZ },
+                    unsafe { SET_LOOK_DZ },
                     sim_n,
-                ));
+                );
+                let (lv, rv) = st.stick_vectors();
+                lstick = lv;
+                rstick = rv;
+                rec_state = Some(st);
             }
             if save::busy() {
                 save_step(&mut pad, previous);
@@ -7615,7 +7619,12 @@ fn camera_from_player(p: Player) -> Camera {
     // Two peaks per stride: the vertical bob runs at twice the sway's rate, as
     // in Java. 26 world units of travel is roughly one step.
     let ph = ((p.bob / 3) & 0x0FFF) as u16;
-    let amp = if unsafe { SET_BOBBING } {
+    let bob_on = if demo_run::input_semantic() {
+        demo_run::bobbing()
+    } else {
+        unsafe { SET_BOBBING }
+    };
+    let amp = if bob_on {
         p.bob_amp.min(256) as i32
     } else {
         0
@@ -7694,20 +7703,37 @@ fn update_player(
     // clears the threshold on one axis and not the other, so the look snapped
     // to a cardinal instead of going where it was pushed. A stick's centre
     // drift is radial, so the region that ignores it has to be a circle.
-    let (rx, ry) = Deadzone::new(unsafe { SET_LOOK_DZ })
-        .scaled(right.0, right.1)
-        .map_or((0, 0), |(x, y)| (x as i32, y as i32));
+    let semantic = demo_run::input_semantic();
+    let (rx, ry) = if semantic {
+        (right.0 as i32, right.1 as i32)
+    } else {
+        Deadzone::new(unsafe { SET_LOOK_DZ })
+            .scaled(right.0, right.1)
+            .map_or((0, 0), |(x, y)| (x as i32, y as i32))
+    };
     // Response CURVE, not a flat divisor: half linear, half quadratic, so aim
     // stays precise near centre (placing blocks with a stick) and a full push
     // turns at LOOK_YAW_Q8 / LOOK_PITCH_Q8 (117 / 98 deg/s at LOOK SPEED 100%).
     // Turning is EXCLUSIVELY on the right stick -- the left stick and d-pad only
     // ever move/strafe, never yaw.
-    let lp = unsafe { SET_LOOK_PCT };
-    let lpy = unsafe { SET_LOOK_PCT_Y };
+    let lp = if semantic {
+        demo_run::look_speed_x()
+    } else {
+        unsafe { SET_LOOK_PCT }
+    };
+    let lpy = if semantic {
+        demo_run::look_speed_y()
+    } else {
+        unsafe { SET_LOOK_PCT_Y }
+    };
     let curve = |v: i32| v * (127 + v.abs()) / 254; // -127..127, same sign
     let yaw_q8 = LOOK_YAW_Q8 * curve(rx) / 127 * lp / 100;
     let mut pitch_q8 = -(LOOK_PITCH_Q8 * curve(ry) / 127 * lpy / 100);
-    if unsafe { SET_INVERT_Y } {
+    if if semantic {
+        demo_run::invert_y()
+    } else {
+        unsafe { SET_INVERT_Y }
+    } {
         pitch_q8 = -pitch_q8;
     }
     let yq = yaw_q8 + player.yaw_frac;
@@ -7739,9 +7765,13 @@ fn update_player(
     }
 
     // --- move: LEFT stick = character (forward/back + strafe), camera-relative analog ---
-    let (lx, ly) = Deadzone::new(unsafe { SET_MOVE_DZ })
-        .scaled(left.0, left.1)
-        .map_or((0, 0), |(x, y)| (x as i32, y as i32));
+    let (lx, ly) = if semantic {
+        (left.0 as i32, left.1 as i32)
+    } else {
+        Deadzone::new(unsafe { SET_MOVE_DZ })
+            .scaled(left.0, left.1)
+            .map_or((0, 0), |(x, y)| (x as i32, y as i32))
+    };
     // Input as a fraction of full speed, -127..127 an axis. The stick's radial
     // deadzone already caps its length at 127; the D-pad's diagonal is scaled
     // by 1/sqrt(2) the same way, as Java normalises WASD.
@@ -7772,8 +7802,13 @@ fn update_player(
     // while flying, exactly as on console), or toggle it with the accessibility
     // option. Java walks you at ~30% speed and refuses to step off a ledge; it
     // beats sprint, so you cannot sprint-sneak.
+    let sneak_toggle = if semantic {
+        demo_run::sneak_toggle()
+    } else {
+        unsafe { SET_SNEAK_TOGGLE }
+    };
     let sneak_held = unsafe {
-        if SET_SNEAK_TOGGLE {
+        if sneak_toggle {
             if pad.pressed_since(previous, button::CIRCLE) {
                 SNEAK_LATCH = !SNEAK_LATCH;
             }
@@ -7800,8 +7835,13 @@ fn update_player(
         player.sprint_tap = player.sprint_tap.saturating_sub(1);
     }
     player.was_fwd = fwd_now;
+    let sprint_toggle = if semantic {
+        demo_run::sprint_toggle()
+    } else {
+        unsafe { SET_SPRINT_TOGGLE }
+    };
     if pad.pressed_since(previous, button::L3) {
-        player.sprint_latch = if unsafe { SET_SPRINT_TOGGLE } {
+        player.sprint_latch = if sprint_toggle {
             !player.sprint_latch
         } else {
             true
@@ -7811,7 +7851,7 @@ fn update_player(
     // (minecraft.wiki/w/Sprinting). Flight is creative's and needs no food.
     // With toggle sprint on, stopping forward keeps the latch until L3 flips
     // it off (food or sneak still ends it).
-    if (!fwd_now && !unsafe { SET_SPRINT_TOGGLE }) || (player.food <= 6 && !player.fly) {
+    if (!fwd_now && !sprint_toggle) || (player.food <= 6 && !player.fly) {
         player.sprint_latch = false;
     }
     let sprinting = !sneaking && player.sprint_latch && fwd_now && !bow::drawing();

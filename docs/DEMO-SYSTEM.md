@@ -7,9 +7,16 @@ used.
 
 Implementation notes (0.9.0):
 
-- `game/src/demo.rs` holds the pure core (VXDM header/checksum, event-RLE
-  encoder/decoder with quantised sticks and recorded `sim_n`, audio table,
-  block budget, visited-chunk bitset), included by both PS1 and host tools.
+- `game/src/demo.rs` holds the pure core (VXDM v2 header/checksum, semantic
+  direction/speed stick codec, packed event-RLE and separate sim-tick RLE
+  codec, audio table, block budget, visited-chunk bitset), included by both PS1
+  and host tools. Live non-demo gameplay still uses raw sticks; recording maps
+  them through the current deadzones into the canonical codec and feeds the
+  decoded result to gameplay *and* the stream, so replay cannot desync. The
+  recording profile (look speeds, invert Y, sprint/sneak toggles, bobbing) is
+  stored in the header; settings and difficulty rows are locked while recording
+  and playback uses the recorded profile. `demo-convert` converts legacy VXDM
+  v1 files or every demo on a card to v2.
 - `game/src/demo_run.rs` holds the PS1 glue (record/play state, snapshot
   restore over the shared loader, stop/block-budget screens, card/CD loaders,
   overlay). `game/src/save.rs` has the hidden demo names, `save::demos`,
@@ -19,7 +26,8 @@ Implementation notes (0.9.0):
   VOXS snapshot and a PXITAPE1/PXITAPE2 tape (validating the snapshot and
   tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
   `assets/demos/DEMO1.VXD` is the committed small flat-world attract demo,
-  packaged by `make pack` with `--file`.
+  packaged by `make pack` with `--file`. `tools/voxide-tools/src/bin/demo-convert.rs`
+  converts v1 `.VXD` files or cards (`BESLES-00000VXDEMO*`) in place to v2.
 - `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
   `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
 - Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and
@@ -29,7 +37,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 37,384 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 32,120 B
   free RAM (see `LIMITS.md`).
 
 ## Summary
@@ -167,15 +175,30 @@ Capture and replay this state for every gameplay frame:
 | Field | Size | Notes |
 | --- | ---: | --- |
 | `buttons` | `u16` | `ButtonState::bits()` |
-| `left_x`, `left_y` | `u8` each | raw pad bytes, centred at `0x80` |
-| `right_x`, `right_y` | `u8` each | raw pad bytes, centred at `0x80` |
-| `sim_n` | `u8` | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3; 0 for modal UI frames such as sign read/edit) |
+| left stick | 2 bytes (`dir`, `speed`) | semantic stick state: direction sector `0..255`, speed `0..127` |
+| right stick | 2 bytes (`dir`, `speed`) | same semantic encoding |
+| `sim_n` | 1 byte per run | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3; 0 for modal UI frames); RLE-compressed separately |
 
-**Quantise sticks before feeding the game while recording**: clear the low two
-bits of each stick byte (`raw & 0xFC`), which keeps `0x80` centred and gives 64
-levels. The game receives the quantised value during recording, so playback
-feeds the exact same value and stays deterministic. The low-bit jitter is not
-lost gameplay: deadzones and response curves already smooth it.
+**Stick encoding:** while recording, raw centred sticks are passed through the
+current radial deadzone with the game's scaled response (`scale_stick`, exactly
+matching `psx_pad::Deadzone::scaled`). A zero result is neutral `(0, 0)`;
+otherwise speed is the larger axis magnitude (`1..=127`) and direction is the
+nearest of 256 angle sectors (`1/256` turn each, computed with an integer
+octant atan table). Playback reconstructs the deadzone-scaled vector from
+`DIRS[dir] * speed / 127`. Recording feeds that decoded vector to gameplay and
+playback feeds the same vector, so the two passes cannot disagree; live
+non-demo gameplay still uses raw sticks and its live settings untouched.
+Because `update_player` skips the deadzone step for semantic demo input, the
+stream is deterministic even if control settings differ at playback time.
+Header profile fields (`look_speed_x/y`, `PROFILE_*` flags for invert Y,
+toggle sprint, toggle sneak and view bobbing) carry the remaining
+input-affecting settings; setting and difficulty rows are locked while
+recording (`LOCKED WHILE RECORDING`) and playback uses the header profile.
+
+Direction resolution is ~1.4 degrees and speed has 127 levels, so a converted
+v1 recording keeps near-identical movement and camera paths without making
+live recording feel stepped. The v1 `& 0xFC` raw quantization is gone; modal
+frames record neutral sticks and `sim_n = 0`.
 
 Buttons and sticks are recorded from the polled pad only for frames that are
 part of the demo. Pause/recording-pause frames are not captured and must not
@@ -183,34 +206,36 @@ advance `frame` or consume a catch-up burst from the game clock while open.
 
 ### Event/RLE encoding
 
-Raw 6–7 bytes per frame would cap a one-block stream at roughly 44 s at 30 fps.
-Use change events instead:
+Raw per-frame input would cap a one-block stream at roughly 44 s at 30 fps.
+Use change events for buttons and semantic sticks, with a separate sim-tick
+run stream:
 
-- Keep the previous state, initially neutral (`buttons = 0`, sticks `0x80`,
-  `sim_n = 1`).
+- Event state: previous buttons and four stick bytes (initially `0`, neutral).
 - For each recorded frame:
-  - if the state equals the previous state, increment `skip`;
-  - otherwise emit:
-    - `skip` as an unsigned LEB128 varint (unchanged frames before this event);
-    - one `u8 mask` of changed fields:
-      - bit 0: `buttons` changed → `u16` new value XOR previous (LE);
-      - bit 1: `left_x` changed → `u8` new value;
-      - bit 2: `left_y` changed → `u8` new value;
-      - bit 3: `right_x` changed → `u8` new value;
-      - bit 4: `right_y` changed → `u8` new value;
-      - bit 5: `sim_n` changed → `u8` new value;
-      - bits 6–7: reserved, must be 0.
-  - update the previous state.
-- `frame_count` and `sim_ticks` live in the header, so the last state simply
-  holds until the end. The decoder must reject malformed varints, unknown mask
-  bits, truncation and streams that would exceed `frame_count`.
+  - if buttons and sticks equal the previous state, increment `skip`;
+  - otherwise emit one `u8 header`:
+    - bits `0..4`: changed-field mask:
+      - bit 0: `buttons` changed -> `u16` new value XOR previous (LE);
+      - bit 1: `left_dir`, bit 2: `left_speed`, bit 3: `right_dir`,
+        bit 4: `right_speed` -> `u8` each (absolute; speed must be `0..=127`,
+        and speed 0 requires dir 0);
+    - bits `5..7`: `skip` when `0..=6`; `7` is an escape followed by the skip
+      as an unsigned LEB128 varint. A no-op event, an escaped skip `< 7`,
+      unknown mask bits, malformed varints, truncation and skips past
+      `frame_count` are rejected.
+- `sim_n` is a separate run-length stream: each run is `value: u8` followed by
+  LEB128 of `run_len - 1`. Runs are decoded one value per emitted frame and
+  must cover exactly `frame_count` frames with no trailing bytes. Moving
+  `sim_n` out of the event stream means a frame-rate wobble (alternating
+  1/2-tick frames) no longer forces an input event on every frame.
+- `frame_count` and `sim_ticks` live in the header; the last event state holds
+  through trailing frames. The decoder rejects any stream that would exceed
+  `frame_count`, leave pending events/skips, or mismatch the tick total.
 
 This makes holding a direction, standing still, or holding a button cost almost
-nothing. An active walk/turn demo becomes a few bytes per input change rather
-than 6 bytes every frame. Start with this codec; if measurements show rapid
-analog turns still exceed one block too early, add nibble-packed stick deltas as
-a v2 codec (keep the same header and bump the version). Do not use a general
-purpose compressor: code size and RAM matter more than a few bytes here.
+nothing, and removes analog jitter inside the deadzone and around the canonical
+direction/speed grid. Do not use a general purpose compressor: code size and
+RAM matter more than a few bytes here.
 
 When the input buffer nears or reaches its cap, stop recording cleanly and open
 the recording-pause screen with `DEMO BUFFER FULL` and **SAVE** / **DISCARD**
@@ -233,7 +258,7 @@ disc as usual. Audio-CD entries are hidden/refused while recording, and
 the disc-removed recording pause. The side table is tiny and optional; if it
 fills, stop recording or disable further jukebox changes while keeping the take.
 
-## Demo file (v1)
+## Demo file (v2)
 
 ### Card name
 
@@ -252,31 +277,36 @@ feature, not a bug. Deleting a demo deletes its one file.
 
 ### Layout
 
-All integers little-endian. Header, 40 bytes:
+All integers little-endian. Header, 44 bytes:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | 0 | 4 | magic `VXDM` |
-| 4 | 2 | format version `1` |
+| 4 | 2 | format version `2` |
 | 6 | 2 | flags (bit 0 = audio command table present, bit 1 = GOD MODE, bit 2 = HIDE HUD, bit 3 = flying, bit 4 = modal UI frames in the input stream) |
 | 8 | 4 | `frame_count` |
 | 12 | 4 | `sim_ticks` total |
-| 16 | 2 | `input_len` |
+| 16 | 2 | `input_len` (event-stream bytes) |
 | 18 | 2 | `audio_len` |
 | 20 | 4 | `snapshot_len` (pruned `VOXS` payload bytes) |
 | 24 | 4 | checksum (FNV-1a over header with checksum zeroed + body) |
 | 28 | 8 | world display name (for the demo list) |
 | 36 | 1 | demo slot (`0..98`, also in the file name) |
-| 37 | 3 | reserved (0) |
+| 37 | 1 | `look_speed_x` percent (25..=200) |
+| 38 | 1 | `look_speed_y` percent (25..=200) |
+| 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing |
+| 40 | 2 | `sim_len` (sim-tick RLE bytes) |
+| 42 | 2 | reserved (0) |
 
 Body, in order:
 
 1. `input_len` bytes of event stream;
-2. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
-3. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
+2. `sim_len` bytes of sim-tick RLE stream;
+3. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
+4. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
 
-Total `40 + input_len + audio_len + snapshot_len` must fit `save::BUF`
-(`32,560 B`) and the chosen block budget. Use the exact card rule
+Total `44 + input_len + sim_len + audio_len + snapshot_len` must fit
+`save::BUF` (`32,560 B`) and the chosen block budget. Use the exact card rule
 (`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
 allowance) when preflighting:
 
@@ -286,8 +316,14 @@ allowance) when preflighting:
 - the file uses only the blocks its final length needs — the chosen allocation
   is a maximum budget, not zero-padded blocks.
 
-The input header checksum covers the final compact header + input + audio +
-snapshot.
+The input header checksum covers the final compact header + input + sim + audio
++ snapshot.
+
+Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
+the event stream, reserved bytes 37..39) is not read by the game; use
+`demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
+v2. The converter uses deadzones 18 (move) and 12 (look), the game defaults;
+`--move-dz`/`--look-dz` override them for a recording made with other settings.
 
 ### Snapshot handling (loaded like a normal world, pruned to visited chunks)
 
@@ -320,7 +356,7 @@ scratch (`46,288 B`), not in `BUF`:
   edit count and total payload length, and leave all non-edit sections
   unchanged. A record that spans a visited chunk is kept whole, so cross-chunk
   walls/lines/ribbons remain intact. Containers/signs are few and are kept whole
-  for v1.
+  for this format.
 - Unvisited chunks regenerate from the seed exactly as they did during recording
   because they were never loaded/edited, so the pruned snapshot reproduces the
   same played experience while shrinking Castle Town's 23 KB save to roughly the
@@ -337,7 +373,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
 - Serialize the full snapshot into `JOB` scratch to learn `snapshot_len` and
   compute how many blocks each candidate size needs with the exact
   `psx_mc::blocks_for(16 + total)`.
-- `min_blocks` is the smallest block count that fits `40 + snapshot_len + 256 B
+- `min_blocks` is the smallest block count that fits `44 + snapshot_len + 256 B
   audio cap + a minimal input budget` (e.g. 64 B); `max_blocks` is
   `min(4, free_blocks)` from the card.
 - Show a small allocation prompt on the pause/record dialog, e.g.
@@ -348,7 +384,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
 - Preflight that the card has at least the selected blocks free. The actual
   write on stop uses the exact blocks for the final file and gives back any
   unused part of the budget to the card.
-- `input_cap = blocks_payload_capacity(chosen_blocks) - 40 - 256 - snapshot_len`
+- `input_cap = blocks_payload_capacity(chosen_blocks) - 44 - 256 - snapshot_len`
   (clamped to `BUF`). Reserving the full snapshot size here guarantees the
   stop-time assembly always fits `BUF` and the chosen block budget even before
   pruning; pruning then shrinks the stored file/card blocks. A fresh-world
@@ -357,7 +393,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
   under a 4-block budget still reserves its full size while recording and lets
   pruning shrink the final file to the visited chunks afterwards.
 - Selecting more than 4 blocks would need either a larger scratch or writing
-  parts to the card during recording, which v1 deliberately avoids.
+  parts to the card during recording, which this format deliberately avoids.
 
 ### `BUF` / `JOB` use
 
@@ -367,24 +403,25 @@ after input only at stop:
 
 ```
 Recording start:  snapshot -> JOB -> normal load/restore world -> JOB keeps full snapshot
-During recording: [ 40 B header ][ input <= input_cap ][ 256 B audio ][ room for pruned snapshot <= snapshot_len ]
-At stop:          prune JOB snapshot -> copy after input/audio in BUF -> header/checksum -> write one file
-Playback:         read one file -> BUF -> parse header -> restore snapshot slice -> replay input slice
+During recording: [ 44 B header ][ events growing up + sim RLE growing down <= input_cap ][ 256 B audio ][ room for pruned snapshot <= snapshot_len ]
+At stop:          prune JOB snapshot -> move sim after events, audio after sim, snapshot after audio -> header/checksum -> write one file
+Playback:         read one file -> BUF -> parse header -> restore snapshot slice -> replay event + sim streams
 ```
 
 - At recording start, reserve the layout in `BUF` (header placeholder at 0,
-  input from 40, audio at `40 + input_cap`, snapshot room after), serialize the
+  input from 44, audio at `44 + input_cap`, snapshot room after), serialize the
   full snapshot into `JOB` scratch, clean reload the world from it like a normal
   load, and start capture. Total reserved layout is
-  `40 + input_cap + 256 + snapshot_len = chosen payload capacity <= BUF`.
-- While recording, input grows from offset 40 and audio commands go in the fixed
+  `44 + input_cap + 256 + snapshot_len = chosen payload capacity <= BUF`.
+- While recording, events grow from offset 44, the sim-tick RLE grows down from
+  the end of the input region, and audio commands go in the fixed
   reserve; no snapshot bytes are in `BUF` yet.
 - At stop, prune the `JOB` snapshot in place, copy the pruned bytes into `BUF`
-  after `40 + input_len + audio_len` (move audio down first with forward copies;
+  after `44 + input_len + sim_len + audio_len` (move sim and audio down with forward copies;
   destinations are below sources), fill the header/checksum, and write one
   contiguous file. Then `JOB` is free for the normal card job/other saves.
 - Playback reads the single file into `BUF`, parses the header, restores the
-  world from the snapshot slice at `40 + input_len + audio_len` through the
+  world from the snapshot slice at `44 + input_len + sim_len + audio_len` through the
   normal loader, leaves the input slice in place, and replays. `JOB` is not
   needed during playback.
 
@@ -414,7 +451,7 @@ Add a `RECORD DEMO` row to the pause menu (near SAVE WORLD). Selecting it:
    fit header + full snapshot + audio cap + minimal input even at 4 blocks, show
    `MEMORY CARD FULL` / `WORLD TOO LARGE FOR DEMO` and refuse before recording.
    Otherwise preflight the selected block count and derive `input_cap` as above.
-3. Require a single-region (endless) world (`world_regions() < 2`) for v1; the
+3. Require a single-region (endless) world (`world_regions() < 2`) for this format; the
    finite 128×128 multi-region format is retired and its edits live in separate
    files. Refuse others explicitly rather than record a different world.
 4. Clean reload the world from the snapshot payload in `JOB` behind a
@@ -679,7 +716,7 @@ Add loading kinds/lines:
   small screen or a mode of the existing list). Footer gets
   `TRIANGLE: DEMOS` when demos exist or always.
 - The list scans card directory entries with `demo_slot_of`, shows slot/blocks
-  and reads the 40-byte header of each valid demo (via `Card::read`/a first-block
+  and reads the 44-byte header of each valid demo (via `Card::read`/a first-block
   helper) for the stored world name and duration (`frame_count / 60` or
   `sim_ticks / 60`). Invalid/truncated demo files are shown as `BAD DEMO` or
   cleaned up.
@@ -792,7 +829,7 @@ Add loading kinds/lines:
 - Per-recording whole-file block budget selectable at start:
   `min_blocks..=min(4, free_blocks)`, default `min_blocks` (1 for normal
   worlds); actual file uses only the blocks it needs after snapshot pruning.
-- Audio cap `256 B`, header `40 B`, `input_cap = selected block capacity -
+- Audio cap `256 B`, header `44 B`, `input_cap = selected block capacity -
   40 - 256 - full_snapshot_len`; full snapshot lives in idle `save::JOB` scratch
   while recording, input in `BUF`.
 - Event/RLE input with quantised sticks (`raw & 0xFC`), varint skip, bitmask

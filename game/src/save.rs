@@ -537,7 +537,10 @@ pub fn demos() -> Demos {
                 if let Ok(len) = c.read(list[i].name(), buf) {
                     let len = len.min(buf.len());
                     if let Some(h) = crate::demo::parse_file(&buf[..len]) {
-                        let at = crate::demo::HEADER_LEN + h.input_len as usize + h.audio_len as usize;
+                        let at = crate::demo::HEADER_LEN
+                            + h.input_len as usize
+                            + h.sim_len as usize
+                            + h.audio_len as usize;
                         let snap_end = at + h.snapshot_len as usize;
                         if h.slot == slot
                             && snap_end <= len

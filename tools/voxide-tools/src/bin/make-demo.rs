@@ -7,10 +7,9 @@ use std::path::PathBuf;
 
 use psx_mc::{Card, RamCard};
 use voxide_tools::demo::{
-    blocks_for_len, seal, write_header, Encoder, FrameState, Header, HEADER_LEN, MAX_SLOTS,
-    FLAG_CHEAT_FLY, FLAG_CHEAT_GOD, FLAG_CHEAT_HUD,
+    self, blocks_for_len, encode_sim_run, seal, write_header, Encoder, FrameState, Header,
+    SimEncoder, FLAG_CHEAT_FLY, FLAG_CHEAT_GOD, FLAG_CHEAT_HUD, HEADER_LEN, MAX_SLOTS,
 };
-use voxide_tools::demo;
 
 const OFF_NAME: usize = 484;
 const MAX_DEMO_BYTES: usize = 32_560;
@@ -141,19 +140,42 @@ fn main() {
         fail(&format!("snapshot is not a valid packed VOXS payload: {e}"));
     }
     let samples = read_tape(&tape);
-    let mut stream = vec![0u8; samples.len() * 13 + 16];
+    let mut events = vec![0u8; samples.len() * 16 + 16];
     let mut enc = Encoder::new();
+    let mut sim_enc = SimEncoder::new();
+    let mut sim_stream: Vec<u8> = Vec::new();
     let mut sim_ticks = 0u32;
+    let mut run_buf = [0u8; 6];
     for s in &samples {
         let buttons = u16::from_le_bytes([s[0], s[1]]);
-        let st = FrameState::from_raw(buttons, s[4], s[5], s[2], s[3], sim_n);
-        if !enc.push(&mut stream, st) {
+        let st = FrameState::from_raw_sticks(
+            buttons,
+            s[4] as i16 - 128,
+            s[5] as i16 - 128,
+            s[2] as i16 - 128,
+            s[3] as i16 - 128,
+            18,
+            12,
+            sim_n,
+        );
+        if !enc.push(&mut events, st) {
             fail("input stream buffer overflow");
+        }
+        if let Some((value, run)) = sim_enc.push(st.sim_n) {
+            let n = encode_sim_run(value, run, &mut run_buf);
+            sim_stream.extend_from_slice(&run_buf[..n]);
         }
         sim_ticks = sim_ticks.wrapping_add(sim_n);
     }
-    stream.truncate(enc.len);
-    let total = HEADER_LEN + stream.len() + snapshot.len();
+    if let Some((value, run)) = sim_enc.finish() {
+        let n = encode_sim_run(value, run, &mut run_buf);
+        sim_stream.extend_from_slice(&run_buf[..n]);
+    }
+    events.truncate(enc.len);
+    if events.len() > u16::MAX as usize || sim_stream.len() > u16::MAX as usize {
+        fail("input stream too large for the v2 header");
+    }
+    let total = HEADER_LEN + events.len() + sim_stream.len() + snapshot.len();
     if total > MAX_DEMO_BYTES {
         fail(&format!(
             "demo is {total} bytes; PS1 playback BUF holds {MAX_DEMO_BYTES}"
@@ -172,18 +194,26 @@ fn main() {
         flags: cheat_flags,
         frame_count: samples.len() as u32,
         sim_ticks,
-        input_len: stream.len() as u16,
+        input_len: events.len() as u16,
+        sim_len: sim_stream.len() as u16,
         audio_len: 0,
         snapshot_len: snapshot.len() as u32,
         checksum: 0,
         world_name: name,
         slot,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);
     file[..HEADER_LEN].copy_from_slice(&hdr);
-    file[HEADER_LEN..HEADER_LEN + stream.len()].copy_from_slice(&stream);
-    file[HEADER_LEN + stream.len()..].copy_from_slice(&snapshot);
+    let mut at = HEADER_LEN;
+    file[at..at + events.len()].copy_from_slice(&events);
+    at += events.len();
+    file[at..at + sim_stream.len()].copy_from_slice(&sim_stream);
+    at += sim_stream.len();
+    file[at..at + snapshot.len()].copy_from_slice(&snapshot);
     if !seal(&mut file, total) {
         fail("could not seal demo header");
     }
@@ -203,10 +233,11 @@ fn main() {
             .unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     }
     println!(
-        "{}: {} frames, {} input bytes, {} snapshot bytes, {} bytes, {} card blocks",
+        "{}: {} frames, {} event + {} sim bytes, {} snapshot bytes, {} bytes, {} card blocks",
         out.display(),
         samples.len(),
-        stream.len(),
+        events.len(),
+        sim_stream.len(),
         snapshot.len(),
         total,
         blocks_for_len(total)
