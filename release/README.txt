@@ -33,7 +33,7 @@ New in v0.8.0:
 - PC port: Options adds a persistent 30 FPS CAP (off by default), and the
   port is synced with Sky Islands, time lock, HUD hide and v24 saves.
 - Auto step-up: walking players climb slabs and stairs without jumping (PS1 and PC).
-- PS1 shipping link: 9,640 B free RAM, 3,060 B boot-overlay headroom.
+- PS1 shipping link: 9,656 B free RAM, 3,076 B boot-overlay headroom.
 
 Includes the v0.7.3 additions:
 - Tamed wolves can sit: L2 on PS1 / right-click on PC with a non-food item

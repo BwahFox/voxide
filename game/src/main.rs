@@ -7683,22 +7683,12 @@ fn update_player(
         if dyu != 0 && aabb_collides(player.x, ny, player.z) {
             player.vy_frac = 0;
             if player.vy < 0 {
-                // Landed: snap feet to the top surface of the block below. A
-                // slab's surface is half a block up, not at the block boundary
-                // -- snapping to the boundary put the feet back ABOVE the slab,
-                // so the fall restarted and you bounced on it forever.
-                let by = world_to_block_y(ny);
-                let bx = world_to_block_x(player.x);
-                let bz = world_to_block_z(player.z);
-                let under = get_block_i32(bx, by, bz);
-                // The top of the highest box the feet stand over (a slab or a
-                // stair's low half is half a block up); a whole cube's is its roof.
-                player.y = if shape::solid(under) == shape::Solid::Parts {
-                    shape::top_under(under, bx, by, bz, player.x, player.z, PLAYER_HALF_W)
-                        .unwrap_or((by + 1) * BLOCK)
-                } else {
-                    (by + 1) * BLOCK
-                };
+                // Landed: snap feet to the highest top surface under the
+                // player's footprint at this layer. Looking up only the centre
+                // column read AIR when a slab or stair edge supported the AABB
+                // from a neighbouring cell, and snapped the player to the top
+                // of an air cell -- an endless upward bounce on stair edges.
+                player.y = landing_top(player.x, ny, player.z);
                 player.on_ground = true;
             } else {
                 // Head bonk: snap so the head sits just under the block above.
@@ -7852,6 +7842,49 @@ fn supported(cx: i32, feet: i32, cz: i32) -> bool {
 fn can_step_up(cx: i32, feet: i32, cz: i32) -> bool {
     let ny = feet + PLAYER_STEP_UP;
     !aabb_collides(cx, ny, cz) && supported(cx, ny, cz)
+}
+
+/// Top surface (world y) supporting a falling body whose feet are at `ny`:
+/// the highest solid top in the footprint at that block layer. A slab or stair
+/// can support the AABB with its edge while the centre column is air.
+#[inline(never)]
+#[optimize(size)]
+fn landing_top(cx: i32, ny: i32, cz: i32) -> i32 {
+    let by = world_to_block_y(ny);
+    let bx0 = world_to_block_x(cx - PLAYER_HALF_W);
+    let bx1 = world_to_block_x(cx + PLAYER_HALF_W);
+    let bz0 = world_to_block_z(cz - PLAYER_HALF_W);
+    let bz1 = world_to_block_z(cz + PLAYER_HALF_W);
+    let mut best: Option<i32> = None;
+    let mut bx = bx0;
+    while bx <= bx1 {
+        let mut bz = bz0;
+        while bz <= bz1 {
+            let b = get_block_i32(bx, by, bz);
+            let top = match shape::solid(b) {
+                shape::Solid::Parts => {
+                    shape::top_under(b, bx, by, bz, cx, cz, PLAYER_HALF_W)
+                }
+                shape::Solid::Full
+                    if b != AIR
+                        && !is_water(b)
+                        && !is_lava(b)
+                        && !world::is_cross_plant(b) =>
+                {
+                    Some((by + 1) * BLOCK)
+                }
+                _ => None,
+            };
+            if let Some(t) = top {
+                if best.is_none_or(|v| t > v) {
+                    best = Some(t);
+                }
+            }
+            bz += 1;
+        }
+        bx += 1;
+    }
+    best.unwrap_or((by + 1) * BLOCK)
 }
 
 /// True if the player's body (waist or chest) is immersed in water -- feet
