@@ -4596,7 +4596,7 @@ fn main() {
             telemetry::stage_begin(ST_RENDER);
             gte_load_camera(&cam);
             telemetry::stage_begin(ST_R_WORLD);
-            let (_world_quads, _face_work) = render_world(&cam);
+            let (_world_quads, _face_work) = render_world(&cam, player.selected == TORCH);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam)) };
@@ -4988,7 +4988,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         draw_sky(&cam, t, t % DAY_LEN, light, sky, false); // menu is always fair weather
         ui_finish_sky(true);
         gte_load_camera(&cam);
-        render_world(&cam);
+        render_world(&cam, false);
         // SAFETY: the title frame's packets live in the static render arena
         // and are not rebuilt until this blocking walk returns.
         unsafe {
@@ -7897,7 +7897,8 @@ pub fn aabb_collides_dims(cx: i32, feet: i32, cz: i32, halfw: i32, height: i32) 
 
 /// Caller must have run `ui_frame_begin` (which clears the table) first.
 #[inline(never)]
-fn render_world(cam: &Camera) -> (usize, usize) {
+#[optimize(size)]
+fn render_world(cam: &Camera, held_torch: bool) -> (usize, usize) {
     let mut count = 0usize;
     if PROFILE_SKIP_WORLD {
         return (0, 0);
@@ -7911,7 +7912,7 @@ fn render_world(cam: &Camera) -> (usize, usize) {
     telemetry::stage_begin(ST_OTCLEAR); // TEMP: whole face-loop span
     let face_work = world::for_visible_faces(cam, &mut count);
     // SAFETY: the face batch is dead once the face pass returns (see FullStack).
-    unsafe { FullStack::run(|| render_near_block_shell(cam)) };
+    unsafe { FullStack::run(|| render_near_block_shell(cam, held_torch)) };
     telemetry::stage_end(ST_OTCLEAR);
     let near_tris = unsafe { NEAR_TRI_N };
     (count + near_tris, face_work)
@@ -10609,7 +10610,8 @@ fn near_shell_see_through(b: u8) -> bool {
 /// triangles, even while a chunk remesh is pending or a large merged plate
 /// straddles the view plane. Close cells outside this footprint remain owned
 /// by emit_near_face, so the bounded pass never opens a handoff gap.
-fn render_near_block_shell(cam: &Camera) {
+#[optimize(size)]
+fn render_near_block_shell(cam: &Camera, held_torch: bool) {
     let cbx = world_to_block_x(cam.x);
     let cby = world_to_block_y(cam.y);
     let cbz = world_to_block_z(cam.z);
@@ -10618,6 +10620,7 @@ fn render_near_block_shell(cam: &Camera) {
     // Looking up six neighbours independently made this bounded pass 3x more
     // expensive than its triangle work on the R3000.
     let mut cells = [[[AIR; 5]; 5]; 6];
+    let mut sky_top = [[0u8; 5]; 5];
     let mut iz = 0usize;
     while iz < 5 {
         let mut ix = 0usize;
@@ -10628,6 +10631,10 @@ fn render_near_block_shell(cam: &Camera) {
             let (x, z) = (shell_x0 + ix as i32 - 1, shell_z0 + iz as i32 - 1);
             if regions::column_shown(x, z) {
                 world::get_span(x, cby - 3, z, &mut col);
+                let top = world::surface_y(x, z);
+                if top > 1 {
+                    sky_top[iz][ix] = (top - 1) as u8;
+                }
             }
             let mut iy = 0usize;
             while iy < 6 {
@@ -10708,16 +10715,26 @@ fn render_near_block_shell(cam: &Camera) {
                             let win = unsafe { MAT_WIN[0][tile] };
                             let cl_hi = unsafe { MAT_CLUT_HI[0][tile] };
                             let tp_hi = unsafe { MAT_TPAGE_HI[0][tile] };
-                            // The light of a face is the light of the cell in front of it.
-                            // Use the full sky bucket, not the old two-bucket mid value:
-                            // the near shell is the player's 3x3 surroundings, and a
-                            // hardcoded dim bucket made a dark square around them outdoors.
-                            // At night or under cover the torch tier still outranks the
-                            // dimmed sky tint and lights the shell.
+                            // Match the surrounding mesh's light from the column's
+                            // surface top (surface_y skips leaves/wood, so this can only
+                            // be brighter there, never darker), plus placed-torch tier in
+                            // front. Holding a torch adds the brightest block-light tier;
+                            // the table takes max(sky, torch), so the shell only brightens.
                             let (fx, fy, fz) = (bx + DIRS[dir].0, by + DIRS[dir].1, bz + DIRS[dir].2);
+                            let depth = sky_top[iz][ix] as i32 - by;
+                            let sky = if depth <= 2 {
+                                3usize
+                            } else {
+                                let d = (depth - 2) / 2;
+                                (3 - d.min(3)) as usize
+                            };
+                            let tier = if held_torch {
+                                3
+                            } else {
+                                torch_tier_at(fx, fy, fz)
+                            };
                             let row = unsafe {
-                                &MAT_CCMD[(SKY_LEVELS - 1) | torch_tier_at(fx, fy, fz) << 2][0]
-                                    [shade_of(dir)]
+                                &MAT_CCMD[sky | tier << 2][0][shade_of(dir)]
                             };
                             let make = |index: usize, u: i32, v: i32| -> ClipVert {
                                 let (x, y, z) = camera[index];
