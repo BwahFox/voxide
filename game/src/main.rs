@@ -5176,6 +5176,11 @@ fn apply_screen_offset() {
     Gpu::from_dma_mut(&mut dma).set_display(display);
 }
 
+/// Whether the BRIGHTNESS packet will be drawn over this immediate-mode frame.
+pub(crate) fn brightness_overlay_active() -> bool {
+    unsafe { !SETTINGS_PROFILE.brightness.is_default() }
+}
+
 /// The BRIGHTNESS packet drawn over the finished immediate-mode frame (the
 /// main menu). None at DEFAULT, so DEFAULT draws exactly what it always did.
 fn draw_brightness_now() {

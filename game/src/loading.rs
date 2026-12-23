@@ -379,6 +379,12 @@ pub fn draw(
     stage: LoadStage,
     tick: u32,
 ) {
+    if crate::brightness_overlay_active() {
+        // The brightness packet is drawn over the finished frame. Reusing untouched
+        // backdrop pixels would let it accumulate every flip, fading the backdrop to
+        // white (or black), so repaint the whole backdrop while an overlay is active.
+        unsafe { FULL_PAINTS = 1 };
+    }
     draw_backdrop(bt);
     let angle = (tick.wrapping_mul(SPIN_PER_VBLANK) & 0x0FFF) as u16;
     let bob = (sincos::sin_q12((tick.wrapping_mul(9) & 0x0FFF) as u16) * 2) >> 12;
