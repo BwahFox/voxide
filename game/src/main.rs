@@ -1208,6 +1208,9 @@ const DOUBLE_TAP_FRAMES: u8 = ms(400) as u8;
 const EYE_HEIGHT: i32 = 104; // 1.62 blocks (Java standing eye)
 const PLAYER_HALF_W: i32 = 19; // 0.6-block-wide collision box (Java 0.6)
 const PLAYER_HEIGHT: i32 = 115; // 1.8 blocks tall (Java)
+/// Auto-step height: a grounded player walks up slabs and the half-block
+/// levels of stairs. Full blocks (64 units) still stop the player.
+const PLAYER_STEP_UP: i32 = BLOCK / 2;
                                 // Movement follows Java Edition's measured speeds, converted to sim ticks by
                                 // units.rs. Horizontal speeds are Q8 world units a tick with the remainder
                                 // carried in x_frac/z_frac; vertical velocity is Q8 too (VY_SHIFT), so every
@@ -7553,22 +7556,51 @@ fn update_player(
         // step -- the player could not walk at all (fly skips this branch, which
         // is why flying still worked).
         let mut blocked = false;
+        let mut stepped = false;
         let (x0, z0) = (player.x, player.z);
         player.x += dx;
-        if !world::column_loaded(world_to_block_x(player.x), world_to_block_z(player.z))
+        let loaded_x =
+            world::column_loaded(world_to_block_x(player.x), world_to_block_z(player.z));
+        let mut hit_x = !loaded_x
             || aabb_collides(player.x, player.y, player.z)
-            || (sneaking && was_ground && !supported(player.x, player.y, player.z))
+            || (sneaking && was_ground && !supported(player.x, player.y, player.z));
+        if hit_x
+            && dx != 0
+            && was_ground
+            && !stepped
+            && loaded_x
+            && can_step_up(player.x, player.y, player.z)
         {
+            player.y += PLAYER_STEP_UP;
+            player.on_ground = true;
+            stepped = true;
+            hit_x = false;
+        }
+        if hit_x {
             player.x -= dx;
             player.x_frac = 0;
             unsafe { BLAST_KICK_X = 0 };
             blocked = dx != 0;
         }
         player.z += dz;
-        if !world::column_loaded(world_to_block_x(player.x), world_to_block_z(player.z))
+        let loaded_z =
+            world::column_loaded(world_to_block_x(player.x), world_to_block_z(player.z));
+        let mut hit_z = !loaded_z
             || aabb_collides(player.x, player.y, player.z)
-            || (sneaking && was_ground && !supported(player.x, player.y, player.z))
+            || (sneaking && was_ground && !supported(player.x, player.y, player.z));
+        if hit_z
+            && dz != 0
+            && was_ground
+            && !stepped
+            && loaded_z
+            && can_step_up(player.x, player.y, player.z)
         {
+            player.y += PLAYER_STEP_UP;
+            player.on_ground = true;
+            stepped = true;
+            hit_z = false;
+        }
+        if hit_z {
             player.z -= dz;
             player.z_frac = 0;
             unsafe { BLAST_KICK_Z = 0 };
@@ -7810,6 +7842,16 @@ fn place_intersects_player(player: &Player, bx: i32, by: i32, bz: i32, b: u8) ->
 /// lower half, but finds nothing over a drop.
 fn supported(cx: i32, feet: i32, cz: i32) -> bool {
     aabb_collides(cx, feet - 2, cz)
+}
+
+/// Can a grounded body at (cx, feet, cz) step onto a half-block (slab or a
+/// stair's low/high level)? The raised body must have headroom and something
+/// solid must be right under the new feet.
+#[inline(never)]
+#[optimize(size)]
+fn can_step_up(cx: i32, feet: i32, cz: i32) -> bool {
+    let ny = feet + PLAYER_STEP_UP;
+    !aabb_collides(cx, ny, cz) && supported(cx, ny, cz)
 }
 
 /// True if the player's body (waist or chest) is immersed in water -- feet
