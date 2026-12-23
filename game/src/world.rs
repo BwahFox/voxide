@@ -2308,17 +2308,17 @@ pub fn get(wx: i32, wy: i32, wz: i32) -> u8 {
     }
 }
 
-/// Grass spreading: one pass over the 25 loaded chunk slots takes about a
+/// Grass/snow spreading: one pass over the 25 loaded chunk slots takes about a
 /// minute (25 * 16,384 / 114 = 3,593 sim ticks at 60 Hz). Every dirt cell is
 /// visited once per pass and rolls 5/20 to become grass when any of its six
-/// neighbours is grass.
+/// neighbours is grass, or snow when one is snow. Leaves decay on the same pass.
 const GRASS_CELLS_PER_TICK: u32 = 114;
 const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
 static mut GRASS_CURSOR: u32 = 0;
 
 #[inline(never)]
 #[optimize(size)]
-fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
+fn has_neighbour(wx: i32, wy: i32, wz: i32, kind: u8) -> bool {
     let mut dy = -1;
     while dy <= 1 {
         let mut dz = -1;
@@ -2326,7 +2326,7 @@ fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
             let mut dx = -1;
             while dx <= 1 {
                 if (dx != 0 || dy != 0 || dz != 0)
-                    && get(wx + dx, wy + dy, wz + dz) == GRASS
+                    && get(wx + dx, wy + dy, wz + dz) == kind
                 {
                     return true;
                 }
@@ -2421,9 +2421,16 @@ pub fn grass_tick() {
             if above != AIR && !is_cross_plant(above) {
                 continue;
             }
-            if has_grass_neighbour(wx, ly, wz) && crate::world_rand() % 20 < 5 {
-                if crate::record_edit(wx, ly, wz, GRASS) {
-                    set(wx, ly, wz, GRASS);
+            let to = if has_neighbour(wx, ly, wz, GRASS) {
+                GRASS
+            } else if has_neighbour(wx, ly, wz, SNOW) {
+                SNOW
+            } else {
+                AIR
+            };
+            if to != AIR && crate::world_rand() % 20 < 5 {
+                if crate::record_edit(wx, ly, wz, to) {
+                    set(wx, ly, wz, to);
                 }
             }
         }

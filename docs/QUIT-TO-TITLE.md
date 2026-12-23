@@ -22,6 +22,10 @@ nothing behind. Every static in the game was read; this is the list.
 | Length of the current run of blasts (`RUN_LEN`) | world.rs | `blast_reset` |
 | Edit log index (`EDIT_HASH`) | main.rs | `edit_log_clear`, from `reset_game_state` with the log |
 | The title's LOAD WORLD request, and what the card held (`TITLE_LOAD`, `TITLE_PROBE`) | main.rs | `main_menu` clears the request and looks at the card again on every visit to the title |
+| Title-selected demo request and CD demo index (`TITLE_DEMO`, `TITLE_DEMO_CD`, `TITLE_DEMO_SLOT`, `TITLE_DEMO_INDEX`) | main.rs | `main_menu` clears the demo request on every title visit; the gameplay pass consumes it once |
+| Recording/playback state, input encoder/decoder, visited-chunk bitset, audio cursor and CD flag | demo_run.rs | `reset_session` (`demo_run::reset_session`, from `quit_to_title`) plus `save::reset_demo_scratch` when no card job is live |
+| Menu-owned action-button latch (Circle/Cross/Start/Square through release) | main.rs | seeded from the closing/title poll and cleared when the button is released; `quit_to_title` re-enters the title where new input seeds it |
+| Title warning notice (`TITLE_NOTICE`, `TITLE_NOTICE_T`) | main.rs | shown on the title for 180 frames after a stopped/removed-disc demo or bad card demo; the title loop counts it down |
 | Queued and half-done edit remeshes, their change flags | world.rs | `world::reset_session` |
 | Fire generator, rain flag | world.rs | `world::reset_session` |
 | Mobs, arrows, knockback, dragon slain | mob.rs | `mob::reset_session` (`clear`, `reset`) |

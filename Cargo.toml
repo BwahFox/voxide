@@ -20,6 +20,7 @@ exclude  = [".psoxide"]
 # string in .rodata, which on the PS1 means the developer's home directory
 # occupies console RAM and ships on the public disc image.
 trim-paths    = "all"
+opt-level     = 2
 panic         = "abort"
 codegen-units = 1
 lto           = true

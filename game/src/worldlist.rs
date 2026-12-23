@@ -13,6 +13,8 @@ pub enum Action {
     None,
     Load(u8),
     Create(WorldCreate),
+    /// A hidden recorded demo picked from the Triangle DEMOS list.
+    PlayDemo(u8),
 }
 
 /// Last world loaded or saved this session, so the list opens on it.
@@ -488,6 +490,15 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
         } else if pad.pressed_since(prev, button::DOWN) {
             sel = (sel + 1) % rows;
             sfx::blip();
+        } else if pad.pressed_since(prev, button::TRIANGLE) {
+            if let Some(slot) = demos_menu(font, fb) {
+                sfx::confirm();
+                return Action::PlayDemo(slot);
+            }
+            prev = poll_pad().buttons;
+            show_card_reading(font, fb);
+            list = save::worlds();
+            continue;
         } else if pad.pressed_since(prev, button::CROSS) {
             if allow_create && sel == 0 {
                 if let Some(w) = create_screen(font, fb, entropy) {
@@ -586,8 +597,130 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 text(font, 100, "NO SAVE ON THIS CARD", grey);
                 text(font, 224, "O: BACK", white);
             } else {
+                text(font, 212, "TRIANGLE: DEMOS", grey);
                 text(font, 224, "X: LOAD  SQUARE: DELETE  O: BACK", white);
             }
+        }
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+/// Hidden demo list: Triangle from WORLDS. Cross plays a valid demo, Square
+/// deletes one with confirmation, Circle backs out.
+#[inline(never)]
+#[optimize(size)]
+fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
+    show_card_reading(font, fb);
+    let mut list = save::demos();
+    let mut sel = 0usize;
+    let mut confirm = false;
+    let mut failed = false;
+    let mut prev = poll_pad().buttons;
+    loop {
+        if sel >= list.count && sel != 0 {
+            sel = list.count - 1;
+        }
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        if confirm {
+            if pad.pressed_since(prev, button::CIRCLE) {
+                confirm = false;
+                failed = false;
+                sfx::blip();
+            } else if pad.pressed_since(prev, button::CROSS) {
+                if save::delete_demo(list.entries[sel].slot) {
+                    confirm = false;
+                    failed = false;
+                    show_card_reading(font, fb);
+                    list = save::demos();
+                } else {
+                    failed = true;
+                }
+                sfx::blip();
+            }
+        } else if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        } else if list.count != 0 {
+            if pad.pressed_since(prev, button::UP) {
+                sel = if sel == 0 { list.count - 1 } else { sel - 1 };
+                sfx::blip();
+            } else if pad.pressed_since(prev, button::DOWN) {
+                sel = (sel + 1) % list.count;
+                sfx::blip();
+            } else if pad.pressed_since(prev, button::CROSS) {
+                if list.entries[sel].valid {
+                    return Some(list.entries[sel].slot);
+                }
+                sfx::blip();
+            } else if pad.pressed_since(prev, button::SQUARE) {
+                confirm = true;
+                failed = false;
+                sfx::blip();
+            }
+        }
+        prev = pad;
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        if confirm && list.count != 0 {
+            let e = &list.entries[sel];
+            let mut line = [0u8; 32];
+            let mut n = 0;
+            put_bytes(&mut line, &mut n, b"DELETE DEMO ");
+            put_bytes(&mut line, &mut n, name_str(&e.name).as_bytes());
+            put_bytes(&mut line, &mut n, b"?");
+            let title = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
+            text(font, 48, title, white);
+            text(font, 80, "THIS CANNOT BE UNDONE.", amber);
+            if failed {
+                text(font, 104, "COULD NOT DELETE.", amber);
+            }
+            text(font, 190, "X: DELETE", white);
+            text(font, 202, "O: BACK", white);
+        } else {
+            text(font, 12, "DEMOS", white);
+            if list.count == 0 {
+                text(font, 100, "NO DEMOS ON THIS CARD", grey);
+            } else {
+                let vis = 11usize;
+                let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                let mut r = top;
+                while r < list.count && r < top + vis {
+                    let y = 30 + (r - top) as i16 * 11;
+                    if r == sel {
+                        rect_now(24, y - 2, 272, 10, 0x40, 0x70, 0xE0);
+                    }
+                    let e = &list.entries[r];
+                    let mut left = [0u8; 24];
+                    let mut n = 0;
+                    put_dec(&mut left, &mut n, e.slot as usize + 1);
+                    put_bytes(&mut left, &mut n, b" ");
+                    if e.valid {
+                        put_bytes(&mut left, &mut n, name_str(&e.name).as_bytes());
+                    } else {
+                        put_bytes(&mut left, &mut n, b"BAD DEMO");
+                    }
+                    let left = unsafe { core::str::from_utf8_unchecked(&left[..n]) };
+                    text_now(font, 30, y, left, if r == sel { white } else { grey });
+                    let mut right = [0u8; 24];
+                    let mut rn = 0;
+                    if e.valid {
+                        put_dec(&mut right, &mut rn, (e.sim_ticks / 60) as usize);
+                        put_bytes(&mut right, &mut rn, b"S ");
+                    }
+                    put_dec(&mut right, &mut rn, e.blocks as usize);
+                    put_bytes(&mut right, &mut rn, b"B");
+                    let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
+                    text_now(font, 296 - rn as i16 * 8, y, right, if r == sel { white } else { grey });
+                    r += 1;
+                }
+            }
+            text(font, 224, "X: PLAY  SQUARE: DELETE  O: BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();

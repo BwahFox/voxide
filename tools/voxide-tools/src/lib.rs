@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[allow(missing_docs)]
 #[path = "../../../game/src/edits.rs"]
 pub mod edits;
+#[allow(missing_docs)]
+#[path = "../../../game/src/demo.rs"]
+pub mod demo;
 pub mod inflate;
 pub mod music;
 pub mod pack;

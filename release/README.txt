@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.8.1
+VoXide Deluxe (PSX)  -  v0.9.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,22 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.8.1:
+New in v0.9.0:
+- Demo recording and playback: Start > RECORD DEMO records a deterministic
+  input replay with a 1..4 memory-card block budget, saves one hidden
+  BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
+  Triangle on the WORLDS screen (with delete). Playback is sandboxed from all
+  card/save/exit actions and ends normally or on a real Start/Cross/Circle.
+- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root can play after
+  the title song ends, behind the CD loading/removal warnings.
+- Snow now spreads to open dirt the same way grass does.
+- Closing a menu no longer leaks its closing button into the world (closing a
+  chest no longer triggers sneak).
+- Looking straight up keeps a clean sky dome (no horizon/ground haze across
+  the lower screen and no clipped sun/moon).
+- PS1 size pass: release opt-level 2; shipping link has 39,000 B free RAM.
+
+Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real
   hardware when BRIGHTNESS was not DEFAULT, across boot, save, load and portal
   loading screens.

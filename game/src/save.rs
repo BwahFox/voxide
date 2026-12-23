@@ -72,8 +72,43 @@ fn world_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
     // SAFETY: world_name writes ASCII digits into an ASCII template.
     unsafe { core::str::from_utf8_unchecked(buf) }
 }
+const MAX_DEMO_SLOTS: usize = 99;
+/// Demo files: `BESLES-00000VXDEMO01` .. `...99`, one hidden file each.
+#[optimize(size)]
+pub(crate) fn demo_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
+    let mut out = *b"BESLES-00000VXDEMO00";
+    let n = slot as usize + 1;
+    out[18] = b'0' + (n / 10) as u8;
+    out[19] = b'0' + (n % 10) as u8;
+    out
+}
+#[optimize(size)]
+pub fn demo_slot_of(name: &str) -> Option<u8> {
+    let b = name.as_bytes();
+    if b.len() != psx_mc::MAX_NAME_LEN || &b[..18] != b"BESLES-00000VXDEMO" {
+        return None;
+    }
+    let d0 = b[18].checked_sub(b'0')?;
+    let d1 = b[19].checked_sub(b'0')?;
+    if d0 > 9 || d1 > 9 {
+        return None;
+    }
+    let n = d0 as u16 * 10 + d1 as u16;
+    if n == 0 || n > MAX_DEMO_SLOTS as u16 {
+        None
+    } else {
+        Some((n - 1) as u8)
+    }
+}
+#[optimize(size)]
+pub(crate) fn demo_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
+    // SAFETY: demo_name writes ASCII digits into an ASCII template.
+    unsafe { core::str::from_utf8_unchecked(buf) }
+}
 /// Human-readable label shown by the console's memory-card manager.
 const FILE_TITLE: &str = "VOXIDE DELUXE";
+/// Demo files' memory-card title.
+pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 
 // Version 1 offsets. The header ends with the progression fields; edit
 // records follow at V1_HDR, 8 bytes apiece (x i16, y i16, z i16, block u8, dim).
@@ -255,6 +290,8 @@ pub struct Space {
     pub settings: usize,
     /// Blocks of this game's saved world, which a new one replaces.
     pub world: usize,
+    /// Blocks of this game's recorded demos (hidden from WORLDS).
+    pub demos: usize,
 }
 
 #[optimize(size)]
@@ -265,6 +302,15 @@ fn is_world_file(name: &[u8]) -> bool {
         && name[19].is_ascii_digit()
         && &name[18..] != b"00")
         || REGION_NAMES.iter().flatten().any(|n| n.as_bytes() == name)
+}
+
+#[optimize(size)]
+pub(crate) fn is_demo_file(name: &[u8]) -> bool {
+    name.len() == psx_mc::MAX_NAME_LEN
+        && &name[..18] == b"BESLES-00000VXDEMO"
+        && name[18].is_ascii_digit()
+        && name[19].is_ascii_digit()
+        && &name[18..] != b"00"
 }
 
 /// One saved world on the card.
@@ -319,6 +365,12 @@ fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
 #[optimize(size)]
 pub fn set_world_name(name: &[u8; NAME_BYTES]) {
     unsafe { CUR_NAME = clean_name(*name) };
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn current_name() -> [u8; NAME_BYTES] {
+    unsafe { CUR_NAME }
 }
 
 /// All saved worlds the card directory lists, plus its free block count.
@@ -420,10 +472,117 @@ pub fn worlds() -> Worlds {
     out
 }
 
+/// One hidden demo file on the card.
+#[derive(Copy, Clone)]
+pub struct DemoEntry {
+    pub slot: u8,
+    pub blocks: u8,
+    pub name: [u8; NAME_BYTES],
+    pub frames: u32,
+    pub sim_ticks: u32,
+    pub valid: bool,
+}
+
+/// All recorder demo files the card directory lists, plus free blocks.
+pub const DEMO_CAP: usize = 15;
+pub struct Demos {
+    pub card: bool,
+    pub count: usize,
+    pub entries: [DemoEntry; DEMO_CAP],
+    pub free: usize,
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub fn demos() -> Demos {
+    let mut out = Demos {
+        card: false,
+        count: 0,
+        entries: [DemoEntry {
+            slot: 0,
+            blocks: 0,
+            name: *b"BAD DEMO",
+            frames: 0,
+            sim_ticks: 0,
+            valid: false,
+        }; DEMO_CAP],
+        free: 0,
+    };
+    let mut c = card();
+    match c.is_formatted() {
+        Ok(true) => {}
+        _ => return out,
+    }
+    out.card = true;
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
+    let Ok(n) = c.list(&mut list) else {
+        out.card = false;
+        return out;
+    };
+    let mut used = 0usize;
+    let mut i = 0;
+    while i < n {
+        used += list[i].blocks as usize;
+        if let Some(slot) = demo_slot_of(list[i].name()) {
+            if out.count < DEMO_CAP {
+                let mut entry = DemoEntry {
+                    slot,
+                    blocks: list[i].blocks,
+                    name: *b"BAD DEMO",
+                    frames: 0,
+                    sim_ticks: 0,
+                    valid: false,
+                };
+                let buf = unsafe { &mut BUF[..] };
+                if let Ok(len) = c.read(list[i].name(), buf) {
+                    let len = len.min(buf.len());
+                    if let Some(h) = crate::demo::parse_file(&buf[..len]) {
+                        let at = crate::demo::HEADER_LEN + h.input_len as usize + h.audio_len as usize;
+                        let snap_end = at + h.snapshot_len as usize;
+                        if h.slot == slot
+                            && snap_end <= len
+                            && payload_valid(&buf[at..snap_end])
+                        {
+                            entry.name = h.world_name;
+                            entry.frames = h.frame_count;
+                            entry.sim_ticks = h.sim_ticks;
+                            entry.valid = true;
+                        }
+                    }
+                }
+                out.entries[out.count] = entry;
+                out.count += 1;
+            }
+        }
+        i += 1;
+    }
+    out.free = psx_mc::DATA_BLOCKS.saturating_sub(used);
+    out
+}
+
+/// Delete one hidden demo file from the card.
+#[inline(never)]
+#[optimize(size)]
+pub fn delete_demo(slot: u8) -> bool {
+    if crate::demo_run::playing() || slot as usize >= MAX_DEMO_SLOTS {
+        return false;
+    }
+    let mut c = card();
+    match c.is_formatted() {
+        Ok(true) => {}
+        _ => return false,
+    }
+    let name = demo_name(slot);
+    c.delete(demo_name_str(&name)).is_ok()
+}
+
 /// Delete one saved world from the card.
 #[inline(never)]
 #[optimize(size)]
 pub fn delete_world(slot: u8) -> bool {
+    if crate::demo_run::playing() {
+        return false;
+    }
     let mut c = card();
     match c.is_formatted() {
         Ok(true) => {}
@@ -441,6 +600,7 @@ pub fn space(settings_file: &str) -> Space {
         other: 0,
         settings: 0,
         world: 0,
+        demos: 0,
     };
     let mut c = card();
     match c.is_formatted() {
@@ -463,6 +623,8 @@ pub fn space(settings_file: &str) -> Space {
             out.settings += blocks;
         } else if is_world_file(e.name().as_bytes()) {
             out.world += blocks;
+        } else if is_demo_file(e.name().as_bytes()) {
+            out.demos += blocks;
         } else {
             out.other += blocks;
         }
@@ -709,14 +871,13 @@ pub fn probe() -> Probe {
 }
 
 /// Lay player, inventory, hotbar, world, weather, chests, furnaces and edit
-/// deltas out in BUF as one save payload; returns its length.
+/// deltas into any slice as one save payload; returns its length.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-fn serialize(p: &Player, day: u32) -> usize {
+pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     // Coalesce fragmented edits (AIR leaf decay and remodelled blocks) before
     // the save snapshot packs the table.
     unsafe { EDITS.compact_blocks() };
-    let buf = unsafe { &mut BUF[..] };
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
     buf[6] = crate::world::dimension();
@@ -889,6 +1050,46 @@ fn serialize(p: &Player, day: u32) -> usize {
     off
 }
 
+/// Lay the current world out in BUF as one save payload; returns its length.
+#[inline(never)]
+#[optimize(size)] // card I/O dominates; keep the bytes
+fn serialize(p: &Player, day: u32) -> usize {
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+    serialize_into(buf, p, day)
+}
+
+/// Demo recording's full starting snapshot lives in the idle card-job scratch
+/// (`JOB`), not in BUF: the input stream and final assembled file use BUF.
+/// The first 32 bytes of `CardJob` (its idle phase/cursor fields) stay
+/// untouched so `save::busy()` remains false while recording; the job is
+/// reset with `reset_demo_scratch` before any card write starts.
+const JOB_SCRATCH_GUARD: usize = 32;
+const _: () = assert!(
+    core::mem::size_of::<CardJob<JOB_FRAMES>>() >= MAX_PAYLOAD + JOB_SCRATCH_GUARD
+);
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn demo_snapshot_scratch() -> &'static mut [u8] {
+    unsafe {
+        let p = core::ptr::addr_of_mut!(JOB) as *mut u8;
+        let total = core::mem::size_of::<CardJob<JOB_FRAMES>>();
+        core::slice::from_raw_parts_mut(p.add(JOB_SCRATCH_GUARD), total - JOB_SCRATCH_GUARD)
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset_demo_scratch() {
+    unsafe { JOB = CardJob::new() };
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn card_buf() -> &'static mut [u8] {
+    unsafe { &mut *core::ptr::addr_of_mut!(BUF) }
+}
+
 // ---- Saving without stopping the frame ------------------------------------
 //
 // A card frame write is about 4 ms of transfer and then the time the card
@@ -909,6 +1110,12 @@ const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(MAX_PAYLOAD) + 4;
 
 static mut JOB: CardJob<JOB_FRAMES> = CardJob::new();
 static mut PAYLOAD: usize = 0;
+/// The job is writing the assembled demo file in BUF, not a world save.
+static mut JOB_DEMO: bool = false;
+/// Demo slot picked by the current write plan (0xFF = none yet).
+static mut DEMO_SLOT: u8 = 0xFF;
+/// Slot of the demo just written, for the caller's result UI.
+static mut DEMO_SAVED_SLOT: u8 = 0xFF;
 /// The plan is made and its frames are going to the card: a card that stops
 /// answering now was pulled mid-save, not missing.
 static mut WRITING: bool = false;
@@ -937,12 +1144,53 @@ pub enum Outcome {
     WrongCard,
     Removed,
     Failed,
+    /// One demo file was written (never touches world slots/save counter).
+    DemoSaved,
+}
+
+/// Slot of the demo file written by the last demo job, if any.
+pub(crate) fn demo_saved_slot() -> Option<u8> {
+    unsafe {
+        if DEMO_SAVED_SLOT == 0xFF {
+            None
+        } else {
+            Some(DEMO_SAVED_SLOT)
+        }
+    }
+}
+
+/// Start writing the assembled demo in `BUF[..payload_len]` to the first free
+/// demo slot behind a CardJob. Caller must have copied the snapshot out of
+/// the JOB scratch already; JOB is reset for the card job here.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
+    if busy() || crate::demo_run::playing() {
+        return false;
+    }
+    unsafe {
+        PAYLOAD = payload_len;
+        JOB_DEMO = true;
+        DEMO_SLOT = 0xFF;
+        DEMO_SAVED_SLOT = 0xFF;
+        NEXT = TABLE;
+        REGION_LEN = 0;
+        WRONG_CARD = false;
+        WRITING = false;
+        FORMAT_OK = false;
+        JOB = CardJob::new();
+        JOB.begin();
+    }
+    true
 }
 
 /// Start a save: lay the payload out now (it is a snapshot; the world may
 /// change while it is written) and begin reading the card's directory.
 #[optimize(size)]
 pub fn begin(p: &Player, day: u32) {
+    if crate::demo_run::playing() {
+        return;
+    }
     start(p, day, true);
 }
 
@@ -950,6 +1198,9 @@ pub fn begin(p: &Player, day: u32) {
 /// file on the card is already what is in memory.
 #[optimize(size)]
 pub fn begin_arrival(p: &Player, day: u32) {
+    if crate::demo_run::playing() {
+        return;
+    }
     start(p, day, false);
 }
 
@@ -957,6 +1208,9 @@ pub fn begin_arrival(p: &Player, day: u32) {
 #[optimize(size)]
 fn start(p: &Player, day: u32, with_region: bool) {
     unsafe {
+        JOB_DEMO = false;
+        DEMO_SLOT = 0xFF;
+        DEMO_SAVED_SLOT = 0xFF;
         PAYLOAD = serialize(p, day);
         NEXT = TABLE;
         REGION_LEN = 0;
@@ -1049,10 +1303,21 @@ pub fn progress() -> i32 {
 #[optimize(size)]
 fn fail(o: Outcome) -> Option<Outcome> {
     unsafe {
+        let demo = JOB_DEMO;
+        let was_writing = WRITING;
+        let slot = DEMO_SLOT;
         JOB.abort();
         WRITING = false;
+        JOB_DEMO = false;
+        DEMO_SLOT = 0xFF;
+        // A partial demo file is never left behind on a card that is still
+        // answering; the demos menu also ignores/cleans invalid leftovers.
+        if demo && was_writing && slot != 0xFF {
+            let name = demo_name(slot);
+            let _ = card().delete(demo_name_str(&name));
+        }
         // Removal or any other error replaces the format prompt too.
-        FORMAT_OK = matches!(o, Outcome::NeedFormat);
+        FORMAT_OK = matches!(o, Outcome::NeedFormat) && !demo;
     }
     Some(o)
 }
@@ -1079,6 +1344,12 @@ pub fn pump() -> Option<Outcome> {
         Ok(Step::Done) => unsafe {
             WRITING = false;
             FORMAT_OK = false;
+            if JOB_DEMO {
+                JOB_DEMO = false;
+                DEMO_SAVED_SLOT = DEMO_SLOT;
+                DEMO_SLOT = 0xFF;
+                return Some(Outcome::DemoSaved);
+            }
             SAVE_SEQ = SAVE_SEQ.wrapping_add(1);
             CUR_SLOT = Some(TARGET);
             TABLE = NEXT;
@@ -1131,6 +1402,9 @@ fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: us
 #[inline(never)]
 #[optimize(size)]
 fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
+    if unsafe { JOB_DEMO } {
+        return plan_demo(card);
+    }
     crate::settings_menu::prepare_card(card, unsafe { FORMAT_OK })?;
     let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
     let n = card.list(&mut list)?;
@@ -1211,6 +1485,50 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     Ok(())
 }
 
+/// Demo write plan: first free demo slot, exact block preflight, one file,
+/// and never a world file, slot table or save counter.
+#[inline(never)]
+#[optimize(size)]
+fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
+    if !card.is_formatted()? {
+        return Err(McError::NotFormatted);
+    }
+    let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
+    let n = card.list(&mut list)?;
+    let mut used = 0usize;
+    let mut i = 0;
+    while i < n {
+        used += list[i].blocks as usize;
+        i += 1;
+    }
+    let mut target = None;
+    let mut slot = 0u8;
+    while (slot as usize) < MAX_DEMO_SLOTS {
+        let name = demo_name(slot);
+        if listed_blocks(&list, n, demo_name_str(&name)) == 0 {
+            target = Some(slot);
+            break;
+        }
+        slot += 1;
+    }
+    let Some(slot) = target else {
+        return Err(McError::NoSpace);
+    };
+    let len = unsafe { PAYLOAD };
+    if len > MAX_PAYLOAD || crate::demo::blocks_for_len(len) > psx_mc::DATA_BLOCKS - used {
+        return Err(McError::NoSpace);
+    }
+    let buf = unsafe { &mut BUF[..len] };
+    if !crate::demo::patch_slot(buf, slot) {
+        return Err(McError::Protocol);
+    }
+    let icon = crate::card_icon::grass_block();
+    let name = demo_name(slot);
+    crate::card_icon::write_in_place_with_icon(card, demo_name_str(&name), DEMO_TITLE, buf, &icon)?;
+    unsafe { DEMO_SLOT = slot };
+    Ok(())
+}
+
 /// The save counter of a payload in BUF, if it is a save this build reads
 /// (0 for versions before 11, which had none).
 #[inline(never)]
@@ -1232,6 +1550,182 @@ fn readable_seq(len: usize) -> Option<u32> {
     } else {
         0
     })
+}
+
+/// Whether a VOXS payload slice is a save this build can read, without
+/// changing the live world or the edit store.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn payload_valid(buf: &[u8]) -> bool {
+    let len = buf.len();
+    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
+        return true;
+    }
+    if len < 6 || buf[..4] != MAGIC {
+        return false;
+    }
+    let ver = get_u16(buf, 4);
+    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+        return false;
+    }
+    let l = layout(ver);
+    len >= l.hdr && check_contents(buf, l)
+}
+
+/// Prune a packed VOXS snapshot in place to edits whose bounding box touches
+/// a kept chunk, moving the sign section and updating the header edit count.
+/// Returns the new payload length; None leaves the caller to use the full
+/// snapshot. Only the current packed format (v21+) is pruned.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn prune_payload_in_place(
+    buf: &mut [u8],
+    keep: impl FnMut(u8, i32, i32) -> bool,
+) -> Option<usize> {
+    let len = buf.len();
+    if len < 6 || buf[..4] != MAGIC {
+        return None;
+    }
+    let ver = get_u16(buf, 4);
+    if !(21..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+        return None;
+    }
+    let l = layout(ver);
+    if len < l.hdr || !l.packed || !l.grouped {
+        return None;
+    }
+    let chests = buf[l.counts] as usize;
+    let furnaces = buf[l.counts + 1] as usize;
+    let mut at = l.hdr;
+    let mut ci = 0;
+    while ci < chests {
+        at += chest_len(buf, at, l)?;
+        ci += 1;
+    }
+    at += furnaces * furn_rec(l);
+    let edit_off = at;
+    let edit_len = crate::edits::Edits::validate_packed(&buf[edit_off..])?;
+    let sign_off = edit_off + edit_len;
+    let sign_len = if l.signs {
+        crate::sign::validate(&buf[sign_off..])?
+    } else {
+        0
+    };
+    if sign_off > len || sign_off + sign_len > len {
+        return None;
+    }
+    let len = sign_off + sign_len;
+    let pr = crate::edits::Edits::prune_packed_in_place(
+        &mut buf[edit_off..edit_off + edit_len],
+        keep,
+    )?;
+    let new_sign_off = edit_off + pr.len;
+    if new_sign_off != sign_off && sign_len != 0 {
+        buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
+    }
+    put_u16(buf, l.counts + 2, pr.records as u16);
+    Some(new_sign_off + sign_len)
+}
+
+/// Parse a VOXS payload slice into the session's player/item/container/edit
+/// state (the same parser a card load uses). Does not touch CUR_SLOT or
+/// SAVE_SEQ; demo playback starts from a snapshot slice this way.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)> {
+    let len = buf.len();
+    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
+        load_v1(p, buf);
+        crate::mob::set_dragon_slain(false);
+        crate::mob::set_tamed(&[]);
+        return Some((crate::world::DIM_OVERWORLD, WorldMeta::DEFAULT));
+    }
+    if len < 6 || buf[..4] != MAGIC {
+        return None;
+    }
+    let ver = get_u16(buf, 4);
+    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+        return None;
+    }
+    let l = layout(ver);
+    if len < l.hdr {
+        return None;
+    }
+    unsafe { EDITS.held_back = 0 };
+    if !load_versioned(p, buf, l) {
+        return None;
+    }
+    crate::mob::set_dragon_slain(l.flags && buf[7] & 1 != 0);
+    let d = buf[6];
+    let dim = if l.dim && d <= crate::world::DIM_VOID {
+        d
+    } else {
+        crate::world::DIM_OVERWORLD
+    };
+    let mut meta = WorldMeta::DEFAULT;
+    if l.world {
+        let mut wolves = [crate::mob::NO_PARKED; crate::mob::TAMED_CAP];
+        let nw = (buf[OFF_WORLD + 16] as usize).min(crate::mob::TAMED_CAP);
+        let mut w = 0;
+        while w < nw {
+            let o = OFF_WOLVES + w * WOLF_REC;
+            wolves[w] = crate::mob::Parked {
+                used: true,
+                dim: buf[o].min(crate::world::DIM_VOID),
+                hp: get_i16(buf, o + 2).max(1),
+                x: get_i32(buf, o + 4),
+                y: get_i32(buf, o + 8),
+                z: get_i32(buf, o + 12),
+                sit: buf[o + 1] & 1 != 0,
+            };
+            w += 1;
+        }
+        crate::mob::set_tamed(&wolves[..nw]);
+        meta.seed = get_i32(buf, OFF_WORLD);
+        meta.respawn = Some((get_i32(buf, OFF_WORLD + 4), get_i32(buf, OFF_WORLD + 8)));
+        meta.day = get_i32(buf, OFF_WORLD + 12) as u32;
+    } else {
+        crate::mob::set_tamed(&[]);
+    }
+    if l.weather {
+        let f = buf[OFF_WEATHER];
+        meta.weather = Some(crate::weather::Saved {
+            raining: f & 1 != 0,
+            thundering: f & 2 != 0,
+            rain_t: get_i32(buf, OFF_WEATHER + 4) as u32,
+            thunder_t: get_i32(buf, OFF_WEATHER + 8) as u32,
+            clear_t: get_i32(buf, OFF_WEATHER + 12) as u32,
+        });
+    }
+    if ver >= 18 && len > OFF_FLAGS {
+        meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
+    }
+    if ver >= 17 && len >= OFF_NAME + NAME_BYTES {
+        let mut n = [b' '; NAME_BYTES];
+        n.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+        unsafe { CUR_NAME = clean_name(n) };
+    }
+    unsafe {
+        if ver >= 16 && len >= OFF_REGION + REGION_BYTES {
+            let reg = buf[OFF_REGION];
+            REGIONS = if reg as usize <= REGIONS_MAX { reg } else { 0 };
+            REGION = if REGIONS == 0 {
+                0
+            } else {
+                buf[OFF_REGION + 1].min(REGIONS - 1)
+            };
+            TABLE.copy_from_slice(&buf[OFF_REGION + 2..OFF_REGION + 2 + FILES]);
+        } else {
+            REGIONS = 0;
+            REGION = 0;
+            TABLE = [0; FILES];
+        }
+        // A demo playback starts from the title with no world slot; a recording
+        // start keeps the loaded world's card ownership so a later SAVE WORLD
+        // still validates the card it came from.
+        OWNED = CUR_SLOT.is_some();
+    }
+    Some((dim, meta))
 }
 
 /// Load one saved world from the card: the dimension the player saved in, or
@@ -1291,78 +1785,15 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
         }
     }
     let buf = unsafe { &mut BUF[..] };
-    let out = if len >= V1_HDR && buf[..4] == MAGIC_V1 {
-        load_v1(p, &buf[..len]);
-        crate::mob::set_dragon_slain(false);
-        crate::mob::set_tamed(&[]);
-        Some((crate::world::DIM_OVERWORLD, WorldMeta::DEFAULT))
-    } else {
-        let l = layout(get_u16(buf, 4));
-        unsafe { EDITS.held_back = 0 };
-        if !load_versioned(p, &buf[..len], l) {
-            return None;
-        }
-        crate::mob::set_dragon_slain(l.flags && buf[7] & 1 != 0);
-        let d = buf[6];
-        let dim = if l.dim && d <= crate::world::DIM_VOID {
-            d
-        } else {
-            crate::world::DIM_OVERWORLD
-        };
-        let mut meta = WorldMeta::DEFAULT;
-        if l.world {
-            let mut wolves = [crate::mob::NO_PARKED; crate::mob::TAMED_CAP];
-            let nw = (buf[OFF_WORLD + 16] as usize).min(crate::mob::TAMED_CAP);
-            let mut w = 0;
-            while w < nw {
-                let o = OFF_WOLVES + w * WOLF_REC;
-                wolves[w] = crate::mob::Parked {
-                    used: true,
-                    dim: buf[o].min(crate::world::DIM_VOID),
-                    hp: get_i16(buf, o + 2).max(1),
-                    x: get_i32(buf, o + 4),
-                    y: get_i32(buf, o + 8),
-                    z: get_i32(buf, o + 12),
-                    sit: buf[o + 1] & 1 != 0,
-                };
-                w += 1;
-            }
-            crate::mob::set_tamed(&wolves[..nw]);
-            meta.seed = get_i32(buf, OFF_WORLD);
-            meta.respawn = Some((get_i32(buf, OFF_WORLD + 4), get_i32(buf, OFF_WORLD + 8)));
-            meta.day = get_i32(buf, OFF_WORLD + 12) as u32;
-        } else {
-            crate::mob::set_tamed(&[]);
-        }
-        if l.weather {
-            let f = buf[OFF_WEATHER];
-            meta.weather = Some(crate::weather::Saved {
-                raining: f & 1 != 0,
-                thundering: f & 2 != 0,
-                rain_t: get_i32(buf, OFF_WEATHER + 4) as u32,
-                thunder_t: get_i32(buf, OFF_WEATHER + 8) as u32,
-                clear_t: get_i32(buf, OFF_WEATHER + 12) as u32,
-            });
-        }
-        if get_u16(buf, 4) >= 18 && len > OFF_FLAGS {
-            meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
-        }
-        Some((dim, meta))
-    };
-    let mut loaded_name = default_world_name(slot);
-    if out.is_some() {
-        let buf = unsafe { &BUF[..] };
-        if len >= 6 && buf[..4] == MAGIC && get_u16(buf, 4) >= 17 && len >= OFF_NAME + NAME_BYTES {
-            loaded_name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
-        }
-        loaded_name = clean_name(loaded_name);
+    let old_name = unsafe { CUR_NAME };
+    unsafe { CUR_NAME = default_world_name(slot) };
+    let out = load_payload(p, &buf[..len]);
+    if out.is_none() {
+        unsafe { CUR_NAME = old_name };
     }
     unsafe {
         SAVE_SEQ = seq;
         CUR_SLOT = Some(slot);
-        if out.is_some() {
-            CUR_NAME = loaded_name;
-        }
     }
     if out.is_some() {
         unsafe {

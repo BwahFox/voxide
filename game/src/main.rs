@@ -9,6 +9,7 @@
 #![no_main]
 #![allow(static_mut_refs)]
 #![feature(asm_experimental_arch)]
+#![feature(core_intrinsics)]
 #![feature(optimize_attribute)] // menu code is built for size (inv.rs) // psx_gte::mtc2!/mfc2! expand to MIPS asm
 
 extern crate psx_rt;
@@ -27,6 +28,8 @@ mod card_icon;
 mod cheat;
 mod controls;
 mod craft;
+mod demo;
+mod demo_run;
 #[cfg(feature = "edit-lab")]
 mod edit_lab;
 mod edits;
@@ -1104,6 +1107,24 @@ static mut TITLE_PROBE: save::Probe = save::Probe::NoCard;
 /// The save the title offered could not be read back: shown under the buttons
 /// until the player opens the world list again.
 static mut TITLE_UNREADABLE: bool = false;
+/// A demo picked from the title (Triangle DEMOS list or title-song-end CD
+/// attract mode) starts in the gameplay pass below instead of a world.
+static mut TITLE_DEMO: bool = false;
+static mut TITLE_DEMO_SLOT: u8 = 0;
+static mut TITLE_DEMO_CD: bool = false;
+static mut TITLE_DEMO_INDEX: usize = 0;
+/// Short warning banner on the title after a stopped/removed-disc demo.
+static mut TITLE_NOTICE: &str = "";
+static mut TITLE_NOTICE_T: u16 = 0;
+
+#[inline(never)]
+#[optimize(size)]
+fn set_title_notice(msg: &'static str) {
+    unsafe {
+        TITLE_NOTICE = msg;
+        TITLE_NOTICE_T = 180;
+    }
+}
 
 psx_telemetry::receipts! {
 /// The title row's state as a number for the gate receipt: none 0 (not on the
@@ -3384,6 +3405,9 @@ fn main() {
         // reads as a fresh press and drops you into the world with the options menu
         // already open.
         let mut previous = poll_pad().buttons;
+        // Real pad edge state for demo playback cancel (kept separate from the
+        // recorded pad fed to gameplay).
+        let mut real_prev = previous;
         // Frames since the world opened. Monotonic: it counts loop iterations and
         // nothing else moves it.
         let mut frame: u32 = 0;
@@ -3430,6 +3454,7 @@ fn main() {
             if load_game(&mut player, &mut day, &mut fb, &font, slot).is_ok() {
                 portal_dwell = PORTAL_IMMUNE;
                 previous = poll_pad().buttons;
+                real_prev = previous;
             } else {
                 unsafe { TITLE_UNREADABLE = true };
                 quit_to_title(&mut fb, &font, frame);
@@ -3437,8 +3462,51 @@ fn main() {
             }
         }
 
+        // A title-picked card demo or title-song-end CD demo: load the single
+        // demo file and its snapshot, then enter playback with fresh clocks.
+        if unsafe { TITLE_DEMO } {
+            let cd = unsafe { TITLE_DEMO_CD };
+            let slot = unsafe { TITLE_DEMO_SLOT };
+            let index = unsafe { TITLE_DEMO_INDEX };
+            unsafe {
+                TITLE_DEMO = false;
+                TITLE_DEMO_CD = false;
+            }
+            let loaded = if cd {
+                demo_run::load_cd_demo(index, &mut player, &mut day, &mut fb, &font)
+            } else {
+                demo_run::load_card_demo(slot, &mut player, &mut day, &mut fb, &font)
+            };
+            if loaded.is_ok() {
+                frame = 0;
+                unsafe { SIM_TICK = 0 };
+                menu = 0;
+                portal_dwell = 0;
+                previous = ButtonState::NONE;
+                real_prev = poll_pad().buttons;
+                prev_vbl = interrupts::vblank_count();
+                game_clock = psx_tick::FixedClock::new(
+                    psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)
+                        .with_cap(MAX_CATCHUP as u16),
+                    prev_vbl.wrapping_add(1),
+                );
+            } else {
+                match loaded {
+                    Err(demo_run::LoadFailure::DiscRemoved) => {
+                        set_title_notice("DEMO STOPPED: INSERT GAME DISC")
+                    }
+                    Err(demo_run::LoadFailure::NoCard) => {
+                        set_title_notice("NO MEMORY CARD IN SLOT 1")
+                    }
+                    _ => set_title_notice("BAD DEMO"),
+                }
+                quit_to_title(&mut fb, &font, frame);
+                continue;
+            }
+        }
+
         // PLAY GAME or the world list may still be held after the title exits.
-        let mut confirm_held = previous.is_held(button::CROSS);
+        let mut menu_held = menu_tree::latch_buttons(previous);
         loop {
             // Stop any SFX voice whose sample has ended. Ahead of everything that
             // might start one, so a sound keyed this frame is not cut by the
@@ -3453,13 +3521,34 @@ fn main() {
             let dt = now_vbl.wrapping_sub(prev_vbl).max(1);
             prev_vbl = now_vbl;
             let fps = (60 / dt).min(99);
+            // Demo playback takes its sim_n from the recorded frame, never the
+            // wall clock; an exhausted stream ends the demo and returns to title.
+            let play_frame = if demo_run::playing() {
+                demo_run::next_playback_frame()
+            } else {
+                None
+            };
+            if demo_run::playing() && play_frame.is_none() {
+                break;
+            }
+            let rec_paused = demo_run::recording()
+                && (menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS);
             // Fixed-timestep count: every game-time system (player, mobs,
             // survival, world timers, fluids, particles, drops) advances this many
             // sim ticks this frame, one per elapsed vblank, so game time runs at
             // units::SIM_HZ whatever the frame rate. `lockstep` (A/B validation
             // builds only) runs one sim tick per poll, so two builds of different
             // speed reach identical state at every poll.
-            let sim_n = if cfg!(feature = "lockstep") {
+            let sim_n = if let Some(st) = play_frame {
+                st.sim_n as u32
+            } else if rec_paused {
+                // Recording is suspended while a pause page is open: the frame
+                // clock and input stream stay frozen and no catch-up accrues.
+                let now = interrupts::vblank_count();
+                game_clock.realign(now.wrapping_add(1));
+                game_clock.end_frame();
+                0
+            } else if cfg!(feature = "lockstep") {
                 1
             } else {
                 // Wait for a tick rather than invent one: a frame shorter than a
@@ -3484,6 +3573,46 @@ fn main() {
             let mut pad = state.buttons;
             let mut lstick = state.sticks.left_centered();
             let mut rstick = state.sticks.right_centered();
+            let mut rec_state: Option<demo::FrameState> = None;
+            if demo_run::playing() {
+                // Real pad is only for cancelling playback; gameplay receives the
+                // recorded buttons/sticks and sim_n.
+                let real_pad = pad;
+                if real_pad.pressed_since(
+                    real_prev,
+                    button::START | button::CROSS | button::CIRCLE,
+                ) {
+                    break;
+                }
+                real_prev = real_pad;
+                if demo_run::playing_cd() && frame % 20 == 0 && !music::disc_is_game() {
+                    set_title_notice("DEMO STOPPED: REINSERT GAME DISC");
+                    break;
+                }
+                if let Some(st) = play_frame {
+                    pad = ButtonState::from_bits(st.buttons);
+                    lstick = (st.sticks[0] as i16 - 128, st.sticks[1] as i16 - 128);
+                    rstick = (st.sticks[2] as i16 - 128, st.sticks[3] as i16 - 128);
+                    demo_run::apply_audio_at(frame);
+                }
+            } else if demo_run::recording() {
+                // Quantise sticks before feeding gameplay so recording and
+                // playback see identical bytes.
+                let lx = state.sticks.left_x & 0xFC;
+                let ly = state.sticks.left_y & 0xFC;
+                let rx = state.sticks.right_x & 0xFC;
+                let ry = state.sticks.right_y & 0xFC;
+                lstick = (lx as i16 - 128, ly as i16 - 128);
+                rstick = (rx as i16 - 128, ry as i16 - 128);
+                rec_state = Some(demo::FrameState::from_raw(
+                    pad.bits(),
+                    lx,
+                    ly,
+                    rx,
+                    ry,
+                    sim_n,
+                ));
+            }
             if save::busy() {
                 save_step(&mut pad, previous);
                 if menus::quit_ready() {
@@ -3495,6 +3624,18 @@ fn main() {
                     frame = frame.wrapping_add(1);
                     continue;
                 }
+            }
+            if demo_run::recording()
+                && menu == 0
+                && frame != 0
+                && frame % 30 == 0
+                && !music::disc_is_game()
+            {
+                menu = MENU_OPTIONS;
+                menu_sel = 0;
+                player.bob_amp = 0;
+                menus::open_pause();
+                unsafe { OPT_MSG = "GAME DISC REMOVED" };
             }
             let go = menu == 0 && pad.pressed_since(previous, button::SELECT);
             regions::step(&mut player, go, day, &mut fb, &font);
@@ -3545,18 +3686,32 @@ fn main() {
                 sfx::blip();
             }
             // START opens the options menu, and closes whatever menu is open
-            // (the death screen excepted -- only respawn leaves it).
-            if menu != MENU_DEAD && pad.pressed_since(previous, button::START) {
-                menu = if menu == 0 { MENU_OPTIONS } else { 0 };
-                menu_sel = 0;
-                if menu == MENU_OPTIONS {
-                    player.bob_amp = 0; // level the frozen world behind the pause menu
-                    menus::open_pause();
+            // (the death screen excepted -- only respawn leaves it). Playback
+            // blocks the pause tree entirely; during recording it only suspends
+            // and a missing game disc blocks resuming.
+            if menu != MENU_DEAD
+                && !demo_run::playing()
+                && pad.pressed_since(previous, button::START)
+            {
+                if menu != 0
+                    && matches!(menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS)
+                    && demo_run::recording()
+                    && !music::disc_is_game()
+                {
+                    unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                } else {
+                    menu = if menu == 0 { MENU_OPTIONS } else { 0 };
+                    menu_sel = 0;
+                    if menu == MENU_OPTIONS {
+                        player.bob_amp = 0; // level the frozen world behind the pause menu
+                        menus::open_pause();
+                    }
                 }
             }
 
-            // Capture menu ownership before a confirmation can close it.
-            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut confirm_held);
+            // Capture menu ownership before a confirmation or close can leak
+            // into the world on the same poll.
+            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut menu_held);
             if menu != 0 {
                 let n = match menu {
                     1 => 0,        // the crafting strip navigates itself (craft.rs)
@@ -3649,7 +3804,11 @@ fn main() {
                     } else if menu == MENU_OPTIONS {
                         // Up one level; from the first page, out of the menu.
                         if menus::back() {
-                            menu = 0;
+                            if demo_run::recording() && !music::disc_is_game() {
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            } else {
+                                menu = 0;
+                            }
                         }
                     } else {
                         menu = 0;
@@ -3665,7 +3824,13 @@ fn main() {
                         &font,
                     ) {
                         menus::Out::None => {}
-                        menus::Out::Close => menu = 0,
+                        menus::Out::Close => {
+                            if demo_run::recording() && !music::disc_is_game() {
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            } else {
+                                menu = 0;
+                            }
+                        }
                         menus::Out::Controls => menu = MENU_CONTROLS,
                         menus::Out::Cheats => {
                             menu = MENU_CHEAT;
@@ -3674,21 +3839,71 @@ fn main() {
                         menus::Out::ResetChunk => {
                             if reset_chunk_select(&mut player, &font, &mut fb) {
                                 menu = 0;
-                                previous = poll_pad().buttons;
+                                if demo_run::recording() {
+                                    previous = demo_run::prev_buttons();
+                                } else {
+                                    let now = poll_pad().buttons;
+                                    previous = now;
+                                    menu_held = menu_tree::latch_buttons(now);
+                                }
                             }
                         }
                         // A save made at the Void arrival point loads standing in
                         // the rebuilt return portal: be immune until you step
                         // out, as on arrival.
                         menus::Out::Loaded => portal_dwell = PORTAL_IMMUNE,
+                        menus::Out::RecordDemo => {
+                            if demo_run::start_recording_flow(
+                                &mut player,
+                                &mut day,
+                                &mut fb,
+                                &font,
+                            ) {
+                                menu = 0;
+                                menu_sel = 0;
+                                portal_dwell = 0;
+                                cast_t = 0;
+                                swing = 0;
+                                dig_t = 0;
+                                mine_active = false;
+                                mine_progress = 0;
+                                mine_cool = 0;
+                                frame = 0;
+                                unsafe { SIM_TICK = 0 };
+                                previous = ButtonState::NONE;
+                                menu_held = ButtonState::NONE;
+                                real_prev = poll_pad().buttons;
+                                prev_vbl = interrupts::vblank_count();
+                                game_clock = psx_tick::FixedClock::new(
+                                    psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)
+                                        .with_cap(MAX_CATCHUP as u16),
+                                    prev_vbl.wrapping_add(1),
+                                );
+                                continue;
+                            }
+                        }
+                        menus::Out::StopRecording => {
+                            if !demo_run::stop_screen(false, &mut fb, &font) {
+                                menu = 0;
+                                previous = poll_pad().buttons;
+                                real_prev = previous;
+                                menu_held = menu_tree::latch_buttons(previous);
+                            }
+                        }
                         menus::Out::Save => {
-                            // Put the saving screen up before the synchronous
-                            // edit compaction / payload pack can block the CPU.
-                            present_saving(&mut fb, &font);
-                            save::begin(&player, day);
-                            previous = pad;
-                            frame = frame.wrapping_add(1);
-                            continue;
+                            if demo_run::recording()
+                                && !demo_run::end_recording_for_card_action(&mut fb, &font)
+                            {
+                                previous = pad;
+                            } else {
+                                // Put the saving screen up before the synchronous
+                                // edit compaction / payload pack can block the CPU.
+                                present_saving(&mut fb, &font);
+                                save::begin(&player, day);
+                                previous = pad;
+                                frame = frame.wrapping_add(1);
+                                continue;
+                            }
                         }
                     }
                 } else if menu == MENU_CHEAT {
@@ -3809,6 +4024,23 @@ fn main() {
                 );
             }
             let paused = menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS;
+            // Record only gameplay frames: pause pages stay out of the input
+            // stream and freeze the frame clock (sim_n == 0).
+            let record_this_frame = demo_run::recording() && !paused && sim_n > 0;
+            if record_this_frame {
+                let full = demo_run::input_near_full()
+                    || match rec_state {
+                        Some(st) => !demo_run::record_frame(st),
+                        None => true,
+                    };
+                if full {
+                    let _ = demo_run::stop_screen(true, &mut fb, &font);
+                    previous = poll_pad().buttons;
+                    real_prev = previous;
+                    menu_held = menu_tree::latch_buttons(previous);
+                    continue;
+                }
+            }
             if !paused && menu != MENU_DEAD {
                 // In a GUI the pad drives the GUI, not the player.
                 let (spad, sprev, sl, sr) = if menu == 0 && !sleep::active() {
@@ -3911,6 +4143,9 @@ fn main() {
                 if !mode::time_locked() {
                     day += DAY_LEN - day % DAY_LEN;
                 }
+            }
+            if record_this_frame && demo_run::recording() {
+                demo_run::note_position(player.x, player.z, world::dimension());
             }
 
             if VISTA_VIEW {
@@ -4067,12 +4302,37 @@ fn main() {
                         }
                     } else if tb == JUKEBOX {
                         used = true;
-                        jukebox::open(&font, &mut fb);
-                        previous = poll_pad().buttons;
+                        // Playback suppresses the modal picker; recorded
+                        // jukebox commands were applied for this frame already.
+                        if !demo_run::playing() {
+                            jukebox::open(&font, &mut fb, frame);
+                            if demo_run::recording() {
+                                previous = demo_run::prev_buttons();
+                            } else {
+                                let now = poll_pad().buttons;
+                                previous = now;
+                                menu_held = menu_tree::latch_buttons(now);
+                            }
+                            if demo_run::recording() && !music::disc_is_game() {
+                                menu = MENU_OPTIONS;
+                                menu_sel = 0;
+                                player.bob_amp = 0;
+                                menus::open_pause();
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            }
+                        }
                     } else if bstate::is_sign(tb) {
                         used = true;
-                        sign::read(&font, &mut fb, bstate::sign_slot(tb));
-                        previous = poll_pad().buttons;
+                        if !demo_run::playing() {
+                            sign::read(&font, &mut fb, bstate::sign_slot(tb));
+                            if demo_run::recording() {
+                                previous = demo_run::prev_buttons();
+                            } else {
+                                let now = poll_pad().buttons;
+                                previous = now;
+                                menu_held = menu_tree::latch_buttons(now);
+                            }
+                        }
                     } else if bstate::is_bed(tb) {
                         used = true;
                         use_bed(pick.bx, pick.by, pick.bz, day);
@@ -4420,9 +4680,17 @@ fn main() {
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
                             } else if player.selected == SIGN {
-                                let b = get_block_i32(px, py, pz);
-                                sign::edit(&font, &mut fb, bstate::sign_slot(b));
-                                previous = poll_pad().buttons;
+                                if !demo_run::playing() {
+                                    let b = get_block_i32(px, py, pz);
+                                    sign::edit(&font, &mut fb, bstate::sign_slot(b));
+                                    if demo_run::recording() {
+                                        previous = demo_run::prev_buttons();
+                                    } else {
+                                        let now = poll_pad().buttons;
+                                        previous = now;
+                                        menu_held = menu_tree::latch_buttons(now);
+                                    }
+                                }
                             }
                         } else {
                             sfx::blip(); // nothing placed (empty stack or blocked cell)
@@ -4657,6 +4925,7 @@ fn main() {
                 cheat::draw_hud(&font, &player, fps);
             }
             draw_menu(&font, menu, menu_sel, chest_idx, player);
+            demo_run::draw_overlay(&font);
             ui_brightness();
             // Particles, the pick outline, the held item, rain, tints, the HUD and
             // any open menu all live in OT slot 0 -- the slot the DMA walker
@@ -4665,7 +4934,13 @@ fn main() {
             telemetry::stage_end(ST_R_TAIL);
             frame_present(&mut fb);
             previous = pad;
-            frame = frame.wrapping_add(1);
+            // Recording-pause frames neither advance the frame clock nor enter
+            // the input stream; playback always advances one recorded frame.
+            if !(demo_run::recording() && !record_this_frame) {
+                frame = frame.wrapping_add(1);
+            } else if demo_run::recording() && menu == 0 {
+                previous = demo_run::prev_buttons();
+            }
             if !mode::time_locked()
                 && !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS)
             {
@@ -4713,6 +4988,7 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
+    demo_run::reset_session();
     save::set_world(newworld::DEFAULT_REGIONS);
     mode::reset();
     clear_world_entities(); // drops, blast kick, TNT, blast queue
@@ -4810,6 +5086,8 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     music::enter_title();
     unsafe {
         TITLE_LOAD = false;
+        TITLE_DEMO = false;
+        TITLE_DEMO_CD = false;
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
@@ -4893,6 +5171,29 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         }
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;
+        // Title attract: when the title-selected song ends naturally, no card
+        // is open and nobody is pressing anything, pick a cached CD demo.
+        let title_ended = music::take_title_ended();
+        if title_ended
+            && !controls
+            && credits == 0
+            && !settings
+            && pad.bits() == 0
+            && music::cd_demo_count() != 0
+            && music::disc_is_game()
+        {
+            let count = music::cd_demo_count();
+            let idx = ((t.wrapping_mul(2_654_435_761) as usize)
+                ^ interrupts::vblank_count() as usize)
+                % count;
+            unsafe {
+                TITLE_DEMO = true;
+                TITLE_DEMO_CD = true;
+                TITLE_DEMO_INDEX = idx;
+            }
+            sfx::confirm();
+            return;
+        }
         if go && sel == 0 {
             unsafe {
                 TITLE_UNREADABLE = false;
@@ -4904,6 +5205,15 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                     unsafe {
                         TITLE_LOAD_SLOT = slot;
                         TITLE_LOAD = true;
+                    }
+                    sfx::confirm();
+                    return;
+                }
+                worldlist::Action::PlayDemo(slot) => {
+                    unsafe {
+                        TITLE_DEMO_SLOT = slot;
+                        TITLE_DEMO_CD = false;
+                        TITLE_DEMO = true;
                     }
                     sfx::confirm();
                     return;
@@ -5015,7 +5325,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 128, "CONTROLS", sel == 1, true);
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
-            if sel == 0 && unsafe { TITLE_UNREADABLE } {
+            if unsafe { TITLE_NOTICE_T > 0 } {
+                text_now(font, 108, 184, unsafe { TITLE_NOTICE }, (0xFF, 0xB8, 0x68));
+            } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
             }
             music::draw_disc_notice(font, 200);
@@ -5025,6 +5337,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
+        unsafe {
+            if TITLE_NOTICE_T > 0 {
+                TITLE_NOTICE_T -= 1;
+            }
+        }
         t = t.wrapping_add(1);
     }
 }
@@ -5250,6 +5567,9 @@ fn load_shared_settings() {
 }
 
 fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
+    if demo_run::playing() {
+        return;
+    }
     unsafe {
         SETTINGS_PROFILE.move_deadzone = SET_MOVE_DZ as u8;
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
@@ -6148,6 +6468,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
             }
             OPT_MSG = match &o {
                 save::Outcome::Saved => "SAVED",
+                save::Outcome::DemoSaved => "DEMO SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
                 save::Outcome::NoCard => "NO MEMORY CARD IN SLOT 1",
                 save::Outcome::CardChanged => CARD_CHANGED,
@@ -6525,6 +6846,95 @@ fn reset_chunks_now(
     }
 }
 
+/// Rebuild the live world from an already-parsed save payload (card load or
+/// demo snapshot restore): reload the ring on the seed, restore clocks,
+/// weather, containers/edits already parsed into the globals, and recentre.
+#[inline(never)]
+#[optimize(size)]
+fn restore_world_state(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+    dim: u8,
+    meta: &save::WorldMeta,
+) {
+    mode::apply_flags(meta.flags);
+    player.fly = false;
+    player.fly_tap = 0;
+    // Transient player fields not in the VOXS snapshot: deterministic cold
+    // values for both recording start and playback.
+    player.pitch = 0;
+    player.pitch_frac = 0;
+    player.yaw_frac = 0;
+    player.x_frac = 0;
+    player.z_frac = 0;
+    player.vy = 0;
+    player.vy_frac = 0;
+    player.on_ground = true;
+    player.fall_peak = player.y;
+    player.air = MAX_AIR;
+    player.burn = 0;
+    player.hurt_cd = 0;
+    player.last_hurt = 0;
+    player.hazard_t = 0;
+    player.regen_tick = 0;
+    player.heal_frac = 0;
+    player.sprinting = false;
+    player.sneaking = false;
+    player.sprint_latch = false;
+    player.was_fwd = false;
+    player.sprint_tap = 0;
+    player.attack_t = 0;
+    player.bob = 0;
+    player.bob_amp = 0;
+    player.hurt_tilt = 0;
+    player.eff_speed = 0;
+    player.eff_strength = 0;
+    player.eff_regen = 0;
+    player.eff_fire = 0;
+    let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
+    mob::reset();
+    clear_world_entities();
+    world::reload(dim, meta.seed, bx, bz, |done, total| {
+        draw_loading(fb, font, done, total)
+    });
+    finish_loading(fb, font);
+    let (wbx, wbz) = if SPAWN_GREEN {
+        world::pick_spawn(SPAWN_BX, SPAWN_BZ)
+    } else {
+        (SPAWN_BX, SPAWN_BZ)
+    };
+    let (rx, rz) = meta.respawn.unwrap_or((wbx, wbz));
+    unsafe {
+        WORLD_BX = wbx;
+        WORLD_BZ = wbz;
+        RESPAWN_BX = rx;
+        RESPAWN_BZ = rz;
+    }
+    *day = meta.day;
+    weather::restore(meta.weather);
+    regrow_from_edits();
+    world::recenter(bx, bz);
+    if dim == world::DIM_VOID {
+        build_return_portal(0, world::surface_y(0, 0), 0);
+    } else if dim == world::DIM_INFERNO {
+        let by = world_to_block_y(player.y);
+        if !portal_near(bx, by, bz) {
+            build_return_portal(bx, by, bz);
+        }
+    }
+    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+    clear_last_death();
+    unsafe {
+        SNEAK_LATCH = false;
+        WORLD_DIRTY = false;
+    }
+    unstuck_player(player);
+    player.vy = 0;
+    player.fall_peak = player.y;
+}
+
 /// Load the card save and put the world in the state it describes: the
 /// dimension it was saved in (a loading screen when that differs from this
 /// one), then its edits, raw-set with the touched chunks remeshed, then the
@@ -6541,73 +6951,14 @@ fn load_game(
 ) -> Result<(), save::LoadError> {
     settle_gpu();
     music::jukebox_stop();
-    // Put the loading screen on the display before the card read and the
-    // edit-store unpack, which can take a while on a large boxed save.
     loading::set_kind(loading::Kind::Load);
     present_loading(fb, font, 0, 1);
     let mut failure = save::LoadError::Missing;
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
     };
-    mode::apply_flags(meta.flags);
-    player.fly = false;
-    player.fly_tap = 0;
-    let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
-    // Always rebuild the ring on the save's seed: the loaded edit log is the
-    // world now. The session's mobs, drops and fuses go with the old one.
-    mob::reset();
-    clear_world_entities();
-    world::reload(dim, meta.seed, bx, bz, |done, total| {
-        draw_loading(fb, font, done, total)
-    });
-    finish_loading(fb, font);
-    // The world spawn follows the seed (it is picked from the terrain noise
-    // alone), so a save made on another seed than this session's gets its
-    // own. A save from before respawn points were kept respawns there, as a
-    // Java world with no bed set does.
-    let (wbx, wbz) = if SPAWN_GREEN {
-        world::pick_spawn(SPAWN_BX, SPAWN_BZ)
-    } else {
-        (SPAWN_BX, SPAWN_BZ)
-    };
-    let (rx, rz) = meta.respawn.unwrap_or((wbx, wbz));
-    unsafe {
-        WORLD_BX = wbx;
-        WORLD_BZ = wbz;
-        RESPAWN_BX = rx;
-        RESPAWN_BZ = rz;
-    }
-    *day = meta.day;
-    weather::restore(meta.weather);
-    // The reload already stamped every loaded chunk from EDITS; re-running
-    // save::apply_edits() here remeshed the whole ring a second time and was
-    // the long freeze after the loading bar finished.
-    regrow_from_edits();
-    world::recenter(bx, bz);
-    // Set the Void up as a portal arrival does: its return portal on the
-    // island's centre (saves before return portals were logged edits do not
-    // have it), then the dragon, unless it is slain. In the Inferno an older
-    // save has no return portal either, and its arrival point is unknown: if
-    // no portal stands near, build one where the player stands. Either way
-    // the way home is there.
-    if dim == world::DIM_VOID {
-        build_return_portal(0, world::surface_y(0, 0), 0);
-    } else if dim == world::DIM_INFERNO {
-        let by = world_to_block_y(player.y);
-        if !portal_near(bx, by, bz) {
-            build_return_portal(bx, by, bz);
-        }
-    }
-    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
-    clear_last_death();
+    restore_world_state(player, day, fb, font, dim, &meta);
     worldlist::note_world(slot);
-    unsafe {
-        SNEAK_LATCH = false;
-        WORLD_DIRTY = false;
-    }
-    unstuck_player(player);
-    player.vy = 0;
-    player.fall_peak = player.y;
     Ok(())
 }
 
@@ -9055,6 +9406,7 @@ fn plant_tile(blk: u8) -> u8 {
 /// quads per cell with a transparent (texel-0) background. Runs after the world
 /// pass (so it resets TR = 0) and before OT.submit, so terrain occludes plants.
 #[inline(never)]
+#[optimize(speed)]
 fn render_plants(cam: &Camera) {
     if !CROSS_PLANTS {
         return;
@@ -9136,14 +9488,15 @@ fn render_plants(cam: &Camera) {
         let (y0, y1) = (wy, wy + BLOCK);
         let (z0, z1) = (wz, wz + BLOCK);
         // Two vertical quads on the cell diagonals. Corner order
-        // (top-left, top-right, bottom-left, bottom-right) matches the UVs below.
-        let crosses = [
-            [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)], // '\' diagonal
-            [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)], // '/' diagonal
-        ];
+        // (top-left, top-right, bottom-left, bottom-right) matches the UVs.
         let mut c = 0;
         while c < ncross {
-            let Some(p) = project_quad_gte(cam, &crosses[c]) else {
+            let verts = if c == 0 {
+                [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)]
+            } else {
+                [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)]
+            };
+            let Some(p) = project_quad_gte(cam, &verts) else {
                 c += 1;
                 continue;
             };
@@ -9508,6 +9861,7 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
 /// One textured world quad into the plant pool and the OT, `bias` units nearer
 /// than its own depth (decals lie on a surface that sorts about as deep).
 #[inline(never)]
+#[optimize(speed)]
 fn push_world_quad(
     cam: &Camera,
     verts: &[(i32, i32, i32); 4],
@@ -9526,11 +9880,13 @@ fn push_world_quad(
     if depth <= 0 || depth >= FAR_Z {
         return;
     }
-    let bt = unsafe { BLOCK_TEX };
     let (tux, tuy) = tex::tile_uv(tile);
-    let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
-    let mat =
-        TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint).with_texture_window(win);
+    let mat = {
+        let bt = unsafe { BLOCK_TEX };
+        TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint).with_texture_window(
+            TextureWindow::power_of_two_tile(tux, tuy, 16, 16),
+        )
+    };
     let packet = QuadTexturedMaterial::with_material(
         [
             (q[0].x, q[0].y),
@@ -9557,6 +9913,7 @@ fn push_world_quad(
 /// tinted from dark red (no power) to bright red (15) as Java does; a step up
 /// climbs the side of the block it stands against.
 #[inline(never)]
+#[optimize(size)]
 fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
     let (bx, by, bz) = (
         world_to_block_x(wx),
@@ -9576,7 +9933,6 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
     let y = wy + 1;
     let (x0, x1, z0, z1) = (wx, wx + BLOCK, wz, wz + BLOCK);
     let (mx, mz) = (wx + BLOCK / 2, wz + BLOCK / 2);
-    let lone = links == [0; 4];
     push_world_quad(
         cam,
         &[(x0, y, z0), (x1, y, z0), (x0, y, z1), (x1, y, z1)],
@@ -9635,7 +9991,6 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
         }
         d += 1;
     }
-    let _ = lone;
 }
 
 // ---- Particles: short-lived debris on block break and explosions ----
@@ -11461,14 +11816,18 @@ fn emit_face(
 /// whole face, which punches a gap in terrain you are standing against.
 ///
 /// `None` when every corner is at/behind the eye: there is nothing to draw.
-fn clip_quad_near(cam: &Camera, d: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
+fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
     let mut cx4 = [0i32; 4];
     let mut cy4 = [0i32; 4];
     let mut cz4 = [0i32; 4];
     let mut front: Option<usize> = None;
     let mut i = 0;
     while i < 4 {
-        let (dx, dy, dz) = d[i];
+        let (dx, dy, dz) = (
+            verts[i].0 - cam.x,
+            verts[i].1 - cam.y,
+            verts[i].2 - cam.z,
+        );
         let x1 = ((dx * cam.cy) - (dz * cam.sy)) >> 12;
         let z1 = ((dx * cam.sy) + (dz * cam.cy)) >> 12;
         cx4[i] = x1;
@@ -11487,8 +11846,9 @@ fn clip_quad_near(cam: &Camera, d: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
         if z < NEAR_Z {
             let num = NEAR_Z - z;
             let den = cz4[f] - z; // > 0: cz4[f] >= NEAR_Z > z
-            x += (cx4[f] - x) * num / den;
-            y += (cy4[f] - y) * num / den;
+            // SAFETY: den > 0 and the numerator difference stays in range.
+            x += (cx4[f] - x) * unsafe { core::intrinsics::unchecked_div(num, den) };
+            y += (cy4[f] - y) * unsafe { core::intrinsics::unchecked_div(num, den) };
             z = NEAR_Z;
         }
         let zc = if z > FAR_Z { FAR_Z } else { z };
@@ -11710,16 +12070,11 @@ fn project_quad_gte(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj;
 /// eye) and the USE_GTE=false A/B route. Deliberately NOT inlined so the hot
 /// GTE path stays small enough to live inside emit_face.
 #[inline(never)]
+#[optimize(speed)]
 fn project_quad_sw(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
     #[cfg(feature = "emulator-telemetry")]
     telemetry::counter(62, 1);
-    let d = [
-        (verts[0].0 - cam.x, verts[0].1 - cam.y, verts[0].2 - cam.z),
-        (verts[1].0 - cam.x, verts[1].1 - cam.y, verts[1].2 - cam.z),
-        (verts[2].0 - cam.x, verts[2].1 - cam.y, verts[2].2 - cam.z),
-        (verts[3].0 - cam.x, verts[3].1 - cam.y, verts[3].2 - cam.z),
-    ];
-    clip_quad_near(cam, &d)
+    clip_quad_near(cam, verts)
 }
 
 fn project_world(cam: &Camera, p: (i32, i32, i32)) -> Option<Proj> {
@@ -11775,8 +12130,8 @@ fn project_dir(cam: &Camera, dx: i32, dy: i32, dz: i32) -> Option<(i16, i16, i32
     let z1 = (dx * cam.sy + dz * cam.cy) >> 12;
     let y2 = (dy * cam.cp - z1 * cam.sp) >> 12;
     let z2 = (dy * cam.sp + z1 * cam.cp) >> 12;
-    if z2 < 320 {
-        return None; // behind the eye, or within ~85deg of the view edge
+    if z2 <= 0 {
+        return None; // behind the eye
     }
     let sx = CX as i32 + x1 * PROJ_H / z2;
     let sy = CY as i32 - y2 * PROJ_H / z2;
@@ -11997,11 +12352,16 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
     // Anchor the pale haze to the REAL horizon line instead of the bottom of the
     // screen. Looking level, the old gradient spent three quarters of its range
     // on rows the terrain covers, so the visible skyline was nearly pure zenith
-    // and met the ground with no haze at all.
-    let hy = if cam.cp.abs() > 64 {
-        (CY as i32 + cam.sp * PROJ_H / cam.cp).clamp(-200, 440)
+    // and met the ground with no haze at all. Looking straight up or down has
+    // no horizon on screen: send the line off past the view (the old fallback
+    // pinned it at mid-screen, painting ground haze below it and cutting the
+    // sun and moon in half).
+    let hy = if cam.cp > 32 {
+        (CY as i32 + cam.sp * PROJ_H / cam.cp).clamp(-2048, 2048)
+    } else if cam.sp > 0 {
+        2048
     } else {
-        CY as i32
+        -2048
     };
 
     // Sun azimuth: the disc always sits in the x=0 plane, so its horizontal
@@ -12040,12 +12400,6 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
             ((a.2 as u16 + b.2 as u16) / 2) as u8,
         )
     };
-    let rows: [i16; 4] = [
-        0,
-        (hy / 2).clamp(0, h as i32) as i16,
-        hy.clamp(0, h as i32) as i16,
-        h,
-    ];
     // BELOW the horizon line the sky is GROUND HAZE, not more horizon blue.
     // Terrain covers most of that region, but not all of it: a sightline
     // grazing a dune crest onto ground beyond FAR_Z reveals whatever is
@@ -12058,10 +12412,43 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
     // slivers sit in that range or below, so they land on the haze itself,
     // which is within a few percent of the sunlit sand beside them.
     let haze = ground_haze(light);
+    // Colour of the sky gradient at screen row `y` for one horizon column.
+    // Evaluated at the clipped band edges (not just at the clamped stops), so
+    // when the true horizon is off-screen the visible rows stay on the proper
+    // zenith→mid or col→haze slope instead of jumping to the clamped stop.
+    let sky_at = |y: i32, c: (u8, u8, u8)| -> (u8, u8, u8) {
+        let m = mid(zenith, c);
+        if y >= hy + 14 {
+            haze
+        } else if y >= hy {
+            let t = (y - hy).clamp(0, 14);
+            (
+                lerp_u8(c.0 as i32, haze.0 as i32, t, 14),
+                lerp_u8(c.1 as i32, haze.1 as i32, t, 14),
+                lerp_u8(c.2 as i32, haze.2 as i32, t, 14),
+            )
+        } else if y >= hy / 2 {
+            let den = (hy - hy / 2).max(1);
+            let t = (y - hy / 2).clamp(0, den);
+            (
+                lerp_u8(m.0 as i32, c.0 as i32, t, den),
+                lerp_u8(m.1 as i32, c.1 as i32, t, den),
+                lerp_u8(m.2 as i32, c.2 as i32, t, den),
+            )
+        } else {
+            let den = (hy / 2).max(1);
+            let t = y.clamp(0, den);
+            (
+                lerp_u8(zenith.0 as i32, m.0 as i32, t, den),
+                lerp_u8(zenith.1 as i32, m.1 as i32, t, den),
+                lerp_u8(zenith.2 as i32, m.2 as i32, t, den),
+            )
+        }
+    };
     let rows: [i16; 5] = [
-        rows[0],
-        rows[1],
-        rows[2],
+        0,
+        (hy / 2).clamp(0, h as i32) as i16,
+        hy.clamp(0, h as i32) as i16,
         (hy + 14).clamp(0, h as i32) as i16,
         h,
     ];
@@ -12076,30 +12463,10 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
         while c < SKY_COLS {
             let x0 = (c as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
             let x1 = ((c + 1) as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
-            // Per-row colour: zenith at the top, the column's (possibly warmed)
-            // horizon colour at the skyline, ground haze below it.
-            let top = match r {
-                0 => zenith,
-                1 => mid(zenith, col[c]),
-                2 => col[c],
-                _ => haze,
-            };
-            let topr = match r {
-                0 => zenith,
-                1 => mid(zenith, col[c + 1]),
-                2 => col[c + 1],
-                _ => haze,
-            };
-            let bot = match r {
-                0 => mid(zenith, col[c]),
-                1 => col[c],
-                _ => haze,
-            };
-            let botr = match r {
-                0 => mid(zenith, col[c + 1]),
-                1 => col[c + 1],
-                _ => haze,
-            };
+            let top = sky_at(y0 as i32, col[c]);
+            let topr = sky_at(y0 as i32, col[c + 1]);
+            let bot = sky_at(y1 as i32, col[c]);
+            let botr = sky_at(y1 as i32, col[c + 1]);
             ui_tri_gouraud([(x0, y0), (x1, y0), (x0, y1)], [top, topr, bot]);
             ui_tri_gouraud([(x1, y0), (x0, y1), (x1, y1)], [topr, bot, botr]);
             c += 1;
@@ -13452,13 +13819,13 @@ fn rect(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
 // widgets from `widgets.png`: a black outline, a light top/left bevel, a dark
 // bottom/right bevel, and a two-tone grey face that goes lighter on hover.
 
-/// Row geometry shared by every menu. 8px glyphs on a 16px pitch leaves 2px of
-/// air between buttons.
-const MENU_ROW_H: usize = 16;
+/// Row geometry shared by every menu. 8px glyphs on a 13px button with a 14px
+/// pitch leaves 1px of air while fitting the eight-row pause page.
+const MENU_ROW_H: usize = 14;
 const MENU_ROWS_Y: i16 = 44;
 const MENU_BTN_X: i16 = 34;
 const MENU_BTN_W: i16 = 252;
-const MENU_BTN_H: i16 = 14;
+const MENU_BTN_H: i16 = 13;
 /// Text inset: past the outline and bevel, with room to breathe.
 const MENU_TEXT_X: i16 = MENU_BTN_X + 8;
 /// Scroll marker, clear of the button's right edge.

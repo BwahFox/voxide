@@ -1,8 +1,28 @@
-# Demo system — recording and attract playback (PS1 design)
+# Demo system — recording and attract playback (PS1)
 
-Status: design proposal, not implemented. This is the recommended shape for the
-demo system on the PS1 build. It fits the existing 0.8.1 engine, keeps VOXS v24
-and the memory-card layout unchanged, and needs no new large static buffer.
+Status: implemented in 0.9.0 on `exp/demo-system-0.9.0`. The format, guards,
+card writes, pruning, CD attract path and host builder below are live; VOXS v24
+and the memory-card layout are unchanged and no new large static buffer is
+used.
+
+Implementation notes (0.9.0):
+
+- `game/src/demo.rs` holds the pure core (VXDM header/checksum, event-RLE
+  encoder/decoder with quantised sticks and recorded `sim_n`, audio table,
+  block budget, visited-chunk bitset), included by both PS1 and host tools.
+- `game/src/demo_run.rs` holds the PS1 glue (record/play state, snapshot
+  restore over the shared loader, stop/block-budget screens, card/CD loaders,
+  overlay). `game/src/save.rs` has the hidden demo names, `save::demos`,
+  `plan_demo` staged writes, `serialize_into`/`load_payload` and
+  `prune_payload_in_place`; `edits.rs` has in-place packed edit pruning.
+- `tools/voxide-tools/src/bin/make-demo.rs` builds `DEMO*.VXD` from a packed
+  VOXS snapshot and a PXITAPE1/PXITAPE2 tape (validating the snapshot and
+  tape); `assets/demos/DEMO1.VXD` is the committed small flat-world attract
+  demo, packaged by `make pack` with `--file`.
+- `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
+  `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
+- The release build uses `opt-level = 2`; the shipping PGO link has 39,000 B
+  free RAM (see `LIMITS.md`).
 
 ## Summary
 

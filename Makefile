@@ -147,6 +147,7 @@ pack:
 		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
+		$(foreach demo,$(sort $(wildcard $(ROOT)/assets/demos/DEMO*.VXD)),--file "$(demo)") \
 		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)")
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).

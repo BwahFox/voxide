@@ -94,6 +94,9 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
   back without leaving the title screen.
+- **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
+  list them, play one with Cross or delete it with Square. Recorded demos use
+  one hidden card file each (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`).
 
 ## Build
 
@@ -196,7 +199,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
 - L3 or double-tap forward: sprint (drops when forward stops; TOGGLE SPRINT
   turns L3 into a toggle)
 - Start: the game menu -- BACK TO GAME, OPTIONS..., CONTROLS (every button on
-  a two-page card), SAVE WORLD, LOAD WORLD and SAVE AND QUIT TO TITLE.
+  a two-page card), SAVE WORLD, RECORD DEMO, LOAD WORLD and SAVE AND QUIT TO
+  TITLE.
   OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
   view bobbing, show coordinates), MUSIC & SOUNDS (music and SFX volumes),
   STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone)
@@ -256,6 +260,28 @@ keeps running from RAM and swaps back the same way for the soundtrack or a
 restart. Audio CDs show numbered tracks, not song names. The soundtrack list
 is hidden unless the game disc is in the drive (with an audio CD inserted only
 its tracks are listed, and with no disc the picker says `INSERT DISC`).
+
+### Demos
+
+Press Start and choose RECORD DEMO to record a deterministic input replay. The
+game requires the game disc and a formatted card, then asks how many card
+blocks (1 to 4) the demo may use; Cross starts from a clean reload of the
+current world (behind `PREPARING DEMO`) and shows a small `REC` label. While
+recording, Start opens the menu with the take suspended and the row changes to
+STOP RECORDING..., which offers resume, save or discard. Saving prunes the
+starting snapshot to the chunks the take visited and writes one hidden
+`BESLES-00000VXDEMO01..99` card file. If the game disc is removed, recording
+pauses with `GAME DISC REMOVED` until the disc returns or the take is saved or
+discarded. The jukebox only offers built-in soundtrack pieces during recording
+and replays the chosen play/stop actions; audio CDs are blocked.
+
+Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
+demo, Square deletes it after confirmation, Circle backs out. Playback shows a
+small `DEMO` label, disables all card writes/saves, formatting and pause/exit
+menus, and ends normally or on a real Start/Cross/Circle press by returning to
+the title without saving. If the disc holds `DEMO1.VXD` through `DEMO8.VXD`
+in its root, a random one may play as title attract after the title song ends
+behind `Loading world from CD...` and `Do not remove the CD from the drive!`.
 
 ### Signs
 
@@ -359,6 +385,17 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**0.9.0**: demo recording and playback -- record from the pause menu with a
+1..4 block card budget, hidden `BESLES-00000VXDEMO01..99` single files with
+input/audio/pruned VOXS snapshot, Triangle DEMOS list with play/delete, CD
+`DEMO*.VXD` title attract with CD loading/removal warnings, and full playback
+sandboxing. Snow now spreads to open dirt like grass; closing a menu no
+longer leaks the closing button into the world (closing a chest no longer
+sneaks); and looking straight up keeps a clean sky dome instead of painting
+ground haze across the lower half and clipping the sun/moon. PS1 release uses
+`opt-level = 2`; shipping link: **39,000 B free RAM** (updated after the sky
+fix; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,

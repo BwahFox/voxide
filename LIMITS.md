@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.8.1 (2026-12-23).
+can fill up has a stated behaviour when it does. Numbers are as of 0.9.0 (2026-12-23).
 
 ## RAM
 
@@ -23,6 +23,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
 | 0.8.0 (Sky Islands, ores, cheats, v24 ribbons, size pass) | 9,656 B |
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
+| 0.9.0 (demo system, snow spread, menu button latch, opt-level 2 size pass) | 39,000 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -38,6 +39,15 @@ extra store RAM), leaving 9,144 B free in 0.7.2, 9,656 B in 0.8.0 and 9,560 B in
 pocket carve, leaving 19,752 B free. The lab discs (block-lab and friends) overflow `.bss`
 with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
 shipped.
+
+0.9.0 adds the demo system without a new large buffer: recording/playback use the existing
+`save::BUF` (`32,560 B`) and the idle `save::JOB` scratch, with `save::JOB`'s first 32 B
+left intact so `busy()` stays false while recording; the only new static state is the
+256 B visited-chunk bitset plus small encoder/decoder/loader fields. A single demo file is
+at most 4 card blocks (`payload_capacity(4)` = 32,496 B), matching the `BUF` practical
+ceiling (`VXDM` header 40 B + up to 256 B audio + input + pruned snapshot). Release
+codegen moved to `opt-level = 2` to pay for the demo/menu code and the refreshed PGO
+layout leaves 39,000 B free in the shipping link.
 
 ## World edits
 

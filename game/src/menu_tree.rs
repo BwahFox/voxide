@@ -35,6 +35,9 @@ pub enum Kind {
     Resume,
     Controls,
     SaveWorld,
+    /// Start recording a demo (or open the stop-recording screen while one is
+    /// active; menus.rs swaps the label).
+    RecordDemo,
     LoadWorld,
     /// Save the world, then back to the title screen.
     SaveQuit,
@@ -93,12 +96,13 @@ pub const S_SPRINT_TOGGLE: usize = 14;
 /// Toggle sneak: Circle flips sneak on/off instead of holding it.
 pub const S_SNEAK_TOGGLE: usize = 15;
 
-const PAUSE: [Row; 7] = [
+const PAUSE: [Row; 8] = [
     row("BACK TO GAME", Kind::Resume),
     row("OPTIONS...", Kind::Go(Page::Options)),
     row("DIFFICULTY", Kind::Difficulty),
     row("CONTROLS", Kind::Controls),
     row("SAVE WORLD", Kind::SaveWorld),
+    row("RECORD DEMO", Kind::RecordDemo),
     row("LOAD WORLD", Kind::LoadWorld),
     apart("SAVE AND QUIT TO TITLE", Kind::SaveQuit),
 ];
@@ -218,19 +222,36 @@ pub fn during_save(previous: psx_pad::ButtonState) -> psx_pad::ButtonState {
     psx_pad::ButtonState::from_bits(previous.bits() & !(button::UP | button::DOWN))
 }
 
-/// A menu owns its Cross press through release. Suppressing only the edge
-/// would still trigger held jump, swimming or flight on the first world tick.
+/// Action buttons a menu owns through release: the button that confirms or
+/// closes a menu must not also jump (Cross), sneak/close (Circle), toggle
+/// pause (Start) or toggle crafting (Square) on the world immediately after.
+const MENU_OWNED: u16 = {
+    use psx_pad::button;
+    button::CROSS | button::CIRCLE | button::START | button::SQUARE
+};
+
+/// Seed the menu-owned button latch from a pad poll that was part of a menu
+/// (a title press, a modal return).
+#[inline(always)]
+pub fn latch_buttons(pad: psx_pad::ButtonState) -> psx_pad::ButtonState {
+    use psx_pad::ButtonState;
+    ButtonState::from_bits(pad.bits() & MENU_OWNED)
+}
+
+/// A menu owns its action buttons through release. Suppressing only the edge
+/// would still trigger held jump, sneak, pause or craft on the next world tick.
 #[inline(always)]
 pub fn world_pad(
     pad: psx_pad::ButtonState,
     menu_poll: bool,
-    confirm_held: &mut bool,
+    menu_held: &mut psx_pad::ButtonState,
 ) -> psx_pad::ButtonState {
-    use psx_pad::{button, ButtonState};
-    *confirm_held = (*confirm_held || menu_poll) && pad.is_held(button::CROSS);
-    if *confirm_held {
-        ButtonState::from_bits(pad.bits() & !button::CROSS)
-    } else {
-        pad
+    use psx_pad::ButtonState;
+    let mut held = menu_held.bits();
+    if menu_poll {
+        held |= pad.bits() & MENU_OWNED;
     }
+    held &= pad.bits(); // release lets the next real press through
+    *menu_held = ButtonState::from_bits(held);
+    ButtonState::from_bits(pad.bits() & !held)
 }

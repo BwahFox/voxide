@@ -1,0 +1,875 @@
+//! PS1 demo glue: recording/playback state over the shared `save::BUF` and
+//! idle `save::JOB` scratch, snapshot restore/prune, block-budget prompt,
+//! recording stop screen, and card/CD demo loading. The pure format/codec
+//! lives in `demo.rs`.
+
+use crate::demo::{
+    self, AudioEvent, Decoder, DecodeStep, Encoder, FrameState, Header, HEADER_LEN, AUDIO_CAP,
+    AUDIO_REC, MAX_BLOCKS,
+};
+use crate::*;
+
+const IDLE: u8 = 0;
+const RECORDING: u8 = 1;
+const PLAYING: u8 = 2;
+
+static mut STATE: u8 = IDLE;
+static mut INPUT_CAP: usize = 0;
+static mut INPUT_LEN: usize = 0;
+static mut AUDIO_LEN: usize = 0;
+static mut FRAME_COUNT: u32 = 0;
+static mut SIM_TICKS: u32 = 0;
+static mut CHOSEN_BLOCKS: u8 = 1;
+static mut SNAPSHOT_LEN: usize = 0;
+static mut VISITED: [u8; demo::VISITED_BYTES] = [0; demo::VISITED_BYTES];
+static mut ENC: Encoder = Encoder::new();
+static mut FULL: bool = false;
+static mut LAST_DIM: u8 = 0xFF;
+static mut LAST_CX: i32 = i32::MAX;
+static mut LAST_CZ: i32 = i32::MAX;
+
+static mut DEC: Decoder = Decoder::new(0, 0);
+static mut PLAY_INPUT_LEN: usize = 0;
+static mut PLAY_AUDIO_OFF: usize = 0;
+static mut PLAY_AUDIO_LEN: usize = 0;
+static mut PLAY_AUDIO_POS: usize = 0;
+static mut PLAY_CD: bool = false;
+
+pub(crate) fn recording() -> bool {
+    unsafe { STATE == RECORDING }
+}
+
+pub(crate) fn playing() -> bool {
+    unsafe { STATE == PLAYING }
+}
+
+pub(crate) fn playing_cd() -> bool {
+    unsafe { STATE == PLAYING && PLAY_CD }
+}
+
+pub(crate) fn input_used() -> usize {
+    unsafe { INPUT_LEN }
+}
+
+pub(crate) fn input_cap() -> usize {
+    unsafe { INPUT_CAP }
+}
+
+pub(crate) fn input_near_full() -> bool {
+    unsafe { STATE == RECORDING && (INPUT_CAP - INPUT_LEN) < 16 }
+}
+
+/// Buttons of the last recorded event state (the encoder's baseline), so a
+/// modal that is not part of the recorded stream cannot leak its pad into the
+/// next gameplay frame's edge detector.
+pub(crate) fn prev_buttons() -> ButtonState {
+    ButtonState::from_bits(unsafe { ENC.prev.buttons })
+}
+
+pub(crate) fn frames() -> u32 {
+    unsafe { FRAME_COUNT }
+}
+
+pub(crate) fn sim_ticks() -> u32 {
+    unsafe { SIM_TICKS }
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset_session() {
+    unsafe {
+        STATE = IDLE;
+        INPUT_CAP = 0;
+        INPUT_LEN = 0;
+        AUDIO_LEN = 0;
+        FRAME_COUNT = 0;
+        SIM_TICKS = 0;
+        CHOSEN_BLOCKS = 1;
+        SNAPSHOT_LEN = 0;
+        VISITED = [0; demo::VISITED_BYTES];
+        ENC = Encoder::new();
+        FULL = false;
+        LAST_DIM = 0xFF;
+        LAST_CX = i32::MAX;
+        LAST_CZ = i32::MAX;
+        DEC = Decoder::new(0, 0);
+        PLAY_INPUT_LEN = 0;
+        PLAY_AUDIO_OFF = 0;
+        PLAY_AUDIO_LEN = 0;
+        PLAY_AUDIO_POS = 0;
+        PLAY_CD = false;
+    }
+    if !save::busy() {
+        save::reset_demo_scratch();
+    }
+}
+
+/// Start recording with the full snapshot already serialized into JOB
+/// scratch. Reserves the BUF layout and marks the starting loaded ring.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn begin_recording(player: &Player, snapshot_len: usize, blocks: u8) -> bool {
+    if save::busy() || playing() || blocks == 0 || blocks as usize > MAX_BLOCKS {
+        return false;
+    }
+    let Some(cap) = demo::input_cap(blocks as usize, snapshot_len) else {
+        return false;
+    };
+    let total = HEADER_LEN + cap + AUDIO_CAP + snapshot_len;
+    if total > demo::payload_capacity(blocks as usize)
+        || total > save::card_buf().len()
+        || snapshot_len > save::demo_snapshot_scratch().len()
+    {
+        return false;
+    }
+    unsafe {
+        STATE = RECORDING;
+        INPUT_CAP = cap;
+        INPUT_LEN = 0;
+        AUDIO_LEN = 0;
+        FRAME_COUNT = 0;
+        SIM_TICKS = 0;
+        CHOSEN_BLOCKS = blocks;
+        SNAPSHOT_LEN = snapshot_len;
+        ENC = Encoder::new();
+        FULL = false;
+        VISITED = [0; demo::VISITED_BYTES];
+        LAST_DIM = 0xFF;
+        LAST_CX = i32::MAX;
+        LAST_CZ = i32::MAX;
+        DEC = Decoder::new(0, 0);
+        PLAY_CD = false;
+    }
+    note_position(player.x, player.z, world::dimension());
+    true
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn record_frame(state: FrameState) -> bool {
+    if !recording() || unsafe { FULL } {
+        return false;
+    }
+    let buf = save::card_buf();
+    let cap = unsafe { INPUT_CAP };
+    let out = &mut buf[HEADER_LEN..HEADER_LEN + cap];
+    let enc = unsafe { &mut *core::ptr::addr_of_mut!(ENC) };
+    if !enc.push(out, state) {
+        unsafe { FULL = true };
+        return false;
+    }
+    unsafe {
+        INPUT_LEN = enc.len;
+        FRAME_COUNT = FRAME_COUNT.wrapping_add(1);
+        SIM_TICKS = SIM_TICKS.wrapping_add(state.sim_n as u32);
+    }
+    true
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn note_position(x: i32, z: i32, dim: u8) {
+    if !recording() {
+        return;
+    }
+    let cx = crate::world_to_block_x(x) >> 4;
+    let cz = crate::world_to_block_z(z) >> 4;
+    unsafe {
+        if dim == LAST_DIM && cx == LAST_CX && cz == LAST_CZ {
+            return;
+        }
+        LAST_DIM = dim;
+        LAST_CX = cx;
+        LAST_CZ = cz;
+        demo::mark_ring(&mut VISITED, dim, cx, cz);
+    }
+}
+
+/// Record one jukebox command in the 256-byte side table. Returns false when
+/// the table is full; the take stays valid and further commands are ignored.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn record_audio(frame: u32, cmd: u8, a: u8, b: u8) -> bool {
+    if !recording() {
+        return false;
+    }
+    let off = HEADER_LEN + unsafe { INPUT_CAP } + unsafe { AUDIO_LEN };
+    let buf = save::card_buf();
+    if off + AUDIO_REC > HEADER_LEN + unsafe { INPUT_CAP } + AUDIO_CAP
+        || off + AUDIO_REC > buf.len()
+    {
+        return false;
+    }
+    let e = AudioEvent { frame, cmd, a, b };
+    if !demo::encode_audio(&e, &mut buf[off..off + AUDIO_REC]) {
+        return false;
+    }
+    unsafe { AUDIO_LEN += AUDIO_REC };
+    true
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn cancel_recording() {
+    reset_session();
+}
+
+/// Prune the JOB snapshot to visited chunks, assemble one contiguous demo
+/// file in BUF and seal its header/checksum. Recording ends on success.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn assemble_recording() -> Option<usize> {
+    if !recording() {
+        return None;
+    }
+    let full_snap = unsafe { SNAPSHOT_LEN };
+    let pruned_len = {
+        let scratch = save::demo_snapshot_scratch();
+        if full_snap > scratch.len() {
+            return None;
+        }
+        let bits = unsafe { &*core::ptr::addr_of!(VISITED) };
+        save::prune_payload_in_place(&mut scratch[..full_snap], |dim, cx, cz| {
+            demo::is_visited(bits, dim, cx, cz)
+        })
+        .unwrap_or(full_snap)
+    };
+    let input_len = unsafe { INPUT_LEN };
+    let audio_len = unsafe { AUDIO_LEN };
+    let audio_off = HEADER_LEN + unsafe { INPUT_CAP };
+    let blocks = unsafe { CHOSEN_BLOCKS } as usize;
+    let total = HEADER_LEN + input_len + audio_len + pruned_len;
+    if total > demo::payload_capacity(blocks) || total > save::card_buf().len() {
+        return None;
+    }
+    let scratch = save::demo_snapshot_scratch();
+    if pruned_len > scratch.len() {
+        return None;
+    }
+    let buf = save::card_buf();
+    // Move the fixed audio reserve down after the input stream, then copy the
+    // pruned snapshot after it. Both destinations are below their sources or
+    // in the other scratch buffer, so forward copies are safe.
+    if audio_len != 0 {
+        buf.copy_within(audio_off..audio_off + audio_len, HEADER_LEN + input_len);
+    }
+    let snap_at = HEADER_LEN + input_len + audio_len;
+    buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
+    let mut h = Header::EMPTY;
+    h.flags = if audio_len != 0 { demo::FLAG_AUDIO } else { 0 };
+    h.frame_count = unsafe { FRAME_COUNT };
+    h.sim_ticks = unsafe { SIM_TICKS };
+    h.input_len = input_len as u16;
+    h.audio_len = audio_len as u16;
+    h.snapshot_len = pruned_len as u32;
+    h.world_name = save::current_name();
+    h.slot = 0;
+    let mut hdr = [0u8; HEADER_LEN];
+    demo::write_header(&mut hdr, &h);
+    buf[..HEADER_LEN].copy_from_slice(&hdr);
+    if !demo::seal(buf, total) {
+        return None;
+    }
+    unsafe {
+        STATE = IDLE;
+        INPUT_CAP = 0;
+        INPUT_LEN = 0;
+        AUDIO_LEN = 0;
+        FRAME_COUNT = 0;
+        SIM_TICKS = 0;
+    }
+    save::reset_demo_scratch();
+    Some(total)
+}
+
+// ---- Playback --------------------------------------------------------------
+
+/// Begin replaying the validated demo file currently in BUF.
+#[inline(never)]
+#[optimize(size)]
+fn start_playback(h: Header, source_cd: bool) {
+    let input_len = h.input_len as usize;
+    unsafe {
+        DEC = Decoder::new(h.frame_count, h.sim_ticks);
+        PLAY_INPUT_LEN = input_len;
+        PLAY_AUDIO_OFF = HEADER_LEN + input_len;
+        PLAY_AUDIO_LEN = h.audio_len as usize;
+        PLAY_AUDIO_POS = 0;
+        PLAY_CD = source_cd;
+        STATE = PLAYING;
+    }
+}
+
+/// Decode the next recorded gameplay frame, or None at the end / on a bad
+/// stream (the caller returns to the title).
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn next_playback_frame() -> Option<FrameState> {
+    if !playing() {
+        return None;
+    }
+    let buf = save::card_buf();
+    let input_len = unsafe { PLAY_INPUT_LEN };
+    if HEADER_LEN + input_len > buf.len() {
+        return None;
+    }
+    let input = &buf[HEADER_LEN..HEADER_LEN + input_len];
+    let dec = unsafe { &mut *core::ptr::addr_of_mut!(DEC) };
+    match dec.next_frame(input) {
+        DecodeStep::Frame(st) => Some(st),
+        DecodeStep::End | DecodeStep::Error => None,
+    }
+}
+
+/// Apply any recorded jukebox commands at `frame` (called once per playback
+/// frame).
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn apply_audio_at(frame: u32) {
+    if !playing() {
+        return;
+    }
+    let buf = save::card_buf();
+    let off = unsafe { PLAY_AUDIO_OFF };
+    let len = unsafe { PLAY_AUDIO_LEN };
+    let mut pos = unsafe { PLAY_AUDIO_POS };
+    if off + len > buf.len() || len % AUDIO_REC != 0 {
+        return;
+    }
+    while pos + AUDIO_REC <= len {
+        let Some(e) = demo::decode_audio(&buf[off + pos..off + pos + AUDIO_REC]) else {
+            break;
+        };
+        if e.frame > frame {
+            break;
+        }
+        match e.cmd {
+            demo::AUDIO_STOP => music::jukebox_stop(),
+            demo::AUDIO_PLAY => music::jukebox_play(music::SRC_GAME, e.a, e.b),
+            _ => {}
+        }
+        pos += AUDIO_REC;
+    }
+    unsafe { PLAY_AUDIO_POS = pos };
+}
+
+// ---- Shared snapshot restore ----------------------------------------------
+
+fn reset_transient() {
+    mob::reset_session();
+    tnt::reset_session();
+    world::reset_session();
+    weather::reset();
+    clear_world_entities();
+    torch_forget();
+    unsafe { redstone::reset() };
+    sleep::cancel();
+    bow::reset();
+    cheat::reset();
+    equip::reset();
+    grid::reset();
+    inv::inventory_open_grid();
+    inv::inventory_open(crate::AIR);
+    inv::container_open();
+}
+
+/// Restore a VOXS payload slice into the live world exactly as a card load
+/// does, starting from a cold transient simulation state. Used by the clean
+/// recording start and both demo playback paths.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn restore_snapshot(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+    payload: &[u8],
+    kind: loading::Kind,
+) -> Result<(u8, save::WorldMeta), save::LoadError> {
+    settle_gpu();
+    music::jukebox_stop();
+    loading::set_kind(kind);
+    present_loading(fb, font, 0, 1);
+    if !save::payload_valid(payload) {
+        return Err(save::LoadError::Unreadable);
+    }
+    reset_transient();
+    let Some((dim, meta)) = save::load_payload(player, payload) else {
+        return Err(save::LoadError::Unreadable);
+    };
+    crate::restore_world_state(player, day, fb, font, dim, &meta);
+    Ok((dim, meta))
+}
+
+// ---- Card preflight and recording size prompt ------------------------------
+
+#[inline(never)]
+#[optimize(size)]
+fn block_prompt(
+    min_blocks: usize,
+    max_blocks: usize,
+    free: usize,
+    snapshot_len: usize,
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+) -> Option<u8> {
+    settle_gpu();
+    let mut chosen = min_blocks;
+    let mut prev = poll_pad().buttons;
+    let mut buf = [0u8; 48];
+    loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        }
+        if pad.pressed_since(prev, button::LEFT) && chosen > min_blocks {
+            chosen -= 1;
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::RIGHT) && chosen < max_blocks {
+            chosen += 1;
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            sfx::confirm();
+            return Some(chosen as u8);
+        }
+        prev = pad;
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        crate::immediate_text(font, 28, "RECORD DEMO", white);
+        let mut ln = 0usize;
+        crate::push_bytes(&mut buf, &mut ln, b"RECORDING SIZE: ");
+        crate::push_i32(&mut buf, &mut ln, chosen as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS (MAX ");
+        crate::push_i32(&mut buf, &mut ln, max_blocks as i32);
+        crate::push_bytes(&mut buf, &mut ln, b")");
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
+        crate::immediate_text(font, 68, line, amber);
+        let mut ln = 0usize;
+        crate::push_bytes(&mut buf, &mut ln, b"FREE ");
+        crate::push_i32(&mut buf, &mut ln, free as i32);
+        crate::push_bytes(&mut buf, &mut ln, b"  SNAPSHOT ");
+        crate::push_i32(&mut buf, &mut ln, snapshot_len as i32);
+        crate::push_bytes(&mut buf, &mut ln, b"  INPUT ");
+        crate::push_i32(&mut buf, &mut ln, demo::input_cap(chosen, snapshot_len).unwrap_or(0) as i32);
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
+        crate::immediate_text(font, 88, line, grey);
+        crate::immediate_text(font, 210, "< >: SIZE   X: START   O: BACK", white);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+/// Pause > RECORD DEMO flow: preflight disc/card/world, serialize the full
+/// snapshot into JOB, let the player choose the block budget, clean-reload
+/// from the snapshot and start capture. Returns true when recording began.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn start_recording_flow(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+) -> bool {
+    if save::busy() || recording() || playing() {
+        return false;
+    }
+    if save::world_regions() >= 2 {
+        unsafe { OPT_MSG = "DEMO NEEDS AN ENDLESS WORLD" };
+        sfx::blip();
+        return false;
+    }
+    if !music::disc_is_game() {
+        unsafe { OPT_MSG = "INSERT GAME DISC TO RECORD DEMO" };
+        sfx::blip();
+        return false;
+    }
+    let card = save::demos();
+    if !card.card {
+        unsafe { OPT_MSG = "INSERT A FORMATTED MEMORY CARD" };
+        sfx::blip();
+        return false;
+    }
+    let free = card.free;
+    let snapshot_len = {
+        let scratch = save::demo_snapshot_scratch();
+        save::serialize_into(scratch, player, *day)
+    };
+    if snapshot_len > save::demo_snapshot_scratch().len() {
+        unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
+        sfx::blip();
+        return false;
+    }
+    let Some(min_blocks) = demo::min_blocks(snapshot_len) else {
+        unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
+        sfx::blip();
+        return false;
+    };
+    let max_blocks = MAX_BLOCKS.min(free);
+    if max_blocks < min_blocks {
+        unsafe { OPT_MSG = "MEMORY CARD FULL" };
+        sfx::blip();
+        return false;
+    }
+    let Some(chosen) = block_prompt(min_blocks, max_blocks, free, snapshot_len, font, fb) else {
+        save::reset_demo_scratch();
+        return false;
+    };
+    let scratch = save::demo_snapshot_scratch();
+    let payload = &scratch[..snapshot_len];
+    if restore_snapshot(
+        player,
+        day,
+        fb,
+        font,
+        payload,
+        loading::Kind::DemoPrep,
+    )
+    .is_err()
+    {
+        save::reset_demo_scratch();
+        unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
+        return false;
+    }
+    if !begin_recording(player, snapshot_len, chosen) {
+        save::reset_demo_scratch();
+        unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
+        return false;
+    }
+    true
+}
+
+// ---- Recording stop/save screen -------------------------------------------
+
+fn result_toast(msg: &'static str) {
+    unsafe {
+        EQUIP_MSG = msg;
+        EQUIP_T = 180;
+        OPT_MSG = msg;
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn save_recording_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> save::Outcome {
+    let Some(len) = assemble_recording() else {
+        // Never leave the take half-live in BUF/JOB after the stop screen
+        // closes; the failed take is discarded and the caller may continue.
+        cancel_recording();
+        return save::Outcome::Failed;
+    };
+    if !save::begin_demo_write(len) {
+        cancel_recording();
+        return save::Outcome::Failed;
+    }
+    settle_gpu();
+    loading::set_kind(loading::Kind::DemoSave);
+    loop {
+        loading::draw(
+            font,
+            unsafe { &BLOCK_TEX },
+            save::progress() as usize,
+            256,
+            world::load_stage(),
+            interrupts::vblank_count(),
+        );
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+        if let Some(o) = save::pump() {
+            return o;
+        }
+    }
+}
+
+/// One modal for recording actions. Returns the chosen row: 0 resume/save,
+/// 1 save/discard, 2 discard/cancel depending on `kind` (0 stop, 1 full, 2
+/// card action).
+#[inline(never)]
+#[optimize(size)]
+fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
+    settle_gpu();
+    const NORMAL: [&str; 3] = ["RESUME RECORDING", "STOP AND SAVE", "DISCARD"];
+    const FULL: [&str; 3] = ["STOP AND SAVE", "DISCARD", ""];
+    const CARD: [&str; 3] = ["SAVE DEMO FIRST", "DISCARD DEMO", "CANCEL"];
+    let labels = match kind { 0 => &NORMAL, 1 => &FULL, _ => &CARD };
+    let rows = if kind == 1 { 2 } else { 3 };
+    let mut sel = 0usize;
+    let mut prev = poll_pad().buttons;
+    let mut msg = "";
+    let mut text = [0u8; 64];
+    loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        let disc_ok = kind == 2 || music::disc_is_game();
+        if pad.pressed_since(prev, button::UP) {
+            sel = if sel == 0 { rows - 1 } else { sel - 1 };
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::DOWN) {
+            sel = (sel + 1) % rows;
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CIRCLE) {
+            if kind == 2 {
+                sfx::blip();
+                return 2;
+            }
+            if kind == 1 {
+                sfx::blip();
+                return 1;
+            }
+            if disc_ok {
+                sfx::blip();
+                return 0;
+            }
+            msg = "INSERT GAME DISC TO RESUME";
+            sfx::blip();
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            if kind == 0 && sel == 0 {
+                if disc_ok {
+                    sfx::blip();
+                    return 0;
+                }
+                msg = "INSERT GAME DISC TO RESUME";
+                sfx::blip();
+            } else {
+                sfx::confirm();
+                return sel;
+            }
+        }
+        prev = pad;
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let amber = (0xFF, 0xD0, 0x60);
+        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        crate::immediate_text(
+            font,
+            28,
+            match kind { 0 => "STOP RECORDING?", 1 => "DEMO BUFFER FULL", _ => "RECORDING ACTIVE" },
+            white,
+        );
+        if kind == 2 {
+            crate::immediate_text(font, 56, "THE CARD ACTION NEEDS THE DEMO SPACE.", grey);
+        } else {
+            let mut ln = 0usize;
+            crate::push_bytes(&mut text, &mut ln, b"FRAMES ");
+            crate::push_i32(&mut text, &mut ln, frames() as i32);
+            crate::push_bytes(&mut text, &mut ln, b"  TIME ");
+            crate::push_i32(&mut text, &mut ln, (sim_ticks() / 60) as i32);
+            crate::push_bytes(&mut text, &mut ln, b"S");
+            let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
+            crate::immediate_text(font, 48, line, grey);
+            let mut ln = 0usize;
+            crate::push_bytes(&mut text, &mut ln, b"INPUT ");
+            crate::push_i32(&mut text, &mut ln, input_used() as i32);
+            crate::push_bytes(&mut text, &mut ln, b" / ");
+            crate::push_i32(&mut text, &mut ln, input_cap() as i32);
+            crate::push_bytes(&mut text, &mut ln, b" BYTES");
+            let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
+            crate::immediate_text(font, 60, line, grey);
+            if !disc_ok && msg.is_empty() {
+                msg = "GAME DISC REMOVED";
+            }
+        }
+        if !msg.is_empty() {
+            crate::immediate_text(font, 84, msg, amber);
+        }
+        let mut i = 0;
+        while i < rows {
+            let y = 112 + i as i16 * 22;
+            if i == sel {
+                rect_now(54, y - 3, 212, 14, 0x40, 0x70, 0xE0);
+            }
+            crate::immediate_text(font, y, labels[i], if i == sel { white } else { grey });
+            i += 1;
+        }
+        crate::immediate_text(font, 208, "UP/DOWN: SELECT   X: CHOOSE   O: BACK", white);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+fn outcome_toast(o: save::Outcome) {
+    result_toast(match o {
+        save::Outcome::DemoSaved => "DEMO SAVED",
+        save::Outcome::Full => "MEMORY CARD FULL",
+        save::Outcome::NoCard | save::Outcome::Removed => "CARD REMOVED - DEMO NOT SAVED",
+        _ => "DEMO SAVE FAILED",
+    });
+}
+
+/// The STOP RECORDING / DEMO BUFFER FULL screen. Returns true to resume
+/// recording (only when `full` is false and the game disc is present), false
+/// once the take was saved or discarded.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn stop_screen(full: bool, fb: &mut screen::Screen, font: &FontAtlas) -> bool {
+    let i = rec_choice(if full { 1 } else { 0 }, fb, font);
+    if !full && i == 0 {
+        return true;
+    }
+    let save = if full { i == 0 } else { i == 1 };
+    if save {
+        outcome_toast(save_recording_behind_screen(fb, font));
+    } else {
+        cancel_recording();
+        result_toast("DEMO DISCARDED");
+    }
+    false
+}
+
+/// Before SAVE WORLD / SAVE AND QUIT / LOAD WORLD while recording: ask the
+/// player to save the demo first, discard it, or cancel the action. Returns
+/// true when recording has ended and the card/world action may proceed.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn end_recording_for_card_action(fb: &mut screen::Screen, font: &FontAtlas) -> bool {
+    if !recording() {
+        return true;
+    }
+    match rec_choice(2, fb, font) {
+        0 => {
+            outcome_toast(save_recording_behind_screen(fb, font));
+            true
+        }
+        1 => {
+            cancel_recording();
+            result_toast("DEMO DISCARDED");
+            true
+        }
+        _ => false,
+    }
+}
+
+// ---- Card / CD demo loading ------------------------------------------------
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LoadFailure {
+    NoCard,
+    BadDemo,
+    DiscRemoved,
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn finish_demo_load(
+    len: usize,
+    kind: loading::Kind,
+    source_cd: bool,
+    expected_slot: Option<u8>,
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+) -> Result<(), LoadFailure> {
+    let buf = save::card_buf();
+    let Some(h) = demo::parse_file(&buf[..len]) else {
+        return Err(LoadFailure::BadDemo);
+    };
+    if let Some(slot) = expected_slot {
+        if h.slot != slot {
+            return Err(LoadFailure::BadDemo);
+        }
+    }
+    let snap_at = HEADER_LEN + h.input_len as usize + h.audio_len as usize;
+    let snap_end = snap_at + h.snapshot_len as usize;
+    if snap_end != len || !save::payload_valid(&buf[snap_at..snap_end]) {
+        return Err(LoadFailure::BadDemo);
+    }
+    if restore_snapshot(player, day, fb, font, &buf[snap_at..snap_end], kind).is_err() {
+        return Err(LoadFailure::BadDemo);
+    }
+    start_playback(h, source_cd);
+    if source_cd {
+        music::enter_world();
+    }
+    Ok(())
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn load_card_demo(
+    slot: u8,
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+) -> Result<(), LoadFailure> {
+    settle_gpu();
+    music::jukebox_stop();
+    loading::set_kind(loading::Kind::Load);
+    present_loading(fb, font, 0, 1);
+    let name = save::demo_name(slot);
+    let buf = save::card_buf();
+    let len = match save::card().read(save::demo_name_str(&name), buf) {
+        Ok(n) => n.min(buf.len()),
+        Err(psx_mc::Error::NoCard) => return Err(LoadFailure::NoCard),
+        Err(_) => return Err(LoadFailure::BadDemo),
+    };
+    finish_demo_load(len, loading::Kind::Load, false, Some(slot), player, day, fb, font)
+}
+
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn load_cd_demo(
+    index: usize,
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+) -> Result<(), LoadFailure> {
+    let Some((lba, size)) = music::cd_demo_extent(index) else {
+        return Err(LoadFailure::BadDemo);
+    };
+    let size = size as usize;
+    let buf = save::card_buf();
+    if size == 0 || size > buf.len() {
+        return Err(LoadFailure::BadDemo);
+    }
+    settle_gpu();
+    music::park_for_disc_read();
+    loading::set_kind(loading::Kind::DemoCD);
+    present_loading(fb, font, 0, 1);
+    let mut reader = psx_pack::cd::SectorReader::with_cd(unsafe { psx_io::periph::Cd::steal() });
+    if !reader.prepare() || !reader.start_read(lba) {
+        let _ = reader.stop_proved();
+        return Err(LoadFailure::DiscRemoved);
+    }
+    let mut sector = [0u32; psx_pack::cd::SECTOR_WORDS];
+    let sectors = (size + 2047) / 2048;
+    let mut s = 0usize;
+    while s < sectors {
+        if !reader.read_sector(&mut sector) {
+            let _ = reader.stop_proved();
+            return Err(LoadFailure::DiscRemoved);
+        }
+        let bytes = psx_io::iso::as_bytes(&sector);
+        let at = s * 2048;
+        let take = (size - at).min(2048);
+        buf[at..at + take].copy_from_slice(&bytes[..take]);
+        s += 1;
+    }
+    let _ = reader.stop_proved();
+    finish_demo_load(size, loading::Kind::DemoCD, true, None, player, day, fb, font)
+}
+
+/// Draw the small in-world REC / DEMO label through the normal UI display
+/// list (safe: it never alters simulation state).
+pub(crate) fn draw_overlay(font: &FontAtlas) {
+    if recording() {
+        crate::ui_text(font, 286, 6, "REC", (0xFF, 0x60, 0x50));
+    } else if playing() {
+        crate::ui_text(font, 278, 6, "DEMO", (0xFF, 0xE0, 0x80));
+    }
+}

@@ -148,6 +148,26 @@ direction was dropped.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 
+- 0.9.0 work: demo recording/playback (`docs/DEMO-SYSTEM.md`): pure codec/header/
+  budget/visited core in `game/src/demo.rs`, PS1 glue in `game/src/demo_run.rs`,
+  `save::BUF` + idle `JOB` scratch reuse, packed-edit pruning in `edits.rs`,
+  hidden `VXDM` v1 card files `BESLES-00000VXDEMO01..99`, Triangle DEMOS menu,
+  CD `DEMO1..8.VXD` boot scan and title-song-end attract, jukebox side-table,
+  recording guards/stop/block-budget screens, and full playback sandboxing.
+  `tools/voxide-tools` gained `make-demo` (snapshot+tape -> `.VXD`, optional
+  card image) and `validate_payload`; `assets/demos/DEMO1.VXD` is packaged by
+  `make pack`. VOXS stays v24. Snow now spreads to open dirt like grass (5/20,
+  grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
+  the world on the closing poll (menu-owned latch through release). Release
+  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 39,000 B free
+  in the shipping link (unprofiled off build has more). Gate checks cover card
+  demo play/cancel/natural end/no second attract, delete, record-save-play, and
+  card fixtures stay unchanged during playback. Also fixed two 0.8.0 console
+  bugs: closing a menu no longer leaks its button (Circle sneak, Cross jump,
+  Start, Square) into the world until release; looking straight up sends the
+  sky horizon off-view instead of pinning it at mid-screen (no ground haze
+  over the lower half, no sun/moon clipping) and stops `project_dir` culling
+  overhead clouds by absolute depth.
 - 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit

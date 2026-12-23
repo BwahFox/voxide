@@ -1,0 +1,77 @@
+# Looking straight up must keep the sky dome overhead (zenith blue), not pin the
+# horizon at mid-screen and paint ground haze over the lower half. The old
+# fallback at vertical pitch cut the sun/moon at y=120 and failed the lower-sky
+# pixel check below.
+name = "voxide-sky-up"
+title = "VoXide: looking straight up keeps a clean sky dome"
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
+pad = "dualshock"
+memcard = "fresh"
+max_ticks = 6000
+
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 1800
+[[step]]
+wait = 60
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 60
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+label = "select FLAT terrain so no tree covers the sky"
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+label = "move to CREATE WORLD"
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 60
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
+timeout = 4000
+[[step]]
+wait = 60
+[[step]]
+checkpoint = "flat-level"
+golden = false
+[[step]]
+label = "look straight up"
+rstick = [128, 0]
+hold = 180
+wait = 20
+[[step]]
+checkpoint = "sky-up"
+golden = false
+[[step.assert]]
+kind = "not_flat"
+[[step.assert]]
+kind = "pixels"
+color = [57, 107, 198]
+color_tol = 24
+region = { x = 40, y = 145, w = 240, h = 20 }
+min_count = 3000
+note = "lower sky stays sky-blue instead of horizon ground haze"
+[[step.assert]]
+kind = "pixels"
+color = [49, 99, 206]
+color_tol = 24
+region = { x = 40, y = 20, w = 240, h = 40 }
+min_count = 6000
+note = "upper sky is the zenith blue"
