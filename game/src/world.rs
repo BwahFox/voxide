@@ -1202,10 +1202,10 @@ fn sky_column(wx: i32, wz: i32) -> Option<(i32, i32)> {
     let edge = vnoise::<24>(wx, wz, s + 17);
     let gap = vnoise::<96>(wx, wz, s + 71);
     let shape = cont + (edge - 128) / 2 + (gap - 128) / 4;
-    if shape < 152 {
+    if shape < 140 {
         return None;
     }
-    let depth = (shape - 152) / 4;
+    let depth = (shape - 140) / 4;
     let alt = vnoise::<192>(wx, wz, s + 37);
     let top = (24 + alt * 24 / 255 + (edge - 128) / 24).clamp(18, 56);
     let thick = 3 + depth.min(8);
