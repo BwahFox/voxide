@@ -141,6 +141,10 @@ direction was dropped.
   chunk-unloaded state longer delayed dense chunks and reduced throughput, so
   the batching was reverted. Kept the safe part: sync_chunk scans only the 9x9
   home-chunk window instead of the whole dimension.
+- Ore changes: sky islands use `SKY_ORE_VEINS` seeded from each land column's top
+  (stone begins 3 blocks below the grass, spread over up to 8 layers) so all
+  four ores generate in the thin floating slabs; normal-world coal tries went
+  from 10 to 18 per chunk. PC mirrors both.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 

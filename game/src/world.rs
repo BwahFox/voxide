@@ -1455,22 +1455,35 @@ fn biome_at_tiled(t: &ShapeTiles, wx: i32, wz: i32, h: i32) -> u8 {
 /// This replaces a per-block roll that ran `hash2` on EVERY stone block --
 /// roughly 30 hashes per column, about a third of the whole generator's cost --
 /// and produced salt-and-pepper single blocks rather than veins you can follow.
-/// Now it is ~26 walks per chunk total.
+/// Now it is ~34 walks per chunk in normal worlds.
 ///
-/// (kind, tries per chunk, max y, walk length)
+/// (kind, tries per chunk, max y / max depth, walk length)
 const ORE_VEINS: [(u8, i32, i32, i32); 4] = [
-    (COAL_ORE, 10, 58, 9),
+    (COAL_ORE, 18, 58, 9),
     (IRON_ORE, 8, 46, 7),
     (GOLD_ORE, 5, 26, 5),
     (DIAMOND_ORE, 3, 13, 4),
 ];
 
+/// Sky islands are thin floating slabs around y=18..56 with stone only a few
+/// layers thick, so the normal low-biased y bands miss them. Seed veins
+/// relative to the island top instead: `span` is the number of stone layers
+/// below the dirt cap a vein can start in (0 = top stone layer).
+const SKY_ORE_VEINS: [(u8, i32, i32, i32); 4] = [
+    (COAL_ORE, 12, 8, 9),
+    (IRON_ORE, 6, 8, 7),
+    (GOLD_ORE, 3, 8, 5),
+    (DIAMOND_ORE, 2, 8, 4),
+];
+
 /// Deterministic per-chunk scatter: everything derives from (cx, cz) and the
 /// seed, so a chunk that streams out and back generates identically.
 fn scatter_ores(blk: &mut [u8; CHUNK_VOL], cx: i32, cz: i32) {
+    let sky = crate::mode::sky();
+    let veins = if sky { &SKY_ORE_VEINS } else { &ORE_VEINS };
     let mut t = 0usize;
-    while t < ORE_VEINS.len() {
-        let (kind, tries, max_y, walk) = ORE_VEINS[t];
+    while t < veins.len() {
+        let (kind, tries, span, walk) = veins[t];
         let mut i = 0;
         while i < tries {
             // Three independent hashes give the seed cell; salt by ore and try.
@@ -1480,8 +1493,24 @@ fn scatter_ores(blk: &mut [u8; CHUNK_VOL], cx: i32, cz: i32) {
             let c = hash2(cx - 13, cz + 41, salt);
             let mut lx = (a as usize) & 15;
             let mut lz = (b as usize) & 15;
-            // Bias low: c/255 squared keeps most veins near the bottom of the band.
-            let mut ly = (c * c / 255 * (max_y - 2) / 255 + 1) as usize;
+            let mut ly = (c * c / 255 * (span - 2) / 255 + 1) as usize;
+            if sky {
+                // Most of a sky chunk is open air; step to a land column.
+                let mut n = 0;
+                while n < 4 && unsafe { GEN_H[lz * CWU + lx] } == 0 {
+                    lx = (lx + 1) & 15;
+                    lz = (lz + 3) & 15;
+                    n += 1;
+                }
+                let top = unsafe { GEN_H[lz * CWU + lx] } as i32;
+                if top == 0 {
+                    i += 1;
+                    continue;
+                }
+                // Stone starts 3 blocks below the top (grass + 2 dirt);
+                // spread the vein start down `span` stone layers.
+                ly = (top - 3 - c * span / 255).max(1) as usize;
+            }
             let mut step = 0;
             while step < walk {
                 if ly < CHU && blk[lidx(lx, ly, lz)] == STONE {
