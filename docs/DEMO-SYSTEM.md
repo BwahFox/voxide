@@ -43,6 +43,14 @@ Required behaviour:
 - Record from the pause menu while the game disc is inserted.
 - Store only the starting world state and compressed input; no card saves during
   demo playback.
+- Demo playback is sandboxed: card writes/format/delete/save and all world/game
+  exit paths are disabled inside a demo. Only a normal demo end or real-pad
+  cancel returns to the title, without saving.
+- While recording, pause/menu/card actions are never captured into the input
+  stream. The player can still write to the card during recording, but doing so
+  either suspends the recording (e.g. SAVE SETTINGS) or ends it first (SAVE
+  WORLD / SAVE AND QUIT TO TITLE / LOAD WORLD), with the buffered take saved or
+  discarded explicitly.
 - Let the player choose how many memory-card data blocks ("slots") one demo
   recording may use at start, so longer demos can be recorded; one block is the
   default/minimum and the saved file uses only the blocks it actually needs.
@@ -417,34 +425,64 @@ stall playback:
 - **Jukebox:** record actions in the audio table; playback applies them and does
   not open the picker UI.
 - **Signs:** playback ignores the read action (no simulation state changes).
-- **Pause/options/controls/cheats/world list/OSK:** not recorded; pressing START
-  during recording opens the recording pause screen below, and playback blocks
-  these menus entirely.
-- **Card save/load/format/delete:** blocked during recording and playback.
+- **Pause/options/controls/cheats/world list/OSK:** never recorded. Pressing
+  START during recording opens the normal pause tree with recording suspended
+  (simulation paused and frame clock frozen, so no catch-up frames are captured
+  while any pause page is open). Playback blocks these menus entirely.
+- **Card writes during recording:** not captured, but allowed by suspending or
+  ending the recording as described under Recording pause and card actions
+  below. Playback disables all card writes/format/delete/save paths and never
+  includes them in the input stream.
 
-### Recording pause screen
+### Recording pause and card actions
 
-While recording, START opens a dedicated modal screen (not the normal pause
-tree), with the simulation paused and the frame clock frozen so no catch-up
-frames are recorded while it is open:
+While recording, START opens the normal game-menu tree with recording
+suspended (world paused and frame clock frozen; the input/audio buffers stay
+intact). The pause menu shows a `RECORDING DEMO` status and a
+`STOP RECORDING...` row. That row opens the recording stop screen:
 
-- title `RECORDING DEMO`, elapsed time/frames and buffer usage;
+- title `STOP RECORDING?`, elapsed time/frames and buffer usage;
 - `RESUME RECORDING`;
 - `STOP AND SAVE` (prune the `JOB` snapshot to visited chunks, assemble one
   file in `BUF`, write it behind a saving screen with card warning; report
   result and return to game);
 - `DISCARD` (throw away the in-RAM take and any partial file, return to game).
 
-If the game disc is removed while recording, it opens this screen automatically
-with an amber warning `GAME DISC REMOVED`. It cannot resume until the game disc
-is back; `STOP AND SAVE` still saves the buffered take to the card, and
-`DISCARD` deletes/abandons any partial leftover data. If a card write is
-interrupted (card pulled/full), delete the partial demo file best-effort and
-report `CARD REMOVED - DEMO NOT SAVED` / `MEMORY CARD FULL`; the demos menu can
-also clean up any orphan demo file that fails header/stream validation.
+Normal pause actions during recording are governed by whether they need the
+demo workspace (`BUF` input + `JOB` snapshot) or leave the world:
 
-When stopped by a full input buffer, the same screen appears with
-`DEMO BUFFER FULL` and SAVE/DISCARD choices.
+- **OPTIONS / VIDEO / SOUND / STICKS / GAMEPLAY / CONTROLS / CHEATS:** work
+  normally while recording is suspended; leaving back to game resumes recording
+  at the next frame with no captured menu frames. Settings changes made during a
+  demo are not part of the recorded input stream.
+- **SAVE SETTINGS (including card format/blank-card prompt):** pauses recording
+  for the blocking card write/format, then resumes when the menu returns to
+  game. Settings save uses its own stack record through
+  `settings_menu::save_to_card`/`psx_settings::save`, so it does not need `BUF`
+  or `JOB`; the demo buffers remain intact.
+- **SAVE WORLD:** ends the recording before the world save begins, because the
+  world save needs `BUF` and `JOB`. The player is asked to either **save the
+  current demo first** (normal STOP AND SAVE flow) or **discard it**, then the
+  world save proceeds; `O` cancels. A card-space failure after saving the demo
+  reports `MEMORY CARD FULL` for the world save as usual. No save action or its
+  frames enter the demo stream.
+- **SAVE AND QUIT TO TITLE:** ends the recording the same way (save demo or
+  discard after confirmation), then saves the world and exits to the title.
+- **LOAD WORLD (and world-list load/create/delete paths):** reads a card into
+  `BUF` and replaces the world, so it ends the recording first (save demo or
+  discard after confirmation) or is refused if the player cancels. Recording
+  never spans a world replacement.
+
+If the game disc is removed while recording, the pause tree opens automatically
+with an amber warning `GAME DISC REMOVED`. It cannot resume recording until the
+game disc is back; `STOP RECORDING...` still allows saving the buffered take to
+the card or discarding it. If a card write is interrupted (card pulled/full),
+delete the partial demo file best-effort and report
+`CARD REMOVED - DEMO NOT SAVED` / `MEMORY CARD FULL`; the demos menu can also
+clean up any orphan demo file that fails header/stream validation.
+
+When stopped by a full input buffer, the recording stop screen appears with
+`DEMO BUFFER FULL` and SAVE/DISCARD choices. `DISCARD` never leaves a card file.
 
 ### Card write
 
@@ -498,7 +536,17 @@ Call the shared `restore_snapshot` routine used by recording and playback:
   `regrow_from_edits`, `recenter`, unstuck as in `load_game`;
 - reset transient state/RNGs exactly as at the recording start;
 - start with `frame = 0`, `SIM_TICK = 0`, no menu open, and mark the session as
-  demo playback so card writes/saves and normal pause menus are disabled.
+  demo playback so card writes/saves/format/delete and normal pause/exit menus
+  are disabled.
+
+While demo playback is active, guard the central card/settings APIs too:
+`save::begin`/`begin_arrival`/world save/format/delete and settings card writes
+refuse or no-op when `demo::playing()`, and the gameplay loop blocks opening the
+pause tree, options, card save/load/delete, world list, and quit-to-title paths.
+Recorded input (even a corrupt or old stream containing Start/Cross on a menu)
+cannot write to the card or exit the game. The only allowed exit is the normal
+demo end or real-pad cancel, which returns to the title without saving and
+clears `WORLD_DIRTY`.
 
 Do not call `save::note_world`/set `CUR_SLOT`; a demo must not claim or modify a
 world slot.
@@ -516,9 +564,10 @@ its physics/mob/render logic:
 3. Keep `frame` incrementing once per demo frame, so `frame`-seeded RNG and
    interactions match the recording.
 4. Suppress modal interactions that cannot be replayed (jukebox UI, signs,
-   card/options/quit); apply recorded jukebox commands from the side table.
+   card/options/quit/exit); apply recorded jukebox commands from the side table.
    Recorded main-loop input (walk/use/break/craft/inventory/chest) runs through
-   the normal code.
+   the normal code. Card writes/format/delete/save and world-exit paths remain
+   disabled for the whole playback.
 5. Draw the `DEMO` overlay through the normal UI path (small label, e.g. top-right
    or under the HUD); HUD stays as in the concept capture. Optional blinking is
    fine, but do not let overlay drawing alter simulation.
@@ -616,10 +665,12 @@ Add loading kinds/lines:
   and packed-snapshot edit pruning (or put the walker in `edits.rs` with save
   section offsets); ensure demo names are ignored by `worlds()` and
   `is_world_file` semantics.
-- `game/src/main.rs`: recording row in pause menu; recording-pause screen;
-  clean snapshot restore shared by record/playback; demo overlay; inject demo
-  input/`sim_n` into gameplay loop; guard modal/quit/save paths; title trigger
-  check; return-to-title warning; CD/card loading calls.
+- `game/src/main.rs`: recording row in pause menu; recording status/stop screen
+  and card-action pause/end rules; clean snapshot restore shared by
+  record/playback; demo overlay; inject demo input/`sim_n` into gameplay loop;
+  guard modal/quit/save/exit paths; central `demo::playing()` refusal around
+  card writes/settings saves; title trigger check; return-to-title warning;
+  CD/card loading calls.
 - `game/src/music.rs`: title-song-natural-end event, stop/park-for-disc-read
   helper, game-disc presence helper for recording/CD playback, boot-time CD
   demo root scan; ensure title/demo scheduler restart behavior.
@@ -682,13 +733,14 @@ Add loading kinds/lines:
   single-file layout/BUF budget; demo slot parsing vs world slot parsing; no
   collision between demo names and `worlds()`/`is_world_file`/`space()`.
 - **Emulator gate journey:** boot, create/load world, open pause menu, choose
-  demo blocks, start recording, script inputs (walk/look/place), open recording
-  pause, stop+save, assert one demo file on card with the pruned snapshot
-  smaller than the full snapshot and no world file changed; enter Triangle demos
-  menu, play demo, compare a demo receipt/world state at a fixed frame against
-  the recording run; let demo end and assert return to title; delete demo and
-  assert blocks freed; run a card demo with save/quit inputs masked to prove no
-  card writes.
+  demo blocks, start recording, script inputs (walk/look/place), open the pause
+  menu during recording and verify SAVE SETTINGS pauses and resumes recording,
+  then verify SAVE WORLD / SAVE AND QUIT ends recording with explicit
+  save/discard choice; enter Triangle demos menu, play demo, compare a demo
+  receipt/world state at a fixed frame against the recording run; let demo end
+  and assert return to title; delete demo and assert blocks freed; run a card
+  demo with recorded menu/save/exit inputs and assert `card_unchanged` and no
+  world save/exit occurs during playback.
 - **CD demo journey:** boot test disc with a `DEMO1.VXD`, wait for title song end
   (music-lab short length if available), assert CD loading text/world playback
   and return to title; simulate disc removal during load/playback (gate drive
@@ -719,6 +771,11 @@ Add loading kinds/lines:
 - Full starting snapshot held in idle `save::JOB` scratch during recording,
   loaded like a normal world, pruned to visited chunks at stop so the single
   demo file stays small on the card.
+- Playback disables all card writes/format/delete/save and exit paths; only
+  demo end or real-pad cancel returns to title without saving.
+- Recording is suspended by menu/options/Save Settings and ended by
+  Save World / Save and Quit / Load World after explicit save-demo-or-discard
+  choice; card writes/exit actions never enter the input stream.
 - Built-in jukebox actions recorded in a side table; audio CDs blocked while
-  recording; remove-disc during recording auto-opens the recording pause screen
-  with stop/save or discard.
+  recording; remove-disc during recording auto-opens the pause/recording
+  warning with stop/save or discard.
