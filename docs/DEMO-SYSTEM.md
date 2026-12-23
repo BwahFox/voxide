@@ -13,8 +13,8 @@ to stream from the CD during playback.
 One demo is one hidden memory-card file:
 
 - a small header;
-- an event-compressed input stream, capped at one card block of payload space
-  (`7,920 B`);
+- an event-compressed input stream whose recording budget is chosen at start in
+  memory-card data blocks (default 1 block, selectable up to the card/RAM limit);
 - an optional tiny jukebox-command table;
 - a normal `VOXS` world snapshot of the starting state.
 
@@ -34,9 +34,11 @@ Required behaviour:
 - Record from the pause menu while the game disc is inserted.
 - Store only the starting world state and compressed input; no card saves during
   demo playback.
-- Cap the input stream at one memory-card block's practical payload (about
-  7,920 B), while compressing long recordings well enough that a 2-minute demo
-  can fit reasonably.
+- Let the player choose how many memory-card data blocks ("slots") one
+  recording may use at start, so longer demos can be recorded; one block is the
+  default/minimum, and the saved file uses only the blocks it actually needs.
+- Compress input well enough that a 2-minute demo fits reasonably even in the
+  default one-block budget.
 - Keep demos hidden from the normal WORLDS menu; `Triangle` on WORLDS opens the
   player-recorded demo list, including delete.
 - Card demo loading uses the normal memory-card loading text:
@@ -226,24 +228,54 @@ Body, in order:
 3. `snapshot_len` bytes of a standard `VOXS` payload (the starting world).
 
 Total `40 + input_len + audio_len + snapshot_len` must fit `save::BUF`
-(`32,560 B`). Hard caps:
+(`32,560 B`) and the block budget chosen at recording start. Use the exact card
+rule (`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
+allowance) when preflighting:
 
-- `input_len <= 7,920 B` — one memory-card block's practical payload budget;
+- `chosen_blocks` is in `1..=MAX_BLOCKS`, where `MAX_BLOCKS` is the smaller of
+  the card's free data blocks and the buffer's block capacity;
 - `audio_len <= 256 B`;
-- `snapshot_len <= 24,344 B` (the remainder of `BUF`).
+- `snapshot_len` leaves at least the minimum input budget (e.g. 64 B) inside the
+  chosen blocks and `save::BUF`;
+- the file uses only the blocks the final length needs — the chosen allocation
+  is a maximum budget, not zero-padded blocks.
 
-The snapshot cap is enough for every existing example world (largest is Castle
-Town at 23,031 B) and nearly every normal save. If the starting snapshot is
-larger, refuse before recording with a clear `WORLD TOO LARGE FOR DEMO` message.
-Do not try to prune edits in v1: a full snapshot makes recording and playback
-provably identical. If pruning becomes necessary later, it must preserve every
-edit that could touch a visited chunk and be validated as a normal VOXS payload;
-treat that as a separate optimisation.
+### Recording-size budget (memory-card blocks)
 
-A demo of a fresh unedited world has a snapshot of roughly 0.6–1 KiB. With event
-compression, short/medium demos therefore fit in **one card block**; larger
-starting worlds or longer streams spill into extra blocks naturally. Deleting a
-demo deletes its one file.
+Allow a per-recording block allocation choice at start:
+
+- Serialize the starting snapshot first (into `BUF`) to learn `snapshot_len`.
+- Compute `min_blocks` from the header + snapshot + audio cap + a small minimum
+  input; compute `max_blocks` from the card's free blocks and from `save::BUF`
+  capacity. With `BUF = 32,560 B`, four blocks are the practical ceiling
+  (`blocks_for(16 + len) <= 4` gives up to ~32,496 payload bytes); choosing more
+  slots than that would need either a larger scratch or writing parts to the
+  card during recording, which v1 deliberately avoids.
+- Show a small allocation prompt on the pause/record dialog: e.g.
+  `RECORDING SIZE: 2 BLOCKS (MAX 4)`, `LEFT/RIGHT` to step
+  `min_blocks..=max_blocks`, showing free card blocks and the resulting budget;
+  `Cross` starts, `Circle` backs out. Default is 1 block (or `min_blocks` if the
+  snapshot itself requires more).
+- Preflight that the card has at least the selected blocks free; the actual
+  write on stop uses the exact blocks for the final file and gives back any
+  unused part of the budget to the card.
+- `input_cap = chosen_payload_capacity - 40 - 256 - snapshot_len`, clamped to
+  `BUF`; recording auto-stops when that cap is reached. A fresh-world snapshot is
+  roughly 0.6–1 KiB, so choosing 4 blocks leaves ~31 KiB for input, roughly four
+  times the default one-block stream.
+
+The snapshot budget still covers every existing example world (largest is Castle
+Town at 23,031 B) and nearly every normal save. If the snapshot cannot fit even
+the maximum useful allocation, refuse before recording with a clear
+`WORLD TOO LARGE FOR DEMO` message. Do not try to prune edits in v1: a full
+snapshot makes recording and playback provably identical. If pruning becomes
+necessary later, it must preserve every edit that could touch a visited chunk
+and be validated as a normal VOXS payload; treat that as a separate optimisation.
+
+With the default one-block budget, a demo of a fresh unedited world (snapshot
+around 0.6–1 KiB) fits short/medium event-compressed lengths in **one card
+block**; selecting 2–4 blocks extends it proportionally for longer or busier
+demos. Deleting a demo deletes its one file.
 
 `save::serialize` should be factored into a helper that writes into any slice
 (`serialize_into(out, player, day)`) and `save::load`'s parsing should be
@@ -252,19 +284,27 @@ the card path using the same helpers.
 
 ### `BUF` use while recording
 
-`save::BUF` is reserved for the whole recording session:
+`save::BUF` is reserved for the whole recording session. Let `total_cap` be
+the chosen block budget's payload capacity (capped to `BUF.len()`); after
+serializing the snapshot, place it at the tail of that region and compute the
+usable input cap:
 
 ```
-[ 40 B header ][ 7,920 B input cap ][ 256 B audio cap ][ snapshot <= 24,344 B ]
+[ 40 B header ][ input <= input_cap ][ 256 B audio cap ][ snapshot_len ][ unused pad ]
+|<---------------------------- total_cap (<= 32,560 B) --------------------------->|
 ```
 
-- At recording start, serialize the snapshot into the tail region. If its
-  length exceeds the tail, abort recording cleanly.
+- At recording start, serialize the snapshot (temporarily at the start of
+  `BUF`), choose the block budget, then move the snapshot to
+  `total_cap - snapshot_len` (copy backwards so the overlap is safe) and compute
+  `input_cap = total_cap - 40 - 256 - snapshot_len`.
 - Build the snapshot and clean reload first, then start writing input into the
   fixed front region while playing. The snapshot tail remains untouched.
-- At stop, compact input and audio down to their actual lengths by copying the
-  snapshot left inside `BUF` (forward copy, destination below source), fill in
-  the header and checksum, then write the contiguous file to the card.
+- At stop, compact audio down to `40 + input_len` and the snapshot down to
+  `40 + input_len + audio_len` (forward copies; destinations are below sources),
+  fill in the header and checksum, then write the contiguous file to the card.
+  The file's real length determines its blocks; the unused tail of the chosen
+  budget is not written.
 - Playback reads the whole file into `BUF` and uses the header lengths to slice
   input, audio and snapshot.
 
@@ -281,12 +321,14 @@ Add a `RECORD DEMO` row to the pause menu (near SAVE WORLD). Selecting it:
    audio CD was active). If not, show `INSERT GAME DISC TO RECORD DEMO` and stay
    in the pause menu.
 2. Require a formatted card with enough free blocks. Serialize the snapshot into
-   `BUF` tail, compute `blocks_for(40 + snapshot_len + input_cap + audio_cap)`
-   (using the real `psx_mc` block calculation, not a hand estimate) and check
-   free blocks. If a card cannot fit header + snapshot + at least a minimal
-   input budget, show `MEMORY CARD FULL` and refuse before recording; otherwise
-   reduce `input_cap` to the largest value that fits the available blocks (up to
-   the 7,920 B hard cap) so the take cannot become unsaveable.
+   `BUF` to learn its length, compute `min_blocks`/`max_blocks` from the real
+   `psx_mc` block rule and free blocks, and prompt for the recording block
+   allocation (`min_blocks..=max_blocks`, default 1 or `min_blocks`). If the card
+   cannot fit the header + snapshot + audio cap + a minimal input even at the
+   largest useful allocation, show `MEMORY CARD FULL` and refuse before
+   recording. Otherwise preflight the selected block count and derive
+   `input_cap` from the selected budget exactly as above so the take cannot
+   become unsaveable.
 3. Require a single-region (endless) world (`world_regions() < 2`) for v1; the
    finite 128×128 multi-region format is retired and its edits live in separate
    files. Refuse others explicitly rather than record a different world.
@@ -591,8 +633,11 @@ Add loading kinds/lines:
 
 ## Recommended defaults (locked unless changed)
 
-- Input stream cap `7,920 B`, audio cap `256 B`, header `40 B`, snapshot cap
-  `24,344 B` inside `save::BUF`.
+- Per-recording block budget selectable at start: `min_blocks..=max_blocks`
+  (default 1 block, capped by free card blocks and `save::BUF`; four data blocks
+  are the practical ceiling in v1). Actual file uses only the blocks it needs.
+- Audio cap `256 B`, header `40 B`, and `input_cap = selected block budget -
+  40 - 256 - snapshot_len` inside `save::BUF`.
 - Event/RLE input with quantised sticks (`raw & 0xFC`), varint skip, bitmask
   field deltas, recorded `sim_n`; playback ignores wall-clock catch-up.
 - Recording starts from a clean reload of a full `VOXS` snapshot; transient
