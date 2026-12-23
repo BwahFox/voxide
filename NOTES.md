@@ -148,5 +148,7 @@ direction was dropped.
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit
   4; PS1 LOCK TIME cheat / PC L key), and HUD-hide cheat (runtime toggle; PS1
-  HIDE HUD row / PC F1). Format stays VOXS v24 with spare mode-flag bits; old
-  saves still load.
+  HIDE HUD row / PC F1). Sky salt 0x3D42 gives seed 0 a compact showcase
+  archipelago; `pc/examples/sky_citadel.rs` builds the updated Sky Citadel
+  example save (349 edits, 11,357 cells, 2,599 B payload, 1 card block).
+  Format stays VOXS v24 with spare mode-flag bits; old saves still load.

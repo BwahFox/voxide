@@ -1193,7 +1193,7 @@ fn shape_from(cont: i32, ero: i32, hill: i32, mtn: i32) -> i32 {
 /// Sky Islands world type: a column returns `(surface y, bottom y)` for a
 /// floating island, or None for open sky. Pure noise, so generation, spawn
 /// search and unloaded-column queries agree.
-const SKY_SALT: i32 = 0x51A7;
+const SKY_SALT: i32 = 0x3D42;
 #[inline(never)]
 #[optimize(size)]
 fn sky_column(wx: i32, wz: i32) -> Option<(i32, i32)> {
