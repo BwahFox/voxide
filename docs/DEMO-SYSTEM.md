@@ -445,7 +445,9 @@ stall playback:
 
 - **Jukebox:** record actions in the audio table; playback applies them and does
   not open the picker UI.
-- **Signs:** playback ignores the read action (no simulation state changes).
+- **Signs:** playback allows the read popup and the placement editor UI; they
+  edit only in-RAM sign state (never the memory card), and replay resumes when
+  the viewer closes the modal.
 - **Pause/options/controls/cheats/world list/OSK:** never recorded. Pressing
   START during recording opens the normal pause tree with recording suspended
   (simulation paused and frame clock frozen, so no catch-up frames are captured
@@ -584,11 +586,13 @@ its physics/mob/render logic:
    Keep the real pad separately for exit input.
 3. Keep `frame` incrementing once per demo frame, so `frame`-seeded RNG and
    interactions match the recording.
-4. Suppress modal interactions that cannot be replayed (jukebox UI, signs,
+4. Suppress modal interactions that cannot be replayed (jukebox UI,
    card/options/quit/exit); apply recorded jukebox commands from the side table.
-   Recorded main-loop input (walk/use/break/craft/inventory/chest) runs through
-   the normal code. Card writes/format/delete/save and world-exit paths remain
-   disabled for the whole playback.
+   Sign read/edit UI is allowed (RAM only; no memory-card writes) and resumes
+   playback when the viewer closes it. Recorded main-loop input
+   (walk/use/break/craft/inventory/chest) runs through the normal code. Card
+   writes/format/delete/save and world-exit paths remain disabled for the whole
+   playback.
 5. Draw the `DEMO` overlay through the normal UI path (small label, e.g. top-right
    or under the HUD); HUD stays as in the concept capture. Optional blinking is
    fine, but do not let overlay drawing alter simulation.

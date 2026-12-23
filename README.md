@@ -279,7 +279,9 @@ Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
 demo, Square deletes it after confirmation, Circle backs out. Playback shows a
 small `DEMO` label, disables all card writes/saves, formatting and pause/exit
 menus, and ends normally or on a real Start/Cross/Circle press by returning to
-the title without saving. When the title song ends naturally, the game checks
+the title without saving. Sign reading and the sign editor still open during
+playback (the demo resumes when you close them), but sign edits stay in RAM
+and nothing is written to the memory card. When the title song ends naturally, the game checks
 the memory card and picks one demo at random from every valid recorded card
 demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root; CD
 demos load behind `Loading world from CD...` and `Do not remove the CD from

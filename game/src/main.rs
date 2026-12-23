@@ -3668,6 +3668,9 @@ fn main() {
             }
 
             let was_in_menu = menu != 0;
+            // Capture menu/modal ownership before a confirmation, menu close or
+            // modal button can leak into the world on the same or next poll.
+            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut menu_held);
             // Bedrock PS layout: SQUARE toggles crafting, TRIANGLE the inventory.
             // Each opener only acts from the world or its own menu -- SQUARE means
             // "withdraw" inside the chest/furnace panels. Only the pause menu
@@ -3686,12 +3689,15 @@ fn main() {
                 sfx::blip();
             }
             // START opens the options menu, and closes whatever menu is open
-            // (the death screen excepted -- only respawn leaves it). Playback
-            // blocks the pause tree entirely; during recording it only suspends
-            // and a missing game disc blocks resuming.
+            // (the death screen excepted -- only respawn leaves it). From the
+            // world use the menu-owned latch so closing a modal with Start
+            // cannot reopen pause; inside a menu Start still closes it.
+            // Playback blocks the pause tree entirely; during recording it only
+            // suspends and a missing game disc blocks resuming.
+            let start_pad = if menu == 0 { world_pad } else { pad };
             if menu != MENU_DEAD
                 && !demo_run::playing()
-                && pad.pressed_since(previous, button::START)
+                && start_pad.pressed_since(previous, button::START)
             {
                 if menu != 0
                     && matches!(menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS)
@@ -3709,9 +3715,6 @@ fn main() {
                 }
             }
 
-            // Capture menu ownership before a confirmation or close can leak
-            // into the world on the same poll.
-            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut menu_held);
             if menu != 0 {
                 let n = match menu {
                     1 => 0,        // the crafting strip navigates itself (craft.rs)
@@ -4323,16 +4326,25 @@ fn main() {
                         }
                     } else if bstate::is_sign(tb) {
                         used = true;
-                        if !demo_run::playing() {
-                            sign::read(&font, &mut fb, bstate::sign_slot(tb));
-                            if demo_run::recording() {
-                                previous = demo_run::prev_buttons();
-                            } else {
-                                let now = poll_pad().buttons;
-                                previous = now;
-                                menu_held = menu_tree::latch_buttons(now);
-                            }
+                        // Sign read UI is allowed during playback: it only
+                        // reads/changes RAM, never the memory card. Playback
+                        // resumes when the viewer closes the popup.
+                        sign::read(&font, &mut fb, bstate::sign_slot(tb));
+                        let now = poll_pad().buttons;
+                        previous = if demo_run::recording() {
+                            demo_run::prev_buttons()
+                        } else {
+                            now
+                        };
+                        menu_held = menu_tree::latch_buttons(now);
+                        if demo_run::playing() {
+                            real_prev = now;
                         }
+                        // Modal time must not become a catch-up burst in the
+                        // recorded/world clock.
+                        prev_vbl = interrupts::vblank_count();
+                        game_clock.realign(prev_vbl.wrapping_add(1));
+                        game_clock.end_frame();
                     } else if bstate::is_bed(tb) {
                         used = true;
                         use_bed(pick.bx, pick.by, pick.bz, day);
@@ -4680,17 +4692,24 @@ fn main() {
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
                             } else if player.selected == SIGN {
-                                if !demo_run::playing() {
-                                    let b = get_block_i32(px, py, pz);
-                                    sign::edit(&font, &mut fb, bstate::sign_slot(b));
-                                    if demo_run::recording() {
-                                        previous = demo_run::prev_buttons();
-                                    } else {
-                                        let now = poll_pad().buttons;
-                                        previous = now;
-                                        menu_held = menu_tree::latch_buttons(now);
-                                    }
+                                // The editor is allowed during playback too;
+                                // it edits the in-RAM sign only (no card write)
+                                // and the demo resumes after the keyboard closes.
+                                let b = get_block_i32(px, py, pz);
+                                sign::edit(&font, &mut fb, bstate::sign_slot(b));
+                                let now = poll_pad().buttons;
+                                previous = if demo_run::recording() {
+                                    demo_run::prev_buttons()
+                                } else {
+                                    now
+                                };
+                                menu_held = menu_tree::latch_buttons(now);
+                                if demo_run::playing() {
+                                    real_prev = now;
                                 }
+                                prev_vbl = interrupts::vblank_count();
+                                game_clock.realign(prev_vbl.wrapping_add(1));
+                                game_clock.end_frame();
                             }
                         } else {
                             sfx::blip(); // nothing placed (empty stack or blocked cell)

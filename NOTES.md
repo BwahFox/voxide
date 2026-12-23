@@ -163,9 +163,11 @@ direction was dropped.
   codegen moved to `opt-level = 2`; refreshed PGO layout leaves 38,536 B free
   in the shipping link (unprofiled off build has more). Gate checks cover card
   demo play/cancel/natural end/no second attract, delete, record-save-play, and
-  card fixtures stay unchanged during playback. Also fixed two 0.8.0 console
-  bugs: closing a menu no longer leaks its button (Circle sneak, Cross jump,
-  Start, Square) into the world until release; looking straight up sends the
+  card fixtures stay unchanged during playback. Sign read/edit UI is allowed
+  during playback (in-RAM only, no card write) and modal close buttons stay
+  latched through release so they do not leak into the world or re-open pause.
+  Also fixed two 0.8.0 console bugs: closing a menu no longer leaks its button
+  (Circle sneak, Cross jump, Start, Square) into the world until release; looking straight up sends the
   sky horizon off-view instead of pinning it at mid-screen (no ground haze
   over the lower half, no sun/moon clipping) and stops `project_dir` culling
   overhead clouds by absolute depth.
