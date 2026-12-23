@@ -279,9 +279,11 @@ Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
 demo, Square deletes it after confirmation, Circle backs out. Playback shows a
 small `DEMO` label, disables all card writes/saves, formatting and pause/exit
 menus, and ends normally or on a real Start/Cross/Circle press by returning to
-the title without saving. If the disc holds `DEMO1.VXD` through `DEMO8.VXD`
-in its root, a random one may play as title attract after the title song ends
-behind `Loading world from CD...` and `Do not remove the CD from the drive!`.
+the title without saving. When the title song ends naturally, the game checks
+the memory card and picks one demo at random from every valid recorded card
+demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root; CD
+demos load behind `Loading world from CD...` and `Do not remove the CD from
+the drive!`.
 
 ### Signs
 
@@ -394,7 +396,7 @@ sandboxing. Snow now spreads to open dirt like grass; closing a menu no
 longer leaks the closing button into the world (closing a chest no longer
 sneaks); and looking straight up keeps a clean sky dome instead of painting
 ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **39,000 B free RAM** (updated after the sky
+`opt-level = 2`; shipping link: **38,536 B free RAM** (updated after the sky
 fix; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on

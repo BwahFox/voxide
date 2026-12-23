@@ -152,14 +152,15 @@ direction was dropped.
   budget/visited core in `game/src/demo.rs`, PS1 glue in `game/src/demo_run.rs`,
   `save::BUF` + idle `JOB` scratch reuse, packed-edit pruning in `edits.rs`,
   hidden `VXDM` v1 card files `BESLES-00000VXDEMO01..99`, Triangle DEMOS menu,
-  CD `DEMO1..8.VXD` boot scan and title-song-end attract, jukebox side-table,
+  CD `DEMO1..8.VXD` boot scan and title-song-end attract (pool includes valid
+  card demos checked when the choice is made), jukebox side-table,
   recording guards/stop/block-budget screens, and full playback sandboxing.
   `tools/voxide-tools` gained `make-demo` (snapshot+tape -> `.VXD`, optional
   card image) and `validate_payload`; `assets/demos/DEMO1.VXD` is packaged by
   `make pack`. VOXS stays v24. Snow now spreads to open dirt like grass (5/20,
   grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
   the world on the closing poll (menu-owned latch through release). Release
-  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 39,000 B free
+  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 38,536 B free
   in the shipping link (unprofiled off build has more). Gate checks cover card
   demo play/cancel/natural end/no second attract, delete, record-save-play, and
   card fixtures stay unchanged during playback. Also fixed two 0.8.0 console

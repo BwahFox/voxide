@@ -752,6 +752,58 @@ pub(crate) fn end_recording_for_card_action(fb: &mut screen::Screen, font: &Font
     }
 }
 
+// ---- Title attract pool ----------------------------------------------------
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AttractDemo {
+    Card(u8),
+    Cd(usize),
+}
+
+/// Pick one demo at random when the title song ends: the pool is every valid
+/// recorded demo on the memory card (checked now, not at boot) plus the CD
+/// `DEMO<n>.VXD` files when the game disc is in the drive. Returns None when
+/// there is no playable demo.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
+    let cd_count = if music::disc_is_game() {
+        music::cd_demo_count()
+    } else {
+        0
+    };
+    // Check the card only when a demo is actually being chosen.
+    let card = save::demos();
+    let mut card_count = 0usize;
+    let mut i = 0;
+    while i < card.count {
+        if card.entries[i].valid {
+            card_count += 1;
+        }
+        i += 1;
+    }
+    let total = cd_count + card_count;
+    if total == 0 {
+        return None;
+    }
+    let mut pick = (seed as usize) % total;
+    if pick < cd_count {
+        return Some(AttractDemo::Cd(pick));
+    }
+    pick -= cd_count;
+    i = 0;
+    while i < card.count {
+        if card.entries[i].valid {
+            if pick == 0 {
+                return Some(AttractDemo::Card(card.entries[i].slot));
+            }
+            pick -= 1;
+        }
+        i += 1;
+    }
+    None
+}
+
 // ---- Card / CD demo loading ------------------------------------------------
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

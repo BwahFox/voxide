@@ -23,7 +23,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
 | 0.8.0 (Sky Islands, ores, cheats, v24 ribbons, size pass) | 9,656 B |
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
-| 0.9.0 (demo system, snow spread, menu button latch, opt-level 2 size pass) | 39,000 B |
+| 0.9.0 (demo system, snow spread, menu button latch, opt-level 2 size pass) | 38,536 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -47,7 +47,7 @@ left intact so `busy()` stays false while recording; the only new static state i
 at most 4 card blocks (`payload_capacity(4)` = 32,496 B), matching the `BUF` practical
 ceiling (`VXDM` header 40 B + up to 256 B audio + input + pruned snapshot). Release
 codegen moved to `opt-level = 2` to pay for the demo/menu code and the refreshed PGO
-layout leaves 39,000 B free in the shipping link.
+layout leaves 38,536 B free in the shipping link.
 
 ## World edits
 

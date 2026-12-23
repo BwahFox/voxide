@@ -21,7 +21,7 @@ Implementation notes (0.9.0):
   demo, packaged by `make pack` with `--file`.
 - `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
   `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
-- The release build uses `opt-level = 2`; the shipping PGO link has 39,000 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 38,536 B
   free RAM (see `LIMITS.md`).
 
 ## Summary
@@ -54,7 +54,8 @@ matters on a 15-block card. Pruning means a demo started in a large edited world
 actually loads.
 
 CD demos use the same single-file format (`DEMO1.VXD..` in the game disc root)
-and are selected randomly when the title song finishes naturally.
+and share the title-song-end random pool with valid recorded card demos; the
+memory card is checked when the choice is made.
 
 ## Goals and constraints
 
@@ -631,7 +632,7 @@ naturally (`picked == 1`, `Event::Finished` or elapsed ≥ piece length in
 `poll`), not when the title is left or a jukebox stop occurs. `main_menu` checks
 it while at the title root with no card open and no player input that frame:
 
-- if CD demos are cached and the drive reports the game disc, pick one at random
+- check the memory card for valid recorded demos at choice time and include them in the pool with the cached CD demos (when the drive reports the game disc); pick one entry at random
   and start CD demo loading;
 - if none are available, do nothing;
 - if the player is in SETTINGS/CONTROLS/CREDITS or pressing input, clear/ignore

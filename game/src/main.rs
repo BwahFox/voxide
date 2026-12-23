@@ -5172,27 +5172,33 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;
         // Title attract: when the title-selected song ends naturally, no card
-        // is open and nobody is pressing anything, pick a cached CD demo.
+        // is open and nobody is pressing anything, pick from the CD demos and
+        // the valid recorded demos on the memory card (checked at choice time).
         let title_ended = music::take_title_ended();
         if title_ended
             && !controls
             && credits == 0
             && !settings
             && pad.bits() == 0
-            && music::cd_demo_count() != 0
-            && music::disc_is_game()
         {
-            let count = music::cd_demo_count();
-            let idx = ((t.wrapping_mul(2_654_435_761) as usize)
-                ^ interrupts::vblank_count() as usize)
-                % count;
-            unsafe {
-                TITLE_DEMO = true;
-                TITLE_DEMO_CD = true;
-                TITLE_DEMO_INDEX = idx;
+            let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+            if let Some(choice) = demo_run::pick_title_attract(seed) {
+                unsafe {
+                    TITLE_DEMO = true;
+                    match choice {
+                        demo_run::AttractDemo::Cd(index) => {
+                            TITLE_DEMO_CD = true;
+                            TITLE_DEMO_INDEX = index;
+                        }
+                        demo_run::AttractDemo::Card(slot) => {
+                            TITLE_DEMO_CD = false;
+                            TITLE_DEMO_SLOT = slot;
+                        }
+                    }
+                }
+                sfx::confirm();
+                return;
             }
-            sfx::confirm();
-            return;
         }
         if go && sel == 0 {
             unsafe {
