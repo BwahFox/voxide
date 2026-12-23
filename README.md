@@ -370,8 +370,9 @@ Save format is now VOXS v24 with diagonal ribbon edit records (thickness
 records of every block kind, packed-save validation rejects undefined line bits
 and out-of-order records, grown trees reserve 40 slots, and streaming base-match
 sync scans only the local home-chunk window. Host tools `save-inspect` and
-`save-vacuum` inspect/repack worlds on raw `.mcd`/`.mcr` images. PS1 link:
-9,816 B free RAM, 3,236 B boot-overlay headroom. See the changelog for details.
+`save-vacuum` inspect/repack worlds on raw `.mcd`/`.mcr` images. Players
+now walk up slabs and stairs automatically on PS1 and PC. PS1 link:
+9,640 B free RAM, 3,060 B boot-overlay headroom. See the changelog for details.
 
 **0.7.3**: tamed wolves can sit and stand with L2 / right-click
 (use a non-food item; meat still heals), stay put while sitting, and keep their
