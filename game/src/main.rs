@@ -10709,9 +10709,15 @@ fn render_near_block_shell(cam: &Camera) {
                             let cl_hi = unsafe { MAT_CLUT_HI[0][tile] };
                             let tp_hi = unsafe { MAT_TPAGE_HI[0][tile] };
                             // The light of a face is the light of the cell in front of it.
+                            // Use the full sky bucket, not the old two-bucket mid value:
+                            // the near shell is the player's 3x3 surroundings, and a
+                            // hardcoded dim bucket made a dark square around them outdoors.
+                            // At night or under cover the torch tier still outranks the
+                            // dimmed sky tint and lights the shell.
                             let (fx, fy, fz) = (bx + DIRS[dir].0, by + DIRS[dir].1, bz + DIRS[dir].2);
                             let row = unsafe {
-                                &MAT_CCMD[1 | torch_tier_at(fx, fy, fz) << 2][0][shade_of(dir)]
+                                &MAT_CCMD[(SKY_LEVELS - 1) | torch_tier_at(fx, fy, fz) << 2][0]
+                                    [shade_of(dir)]
                             };
                             let make = |index: usize, u: i32, v: i32| -> ClipVert {
                                 let (x, y, z) = camera[index];
