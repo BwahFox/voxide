@@ -14,6 +14,16 @@ pub const MAGIC: [u8; 4] = *b"VXDM";
 pub const VERSION: u16 = 1;
 /// Header flag: the 7-byte jukebox command table is non-empty.
 pub const FLAG_AUDIO: u16 = 1;
+/// Header flag: the demo starts with GOD MODE enabled.
+pub const FLAG_CHEAT_GOD: u16 = 1 << 1;
+/// Header flag: the demo starts with HIDE HUD enabled.
+pub const FLAG_CHEAT_HUD: u16 = 1 << 2;
+/// Header flag: the demo starts with the player flying.
+pub const FLAG_CHEAT_FLY: u16 = 1 << 3;
+/// All header flag bits understood by this version.
+pub const FLAG_CHEAT_MASK: u16 = FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY;
+/// All known header flags.
+pub const FLAGS_KNOWN: u16 = FLAG_AUDIO | FLAG_CHEAT_MASK;
 /// Fixed reserve for the jukebox command table.
 pub const AUDIO_CAP: usize = 256;
 /// One jukebox command record.
@@ -131,7 +141,7 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
         return None;
     }
     let flags = get_u16(buf, 6);
-    if flags & !FLAG_AUDIO != 0 {
+    if flags & !FLAGS_KNOWN != 0 {
         return None;
     }
     let frame_count = get_u32(buf, 8);

@@ -14,14 +14,16 @@ New in v0.9.0:
   BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
   Triangle on the WORLDS screen (with delete). Playback is sandboxed from all
   card/save/exit actions and ends normally or on a real Start/Cross/Circle.
-- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root can play after
-  the title song ends, behind the CD loading/removal warnings.
+- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root and recorded
+  card demos share the title-song-end random pool.
+- Recording captures active HIDE HUD / GOD MODE / flight cheats and restores
+  them on playback; cheats are locked while a take is recording.
 - Snow now spreads to open dirt the same way grass does.
 - Closing a menu no longer leaks its closing button into the world (closing a
   chest no longer triggers sneak).
 - Looking straight up keeps a clean sky dome (no horizon/ground haze across
   the lower screen and no clipped sun/moon).
-- PS1 size pass: release opt-level 2; shipping link has 38,536 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 38,184 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

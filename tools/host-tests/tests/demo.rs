@@ -131,6 +131,35 @@ fn header_checksum_and_slot_patch_round_trip() {
 }
 
 #[test]
+fn header_cheat_flags_round_trip_and_unknown_bits_are_rejected() {
+    let body = b"body";
+    let mut file = vec![0u8; HEADER_LEN + body.len()];
+    let h = Header {
+        flags: FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY,
+        frame_count: 0,
+        sim_ticks: 0,
+        input_len: 0,
+        audio_len: 0,
+        snapshot_len: body.len() as u32,
+        checksum: 0,
+        world_name: *b"CHEATS  ",
+        slot: 0,
+    };
+    let mut hdr = [0u8; HEADER_LEN];
+    write_header(&mut hdr, &h);
+    file[..HEADER_LEN].copy_from_slice(&hdr);
+    file[HEADER_LEN..].copy_from_slice(body);
+    let len = file.len();
+    assert!(seal(&mut file, len));
+    let parsed = parse_file(&file).unwrap();
+    assert_eq!(parsed.flags, FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY);
+    // Unknown flag bits stay rejected.
+    let mut bad = file.clone();
+    bad[6] |= 0x80;
+    assert!(parse_file(&bad).is_none());
+}
+
+#[test]
 fn audio_records_validate_and_reject_bad_modes_frames() {
     let mut table = [0u8; AUDIO_CAP];
     let e0 = AudioEvent { frame: 10, cmd: AUDIO_PLAY, a: 2, b: 1 };

@@ -152,6 +152,15 @@ pub fn reset() {
     }
 }
 
+/// Restore the two session cheat toggles carried by a demo header.
+#[optimize(size)]
+pub fn restore_flags(god: bool, hud_hidden: bool) {
+    unsafe {
+        GOD = god;
+        HUD_HIDDEN = hud_hidden;
+    }
+}
+
 /// Keep health, hunger and breath full. Called every sim tick.
 #[optimize(size)]
 pub fn hold_god(p: &mut Player) {
@@ -170,6 +179,19 @@ fn mark(msg: &'static str) {
 #[inline(never)]
 #[optimize(size)]
 pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Player) -> Act {
+    if crate::demo_run::recording() {
+        // The cheats page is a suspended pause menu; changing simulation state
+        // here would not be in the recorded input stream and would desync
+        // playback. Active cheats carry over via the demo header flags instead.
+        if pad.pressed_since(prev, button::CROSS)
+            || pad.pressed_since(prev, button::LEFT)
+            || pad.pressed_since(prev, button::RIGHT)
+        {
+            mark("CHEATS LOCKED WHILE RECORDING");
+            sfx::blip();
+        }
+        return Act::None;
+    }
     let dir = if pad.pressed_since(prev, button::LEFT) {
         -1
     } else if pad.pressed_since(prev, button::RIGHT) {

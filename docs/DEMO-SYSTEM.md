@@ -17,11 +17,19 @@ Implementation notes (0.9.0):
   `prune_payload_in_place`; `edits.rs` has in-place packed edit pruning.
 - `tools/voxide-tools/src/bin/make-demo.rs` builds `DEMO*.VXD` from a packed
   VOXS snapshot and a PXITAPE1/PXITAPE2 tape (validating the snapshot and
-  tape); `assets/demos/DEMO1.VXD` is the committed small flat-world attract
-  demo, packaged by `make pack` with `--file`.
+  tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
+  `assets/demos/DEMO1.VXD` is the committed small flat-world attract demo,
+  packaged by `make pack` with `--file`.
 - `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
   `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
-- The release build uses `opt-level = 2`; the shipping PGO link has 38,536 B
+- Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and
+  player flight) are captured in the VXDM header flags when a recording
+  starts, restarted at the clean reload and applied on both card and CD
+  playback. Mode flags (creative, peaceful, flat, sky, time lock) already ride
+  in the snapshot. The CHEATS page refuses state changes while recording (it
+  would otherwise change simulation outside the input stream and desync
+  playback); configure cheats before starting the recording.
+- The release build uses `opt-level = 2`; the shipping PGO link has 38,184 B
   free RAM (see `LIMITS.md`).
 
 ## Summary
@@ -250,7 +258,7 @@ All integers little-endian. Header, 40 bytes:
 | ---: | ---: | --- |
 | 0 | 4 | magic `VXDM` |
 | 4 | 2 | format version `1` |
-| 6 | 2 | flags (bit 0 = audio command table present) |
+| 6 | 2 | flags (bit 0 = audio command table present, bit 1 = GOD MODE, bit 2 = HIDE HUD, bit 3 = flying) |
 | 8 | 4 | `frame_count` |
 | 12 | 4 | `sim_ticks` total |
 | 16 | 2 | `input_len` |

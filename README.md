@@ -266,7 +266,10 @@ its tracks are listed, and with no disc the picker says `INSERT DISC`).
 Press Start and choose RECORD DEMO to record a deterministic input replay. The
 game requires the game disc and a formatted card, then asks how many card
 blocks (1 to 4) the demo may use; Cross starts from a clean reload of the
-current world (behind `PREPARING DEMO`) and shows a small `REC` label. While
+current world (behind `PREPARING DEMO`) and shows a small `REC` label. Active
+cheats such as HIDE HUD, GOD MODE and flight are captured with the recording
+and restored during playback; the CHEATS menu is locked while recording so
+mid-take changes cannot desync the replay. While
 recording, Start opens the menu with the take suspended and the row changes to
 STOP RECORDING..., which offers resume, save or discard. Saving prunes the
 starting snapshot to the chunks the take visited and writes one hidden
@@ -398,7 +401,7 @@ sandboxing. Snow now spreads to open dirt like grass; closing a menu no
 longer leaks the closing button into the world (closing a chest no longer
 sneaks); and looking straight up keeps a clean sky dome instead of painting
 ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **38,536 B free RAM** (updated after the sky
+`opt-level = 2`; shipping link: **38,184 B free RAM** (updated after the sky
 fix; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on

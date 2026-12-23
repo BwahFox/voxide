@@ -160,12 +160,15 @@ direction was dropped.
   `make pack`. VOXS stays v24. Snow now spreads to open dirt like grass (5/20,
   grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
   the world on the closing poll (menu-owned latch through release). Release
-  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 38,536 B free
+  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 38,184 B free
   in the shipping link (unprofiled off build has more). Gate checks cover card
   demo play/cancel/natural end/no second attract, delete, record-save-play, and
   card fixtures stay unchanged during playback. Sign read/edit UI is allowed
   during playback (in-RAM only, no card write) and modal close buttons stay
   latched through release so they do not leak into the world or re-open pause.
+  Initial HIDE HUD/GOD/flight cheats are stored in VXDM header flags (mode
+  flags stay in VOXS) and restored on recording start and playback; the CHEATS
+  page is locked while recording to avoid unrecorded state changes.
   Also fixed two 0.8.0 console bugs: closing a menu no longer leaks its button
   (Circle sneak, Cross jump, Start, Square) into the world until release; looking straight up sends the
   sky horizon off-view instead of pinning it at mid-screen (no ground haze

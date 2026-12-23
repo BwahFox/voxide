@@ -34,6 +34,7 @@ static mut PLAY_AUDIO_OFF: usize = 0;
 static mut PLAY_AUDIO_LEN: usize = 0;
 static mut PLAY_AUDIO_POS: usize = 0;
 static mut PLAY_CD: bool = false;
+static mut CHEAT_FLAGS: u16 = 0;
 
 pub(crate) fn recording() -> bool {
     unsafe { STATE == RECORDING }
@@ -98,9 +99,38 @@ pub(crate) fn reset_session() {
         PLAY_AUDIO_LEN = 0;
         PLAY_AUDIO_POS = 0;
         PLAY_CD = false;
+        CHEAT_FLAGS = 0;
     }
     if !save::busy() {
         save::reset_demo_scratch();
+    }
+}
+
+/// Capture the session cheat state that is not in the VOXS snapshot.
+pub(crate) fn capture_cheats(player: &Player) -> u16 {
+    let mut f = 0u16;
+    if cheat::god() {
+        f |= demo::FLAG_CHEAT_GOD;
+    }
+    if cheat::hud_hidden() {
+        f |= demo::FLAG_CHEAT_HUD;
+    }
+    if player.fly {
+        f |= demo::FLAG_CHEAT_FLY;
+    }
+    f
+}
+
+/// Restore the session cheat toggles from a demo header flag word.
+fn apply_cheats(player: &mut Player, flags: u16) {
+    cheat::restore_flags(
+        flags & demo::FLAG_CHEAT_GOD != 0,
+        flags & demo::FLAG_CHEAT_HUD != 0,
+    );
+    player.fly = flags & demo::FLAG_CHEAT_FLY != 0;
+    player.fly_tap = 0;
+    if player.fly {
+        player.vy = 0;
     }
 }
 
@@ -108,7 +138,12 @@ pub(crate) fn reset_session() {
 /// scratch. Reserves the BUF layout and marks the starting loaded ring.
 #[inline(never)]
 #[optimize(size)]
-pub(crate) fn begin_recording(player: &Player, snapshot_len: usize, blocks: u8) -> bool {
+pub(crate) fn begin_recording(
+    player: &mut Player,
+    snapshot_len: usize,
+    blocks: u8,
+    cheats: u16,
+) -> bool {
     if save::busy() || playing() || blocks == 0 || blocks as usize > MAX_BLOCKS {
         return false;
     }
@@ -139,7 +174,9 @@ pub(crate) fn begin_recording(player: &Player, snapshot_len: usize, blocks: u8) 
         LAST_CZ = i32::MAX;
         DEC = Decoder::new(0, 0);
         PLAY_CD = false;
+        CHEAT_FLAGS = cheats & demo::FLAG_CHEAT_MASK;
     }
+    apply_cheats(player, unsafe { CHEAT_FLAGS });
     note_position(player.x, player.z, world::dimension());
     true
 }
@@ -256,7 +293,8 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     let snap_at = HEADER_LEN + input_len + audio_len;
     buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
     let mut h = Header::EMPTY;
-    h.flags = if audio_len != 0 { demo::FLAG_AUDIO } else { 0 };
+    h.flags = (if audio_len != 0 { demo::FLAG_AUDIO } else { 0 })
+        | unsafe { CHEAT_FLAGS };
     h.frame_count = unsafe { FRAME_COUNT };
     h.sim_ticks = unsafe { SIM_TICKS };
     h.input_len = input_len as u16;
@@ -522,6 +560,7 @@ pub(crate) fn start_recording_flow(
         save::reset_demo_scratch();
         return false;
     };
+    let cheats = capture_cheats(player);
     let scratch = save::demo_snapshot_scratch();
     let payload = &scratch[..snapshot_len];
     if restore_snapshot(
@@ -538,7 +577,7 @@ pub(crate) fn start_recording_flow(
         unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
         return false;
     }
-    if !begin_recording(player, snapshot_len, chosen) {
+    if !begin_recording(player, snapshot_len, chosen, cheats) {
         save::reset_demo_scratch();
         unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
         return false;
@@ -842,6 +881,7 @@ fn finish_demo_load(
     if restore_snapshot(player, day, fb, font, &buf[snap_at..snap_end], kind).is_err() {
         return Err(LoadFailure::BadDemo);
     }
+    apply_cheats(player, h.flags);
     start_playback(h, source_cd);
     if source_cd {
         music::enter_world();

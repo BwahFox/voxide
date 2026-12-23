@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use psx_mc::{Card, RamCard};
 use voxide_tools::demo::{
     blocks_for_len, seal, write_header, Encoder, FrameState, Header, HEADER_LEN, MAX_SLOTS,
+    FLAG_CHEAT_FLY, FLAG_CHEAT_GOD, FLAG_CHEAT_HUD,
 };
 use voxide_tools::demo;
 
@@ -96,6 +97,7 @@ fn main() {
     let mut world: Option<String> = None;
     let mut slot: u8 = 0;
     let mut sim_n: u32 = 1;
+    let mut cheat_flags: u16 = 0;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let val = |args: &mut std::iter::Skip<std::env::Args>, name: &str| {
@@ -108,6 +110,9 @@ fn main() {
             "--out" => out = Some(PathBuf::from(val(&mut args, "--out"))),
             "--card-out" => card_out = Some(PathBuf::from(val(&mut args, "--card-out"))),
             "--world" => world = Some(val(&mut args, "--world")),
+            "--god" => cheat_flags |= FLAG_CHEAT_GOD,
+            "--hide-hud" => cheat_flags |= FLAG_CHEAT_HUD,
+            "--fly" => cheat_flags |= FLAG_CHEAT_FLY,
             "--slot" => {
                 slot = val(&mut args, "--slot").parse().unwrap_or_else(|_| fail("bad --slot"))
             }
@@ -117,7 +122,7 @@ fn main() {
                     .unwrap_or_else(|_| fail("bad --sim-n"))
             }
             "-h" | "--help" => {
-                println!("Usage: make-demo (--card CARD [--world NAME] | --snapshot FILE) --tape TAPE --out FILE [--slot N] [--sim-n N]");
+                println!("Usage: make-demo (--card CARD [--world NAME] | --snapshot FILE) --tape TAPE --out FILE [--slot N] [--sim-n N] [--god] [--hide-hud] [--fly]");
                 return;
             }
             other => fail(&format!("unknown argument {other}")),
@@ -164,7 +169,7 @@ fn main() {
         }
     }
     let h = Header {
-        flags: 0,
+        flags: cheat_flags,
         frame_count: samples.len() as u32,
         sim_ticks,
         input_len: stream.len() as u16,
