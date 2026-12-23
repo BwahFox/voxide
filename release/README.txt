@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.7.3
+VoXide Deluxe (PSX)  -  v0.8.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,33 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen and without the Purring Cat Studios intro soundtrack;
 the intro logo plays silently.
 
-New in v0.7.3:
+New in v0.8.0:
+- Sky Islands world type: a deterministic archipelago of floating grass,
+  dirt and stone islands with open sky between them, selectable on the create
+  screen (Normal / Flat / Sky Islands). Spawn picks an open flat-topped island,
+  falling into the void respawns you, and all four ores (coal, iron, gold,
+  diamond) generate relative to each island's stone band. Default seed 0 gives
+  a compact showcase archipelago. Coal is also more common in normal worlds.
+- Time-of-day lock: LOCK TIME on the PS1 CHEATS page freezes the world clock at
+  the current time; saved with the world, respected by sleeping and the
+  day/night cycle. PC toggles it with L.
+- HUD-hide cheat: HIDE HUD on PS1 hides the gameplay HUD (crosshair, hotbar,
+  health/hunger/XP, held item, prompts and readouts) while menus still draw;
+  PC toggles it with F1.
+- VOXS v24: diagonal ribbon edit records (thickness 2..16) for sloped walls,
+  ramps, roads and bridges, while v1..v23 saves still load. Save/load
+  compaction now re-boxes fragmented records of every block kind, packed-save
+  validation rejects spare/undefined bits and non-canonical record order,
+  streaming sync scans only the local home-chunk window, and grown trees
+  reserve 40 edit slots instead of 128. Host tools save-inspect and
+  save-vacuum inspect or conservatively repack raw card images (including
+  ribbons and split-world region files).
+- Triangle-button UI badges now show `/\` instead of `T`/`TRI`.
+- PC port: Options adds a persistent 30 FPS CAP (off by default), and the
+  port is synced with Sky Islands, time lock, HUD hide and v24 saves.
+- PS1 shipping link: 9,144 B free RAM, 2,564 B boot-overlay headroom.
+
+Includes the v0.7.3 additions:
 - Tamed wolves can sit: L2 on PS1 / right-click on PC with a non-food item
   toggles sit/follow (meat still heals). Sitting wolves stay put, do not
   follow, teleport, chase or bite, and render as a low loaf. Wild wolves are

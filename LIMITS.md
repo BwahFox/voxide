@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.7.3 (2026-12-22).
+can fill up has a stated behaviour when it does. Numbers are as of 0.8.0 (2026-12-22).
 
 ## RAM
 
@@ -21,7 +21,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.1 (diagonal line edits, v23; direct packed load) | 14,376 B |
 | 0.7.2 (AIR coalescing on save/load, card-reading notice, new defaults) | 9,144 B |
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
-| wip/edit-efficiency (v24 ribbons, all-kind coalescing, size pass) | 10,952 B |
+| 0.8.0 (Sky Islands, ores, cheats, v24 ribbons, size pass) | 9,144 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -32,8 +32,8 @@ keeps its original sea-floor headroom.
 The 0.6.1 edit store is 8 B per world box plus a small protected-chunk list, and the
 6 B world-box card record grows `CARD_MAX` (and `BUF`/`JOB`) by about 8.6 KB; the AO trim
 above offsets that. 0.7.2 adds a 512 B bit-packed 16x16x16 edit-coalescing scratch grid to the edit store
-and the save/load reboxing pass (about 4.6 KB code; generalized to every block kind on the experimental
-wip/edit-efficiency branch with 0 B extra store RAM), leaving 9,144 B free. 0.6.2 adds the amortized grass sweep and removes the spawn/arrival
+and the save/load reboxing pass (about 4.6 KB code; generalized to every block kind in 0.8.0 with 0 B
+extra store RAM), leaving 9,144 B free in the 0.8.0 shipping link. 0.6.2 adds the amortized grass sweep and removes the spawn/arrival
 pocket carve, leaving 19,752 B free. The lab discs (block-lab and friends) overflow `.bss`
 with the profile-ordered layout and are built with `PGO_VARIANT=off`; they are never
 shipped.
