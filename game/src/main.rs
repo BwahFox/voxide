@@ -13151,7 +13151,6 @@ fn depth_slot(depth: i32) -> usize {
 /// whatever is behind, so no outline sits on the sheet and nothing is mined
 /// or placed there (`portals` is for the headless fixture only).
 #[inline(never)]
-#[optimize(size)]
 fn trace_pick(cam: &Camera, fluids: bool, portals: bool) -> Pick {
     let dir = [(cam.sy * cam.cp) >> 12, cam.sp, (cam.cy * cam.cp) >> 12];
     let pos = [cam.x, cam.y, cam.z];
