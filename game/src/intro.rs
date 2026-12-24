@@ -59,6 +59,7 @@ const SKIP: u16 = button::CROSS | button::CIRCLE | button::START;
 const VBLANK_SPINS: u32 = 4_000_000;
 
 /// Decode one RLE row into `out`; returns true when it filled the row.
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.decode_row")]
 fn decode_row(src: &[u8], out: &mut [u8]) -> bool {
     let mut ip = 0usize;
@@ -94,6 +95,7 @@ fn decode_row(src: &[u8], out: &mut [u8]) -> bool {
 }
 
 /// Upload one compressed-row texture into VRAM, one row at a time.
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.upload_rows")]
 fn upload_rows(
     page_y: u16,
@@ -151,6 +153,7 @@ fn upload_rows(
 }
 
 /// Upload the logo texture into the page psx-splash later reuses, and the CLUT.
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.upload")]
 fn upload_art() {
     upload_rows(
@@ -166,6 +169,7 @@ fn upload_art() {
 }
 
 /// Find INTRO.XA in the root directory and return its first song.
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.find_song")]
 fn find_song() -> Option<psx_io::cd::xa::Song> {
     let mut reader = SectorReader::with_cd(unsafe { Cd::steal() });
@@ -199,6 +203,7 @@ fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WO
 /// the project plays the sound only after the 0.83 s fade-in, so the caller
 /// unmutes it when the timeline reaches that point. None when the disc has no
 /// INTRO.XA.
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.start_audio")]
 fn start_audio() -> Option<(Player, u8)> {
     let song = find_song()?;
@@ -217,6 +222,7 @@ fn start_audio() -> Option<(Player, u8)> {
 /// Draw the full white logo on the black backdrop, scaled by the Scratch
 /// sprite size (`size_q12`, where 100% is `SIZE_100_Q12`) and tinted from
 /// black (invisible, 0) to white (0x80).
+#[cfg_attr(target_arch = "mips", optimize(size))]
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.draw_logo")]
 fn draw_logo(gpu: &mut Gpu, size_q12: i32, tint: u8) {
     if tint == 0 || size_q12 <= 0 {

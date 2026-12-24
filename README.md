@@ -424,6 +424,8 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**0.9.1**: PS1 demo/attract playback now calibrates each DualShock's resting stick centre when a demo starts and uses a 60-count stick-cancel deadzone, so a worn or off-centre pad at rest no longer exits playback while buttons and deliberate stick pushes still do; garbled pad polls are ignored for cancel and the calibration resets with the session. Receipt/gate builds keep the boot-only intro helpers compact enough for the boot overlay region. Shipping link: 14,376 B free RAM.
+
 **0.9.0**: demo recording and playback -- record from the pause menu with a
 1..4 block card budget, hidden `BESLES-00000VXDEMO01..99` single files with
 semantic direction/speed sticks, event + sim-tick RLE input, optional audio and

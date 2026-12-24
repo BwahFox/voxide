@@ -3110,8 +3110,10 @@ fn main() {
                 unsafe { SIM_TICK = 0 };
                 menu = 0;
                 portal_dwell = 0;
+                let pad_state = poll_pad();
                 previous = ButtonState::NONE;
-                real_prev = poll_pad().buttons;
+                real_prev = pad_state.buttons;
+                demo_run::reset_real_input(&pad_state);
                 prev_vbl = interrupts::vblank_count();
                 game_clock = psx_tick::FixedClock::new(
                     psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)

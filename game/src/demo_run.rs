@@ -119,16 +119,66 @@ pub(crate) fn modal_frames() -> bool {
     unsafe { PLAY_MODAL }
 }
 
-/// Any real player input: a newly pressed button or an intentional stick move.
+/// Stick movement (raw counts from the captured resting centre) needed to
+/// count as a deliberate real-pad cancel during demo playback. The resting
+/// centre is captured per pad so a worn or off-centre DualShock does not look
+/// like input just because it is plugged in; the 60-count threshold matches the
+/// largest gameplay deadzone setting, so a pad that only behaves at that
+/// deadzone cannot cancel a demo from rest drift either.
+const REAL_STICK_DZ: i32 = 60;
+static mut REAL_STICK_CENTER: [u8; 4] = [128; 4];
+static mut REAL_STICK_CENTER_VALID: bool = false;
+
+/// Calibrate the resting stick centre from the pad at demo playback start.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset_real_input(state: &PadState) {
+    unsafe {
+        if state.mode.has_sticks() {
+            let s = state.sticks;
+            REAL_STICK_CENTER = [s.left_x, s.left_y, s.right_x, s.right_y];
+            REAL_STICK_CENTER_VALID = true;
+        } else {
+            REAL_STICK_CENTER = [128; 4];
+            REAL_STICK_CENTER_VALID = false;
+        }
+    }
+}
+
+/// Any real player input: a newly pressed button or a deliberate stick move
+/// away from the pad's captured resting centre.
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn real_input(state: &PadState, prev: ButtonState) -> bool {
+    use psx_pad::PadMode;
+    match state.mode {
+        PadMode::Disconnected => {
+            unsafe { REAL_STICK_CENTER_VALID = false };
+            return false;
+        }
+        PadMode::Unknown => return false,
+        PadMode::Digital | PadMode::Analog | PadMode::Config | PadMode::Negcon => {}
+    }
     if state.buttons.bits() & !prev.bits() != 0 {
         return true;
     }
-    let moved = |v: u8| (v as i32 - 128).abs() > 24;
+    if !state.mode.has_sticks() {
+        return false;
+    }
     let s = state.sticks;
-    moved(s.left_x) || moved(s.left_y) || moved(s.right_x) || moved(s.right_y)
+    unsafe {
+        if !REAL_STICK_CENTER_VALID {
+            REAL_STICK_CENTER = [s.left_x, s.left_y, s.right_x, s.right_y];
+            REAL_STICK_CENTER_VALID = true;
+            return false;
+        }
+        let c = REAL_STICK_CENTER;
+        let moved = |v: u8, centre: u8| (v as i32 - centre as i32).abs() > REAL_STICK_DZ;
+        moved(s.left_x, c[0])
+            || moved(s.left_y, c[1])
+            || moved(s.right_x, c[2])
+            || moved(s.right_y, c[3])
+    }
 }
 
 /// Pad buttons for one frame of a modal UI (sign read/editor).
@@ -210,6 +260,8 @@ pub(crate) fn reset_session() {
         PLAY_CD = false;
         PLAY_MODAL = false;
         CHEAT_FLAGS = 0;
+        REAL_STICK_CENTER = [128; 4];
+        REAL_STICK_CENTER_VALID = false;
     }
     if !save::busy() {
         save::reset_demo_scratch();
