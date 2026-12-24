@@ -31,7 +31,10 @@ From there it is most of the survival loop: mining and placing, crafting,
 furnace smelting, hunger and health, farming, fluids that flow, fire that
 spreads, animals you can breed and hostiles that come out at night, XP and
 enchanting, and two other dimensions, the Inferno and the Void, if you build
-the portals.
+the portals. Tall grass, flowers and saplings growing on grass pop off when
+the block underneath them is broken (tall grass rolls its seed drop), and
+generated meadow foliage is kept sparse so clearing land does not spend many
+of the world's edits on plants.
 
 Some things work differently to Java, deliberately. Crafting is a tabbed recipe
 book, with a 2x2 grid on the player page that R2 fills in for a recipe, rather

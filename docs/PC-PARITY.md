@@ -88,12 +88,15 @@ Those must not leak into shared gameplay code.
 
 ### 1. Save and format parity
 
-- [ ] VOXS v25 slot-inventory save/load byte-compatible on PS1 and PC.
-- [ ] PC reads all PS1 versions 1..24 and migrates identically to the PS1
-      migration.
+- [x] VOXS v25 slot-inventory save/load byte-compatible on PS1 and PC.
+- [x] PC uses the same rolling window as PS1: reads v23/v24/v25 and migrates
+      v23/v24 identically through the shared slot inventory model; pre-v23
+      saves go through `docs/SAVE-CONVERSION.md` (0.9.1 first).
 - [ ] Card files, settings, titles and preflight rules match byte-for-byte.
 - [ ] Save tests: round-trip and old-version fixtures shared across PS1 host
-      tests and PC tests; a PS1 save loads on PC and vice versa.
+      tests and PC tests; a PS1 save loads on PC and vice versa. (PC now has a
+      v24-to-v25 migration fixture and v25 round-trip coverage; PC runtime still
+      bridges through its temporary count-pool player until the slot UI port.)
 
 ### 2. Inventory and UI parity
 
@@ -148,10 +151,10 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 
 | Area | PS1 | PC | Source of truth / test | Notes |
 | --- | --- | --- | --- | --- |
-| Saves/card/settings | v25 + old | v25 + old | shared payload tests | byte-compatible |
+| Saves/card/settings | v25 + v24/v23 | v25 + v24/v23 | shared payload tests | byte-compatible v25 layout; PC runtime bridge until slot UI port |
 | Terrain/worldgen/edits | working | working | shared modules + tests | verify parity scenarios |
 | Blocks/items/recipes/layouts | working | partial | `LAYOUT<n>.DAT`, shared tables | remove PC copy |
-| Player/inventory/tools | old model | old model | `SLOT-INVENTORY.md` | redesign both |
+| Player/inventory/tools | 36-slot model | save v25 slots, old runtime/UI | `SLOT-INVENTORY.md` | PC slot UI/runtime port pending |
 | Mobs/AI/combat | shared rules | shared rules | shared `mob.rs` | rendering differs |
 | Fluid/fire/TNT/redstone/weather | working | working | shared/shims | add state compare |
 | UI screens | PS1 layout | compact PC UI | shared specs | full pass needed |
