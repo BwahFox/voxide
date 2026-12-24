@@ -29,6 +29,14 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
 - Still to do: old demo creative-snapshot compatibility, dedicated
   chest/furnace gate journeys, PC-port parity sync, tests/docs/goldens updated
   for the new UI, and final 1.0 polish/release gates.
+- Old creative demo/world snapshots: migration v23/v24 clears the legacy
+  materialised-catalogue flag (`FLAG_CREATIVE_INV`) because 36 slots cannot hold
+  the whole old count pool and `LAYOUT<n>.DAT` now freezes the catalogue. The
+  old hotbar and as many storage stacks as fit are preserved; overflow kinds
+  are dropped and creative access falls back to the virtual catalogue. Old
+  demos that open the removed count-based inventory screen are documented as a
+  pre-v25 playback limitation; the 0.13 attract-demo refresh re-records them on
+  the slot UI.
 
 ## Why
 
@@ -298,16 +306,28 @@ and migration fixtures.
 The frozen layout-revision system freezes creative catalogue/recipe/furnace
 tables, not the underlying inventory mechanics. Before changing playback:
 
-- [ ] Audit committed `assets/demos/DEMO1..8.VXD` and card demo fixtures for
+- [x] Audit committed `assets/demos/DEMO1..8.VXD` and card demo fixtures for
       whether they open the inventory (Triangle) or use hotbar/inventory actions.
-- [ ] Keep the sorted creative catalogue screen behavior so creative demos
-      that only use the catalogue/hotbar continue to replay.
-- [ ] If any old survival demo opens the old count-based inventory, preserve a
-      legacy playback path for its frozen layout revision (or another proven
-      compatibility route) rather than silently desyncing it.
+      DEMO1 has no inventory open; DEMO2 has none; DEMO3/4/5/6/7/8 open the old
+      count-based inventory (DEMO1 is survival with no inventory screen, DEMO7
+      is survival with one inventory open, the rest are creative).
+- [x] Keep the sorted creative catalogue screen behavior so creative demos
+      that only use the catalogue/hotbar continue to replay. Creative catalogue
+      tabs still read the frozen `LAYOUT<n>.DAT` tables.
+- [x] Old creative materialised snapshots (`FLAG_CREATIVE_INV` in v23/v24)
+      migrate to the virtual creative catalogue on load while preserving the
+      old hotbar and up-to-36-slot storage; overflow is dropped because the old
+      count pool could hold every kind at once. Survival count pools migrate to
+      36 slots deterministically (hotbar first, then ascending item id).
+- [ ] A full legacy count-based inventory-screen playback path for pre-v25
+      demos is intentionally not carried (RAM/code budget); old demos that
+      opened that screen may replay differently. Re-record/refresh the attract
+      pack on the slot UI in 0.13, and document this limitation for card demos
+      in release/README notes.
 - [ ] Demo snapshots are VOXS payloads; old snapshots load via migration. Check
       whether migrating a demo's starting snapshot changes any replay-relevant
-      state (item counts/tools/durability must match).
+      state (item counts/tools/durability must match). Creative hotbar/selected
+      order is preserved; survival overflow beyond 36 slots is dropped.
 - [ ] Re-run attract/chain/demo gate journeys on PS1 and PC parity scenarios;
       document any intentional old-demo limitation before 1.0.
 

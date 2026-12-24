@@ -377,7 +377,7 @@ fn give_all(p: &mut Player) {
         }
         let storage = [
             GRASS, DIRT, STONE, COBBLE, PLANK, WOOD, GLASS, BRICK, OBSIDIAN, SAND, SNOW, WOOL,
-            FENCE, SLAB, STAIRS_N, LADDER, DOOR_C, CRAFT_TABLE, CHEST, FURNACE, SIGN, BED, WIRE,
+            SLAB, STAIRS_N, LADDER, DOOR_C, CRAFT_TABLE, CHEST, FURNACE, SIGN, BED, WIRE,
             RSTORCH, PISTON, SEEDS, ARROW,
         ];
         i = 0;

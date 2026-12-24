@@ -428,6 +428,34 @@ fn pop(x: i32, y: i32, z: i32, drop_item: bool) {
     put(x, y, z, AIR);
 }
 
+/// Foliage that sits on the block underneath it and pops off when that block
+/// is gone (tall grass, flowers, saplings).
+fn floor_foliage(b: u8) -> bool {
+    matches!(
+        kind_of(b),
+        crate::TALL_GRASS | crate::FLOWER_R | crate::FLOWER_Y | crate::SAPLING
+    )
+}
+
+/// Break a plant that lost its floor. Tall grass rolls its 1-in-8 seed drop,
+/// saplings drop themselves, and flowers are decor only.
+fn pop_foliage(x: i32, y: i32, z: i32) {
+    let b = get_block_i32(x, y, z);
+    let k = kind_of(b);
+    let wx = crate::block_to_world_x(x) + crate::BLOCK / 2;
+    let wy = y * crate::BLOCK + crate::BLOCK / 4;
+    let wz = crate::block_to_world_z(z) + crate::BLOCK / 2;
+    let seed = (x ^ z ^ y) as u32;
+    if k == crate::TALL_GRASS {
+        if seed & 7 == 0 {
+            crate::give_drop(wx, wy, wz, crate::SEEDS, seed);
+        }
+    } else if k == crate::SAPLING {
+        crate::spawn_drop(wx, wy, wz, b, seed);
+    }
+    put(x, y, z, AIR);
+}
+
 /// Called after the block at (x, y, z) was broken (it held `was`): take the
 /// other half of a door or a bed with it, and pop whatever hung on it.
 #[inline(never)]
@@ -473,6 +501,9 @@ pub fn settle(x: i32, y: i32, z: i32) {
             if (nx + hx, ny + hy, nz + hz) == (x, y, z) && !is_sturdy(get_block_i32(x, y, z)) {
                 pop(nx, ny, nz, true);
             }
+        } else if dy == 1 && floor_foliage(n) && !is_sturdy(get_block_i32(x, y, z)) {
+            // Foliage growing on the broken block pops off with it.
+            pop_foliage(nx, ny, nz);
         } else if dy == 1
             && bstate::is_door(n)
             && !bstate::door_upper(n)

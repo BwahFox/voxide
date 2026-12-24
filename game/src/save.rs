@@ -1598,6 +1598,16 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     }
     if len > OFF_FLAGS {
         meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
+        // Pre-v25 creative demo snapshots materialised the whole catalogue
+        // into the old per-kind count pool (FLAG_CREATIVE_INV). The slot
+        // inventory cannot hold every kind in 36 slots, and the frozen
+        // LAYOUT<n>.DAT revision now keeps the catalogue fixed anyway, so
+        // clear the legacy materialised flag on migration: old creative
+        // worlds/demos keep their real migrated hotbar/storage stacks and
+        // fall back to the normal virtual creative catalogue.
+        if ver < 25 && meta.flags & crate::mode::FLAG_CREATIVE_INV != 0 {
+            meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
+        }
     }
     if len >= OFF_NAME + NAME_BYTES {
         let mut n = [b' '; NAME_BYTES];
