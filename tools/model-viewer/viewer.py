@@ -353,8 +353,8 @@ def s1024(v, size):
     return (v * size + 512) >> 10
 
 
-QUAD_SNOUT = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 82)
-QUAD_PIG = [QUAD_SNOUT, mp(3412, 0, 165, 165, 660, 760, (222, 130, 142), 0)]
+QUAD_SNOUT = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 0x80)
+QUAD_PIG = [QUAD_SNOUT, mp(3412, 0, 165, 165, 660, 760, (0, 0, 0), 0x80)]
 QUAD_COW = [
     QUAD_SNOUT,
     mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
@@ -386,13 +386,16 @@ def add_facing_box(parts, x, z, fx, fz, fwd, side, hf, hs, y0, y1, color,
             face_dir=face_dir, kind=kind, role=role)
 
 
-def emit_mob_parts(parts, x, z, fx, fz, hw, h, y_shift, table, base):
+def emit_mob_parts(parts, x, z, fx, fz, hw, h, y_shift, table, base, kind=None):
     for fwd, side, hf, hs, y0, y1, rgb, pct in table:
-        col = scale_rgb(base, pct, 100) if pct else rgb
+        textured = bool(pct & 0x80)
+        col = scale_rgb(base, pct & 0x7F, 100) if pct else rgb
         add_facing_box(
             parts, x, z, fx, fz,
             s1024(fwd, hw), s1024(side, hw), s1024(hf, hw), s1024(hs, hw),
-            y_shift + s1024(y0, h), y_shift + s1024(y1, h), col,
+            y_shift + s1024(y0, h), y_shift + s1024(y1, h),
+            base if textured else col,
+            role="body" if textured else "solid", kind=kind if textured else None,
         )
 
 
@@ -472,7 +475,7 @@ def mob_parts(kind, walk, facing, sit=False):
         add_facing_box(parts, x, z, fx, fz, hf + hh * 4 // 5, 0, hh, hh,
                        hy0, hy0 + h * 2 // 5, base,
                        role="head", face_dir=fdir, kind=kind)
-        emit_mob_parts(parts, x, z, fx, fz, hw, h, 0, CHICKEN_PARTS, base)
+        emit_mob_parts(parts, x, z, fx, fz, hw, h, 0, CHICKEN_PARTS, base, kind)
     elif kind == SPIDER:
         body_col = (44, 36, 42)
         leg_col = (30, 26, 30)
@@ -548,7 +551,7 @@ def mob_parts(kind, walk, facing, sit=False):
                        hy0, hy1, base, role="head", face_dir=fdir, kind=kind)
         table = {COW: QUAD_COW, SHEEP: QUAD_SHEEP, WOLF: QUAD_WOLF}.get(kind, QUAD_PIG)
         emit_mob_parts(parts, x, z, fx, fz, hw, h,
-                       -(h // 4) if sitting else 0, table, base)
+                       -(h // 4) if sitting else 0, table, base, kind)
     return parts
 
 
@@ -705,7 +708,10 @@ class Viewer:
         b = self.model_bounds(parts)
         cx, cz = (b[0] + b[1]) * 0.5, (b[4] + b[5]) * 0.5
         target = (cx, (b[2] + b[3]) * 0.5, cz)
-        size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4], 16)
+        # Use a common world scale for ordinary mobs (up to 1.5 blocks) so a
+        # chicken reads smaller than a pig/cow; huge models (dragon/Wailer)
+        # still scale to fit the frame.
+        size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4], BLOCK * 3 // 2)
         dist = size * 2.5 / max(0.2, self.zoom)
         cam = self.camera(target, dist)
         fov = math.radians(42.0)

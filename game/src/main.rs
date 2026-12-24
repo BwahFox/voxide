@@ -8972,8 +8972,8 @@ fn mob_accent(c: (u8, u8, u8), base: (u8, u8, u8), flash: bool) -> (u8, u8, u8) 
 
 /// One species-specific detail box, in 1/1024 units of the mob's half-width
 /// (`fwd`/`side`/`hf`/`hs`) and height (`y0`/`y1`). A nonzero `pct` shades
-/// the mob's base hide by that percentage; otherwise `rgb` is an accent that
-/// falls back to the hit/charge flash colour.
+/// the mob's base hide by that percentage; bit 7 marks a hide-textured part
+/// (the snout); otherwise `rgb` is an accent that falls back to the hit flash.
 #[derive(Copy, Clone)]
 struct MobPart {
     fwd: i16,
@@ -9013,10 +9013,10 @@ const fn mp(
     }
 }
 
-const QUAD_SNOUT: MobPart = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 82);
+const QUAD_SNOUT: MobPart = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 0x80);
 const QUAD_PIG: [MobPart; 2] = [
     QUAD_SNOUT,
-    mp(3412, 0, 165, 165, 660, 760, (222, 130, 142), 0),
+    mp(3412, 0, 165, 165, 660, 760, (0, 0, 0), 0x80),
 ];
 const QUAD_COW: [MobPart; 3] = [
     QUAD_SNOUT,
@@ -9153,32 +9153,34 @@ fn emit_mob_parts(
     y_shift: i32,
     parts: &[MobPart],
     base: (u8, u8, u8),
+    face: u8,
     flash: bool,
     count: &mut usize,
 ) {
     let mut i = 0;
     while i < parts.len() {
         let p = parts[i];
-        let col = if p.pct != 0 {
-            psx_math::color::scale_rgb(base, p.pct as i32, 100)
+        let fwd = (p.fwd as i32 * hw + 512) >> 10;
+        let side = (p.side as i32 * hw + 512) >> 10;
+        let hf = (p.hf as i32 * hw + 512) >> 10;
+        let hs = (p.hs as i32 * hw + 512) >> 10;
+        let y0 = y_shift + ((p.y0 as i32 * h + 512) >> 10);
+        let y1 = y_shift + ((p.y1 as i32 * h + 512) >> 10);
+        if p.pct & 0x80 != 0 {
+            emit_facing_body(
+                cam, x, z, fx, fz, fwd, side, hf, hs, y0, y1,
+                base, face, flash, count,
+            );
         } else {
-            mob_accent(p.rgb, base, flash)
-        };
-        emit_facing_box(
-            cam,
-            x,
-            z,
-            fx,
-            fz,
-            (p.fwd as i32 * hw + 512) >> 10,
-            (p.side as i32 * hw + 512) >> 10,
-            (p.hf as i32 * hw + 512) >> 10,
-            (p.hs as i32 * hw + 512) >> 10,
-            y_shift + ((p.y0 as i32 * h + 512) >> 10),
-            y_shift + ((p.y1 as i32 * h + 512) >> 10),
-            col,
-            count,
-        );
+            let col = if p.pct != 0 {
+                psx_math::color::scale_rgb(base, p.pct as i32, 100)
+            } else {
+                mob_accent(p.rgb, base, flash)
+            };
+            emit_facing_box(
+                cam, x, z, fx, fz, fwd, side, hf, hs, y0, y1, col, count,
+            );
+        }
         i += 1;
     }
 }
@@ -9408,7 +9410,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         );
         emit_mob_parts(
             cam, x, z, fx, fz, hw, h, 0,
-            &CHICKEN_PARTS, base, flash, count,
+            &CHICKEN_PARTS, base, face, flash, count,
         );
     } else if m.kind == mob::SPIDER {
         // Two body segments and eight splayed legs.
@@ -9549,7 +9551,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         emit_mob_parts(
             cam, x, z, fx, fz, hw, h,
             if sitting { -h / 4 } else { 0 },
-            parts, base, flash, count,
+            parts, base, face, flash, count,
         );
     }
 }
