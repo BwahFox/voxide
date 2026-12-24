@@ -10,8 +10,9 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
   provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
   durability metadata, merge/split/remove helpers, a generic fixed-slot helper
   for chests, 4-byte save-record form, a pure old-counts/tools/armor/off-hand
-  migration helper, and fixed-width v25 player/chest slot codecs with tests.
-  Not yet wired into gameplay, UI or the save format.
+  migration helper, fixed-width v25 player/chest slot codecs, and old chest
+  count-to-27-slots migration with tests. Not yet wired into gameplay, UI or
+  the save format.
 
 ## Why
 

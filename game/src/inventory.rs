@@ -631,6 +631,35 @@ pub fn read_chest_slots(buf: &[u8]) -> Option<[ItemStack; CHEST_SLOTS]> {
     Some(slots)
 }
 
+/// Migrate an old count-per-kind chest table into 27 slot stacks, in ascending
+/// item id order and split at max stack size. Any old counts beyond 27 stacks
+/// are returned as leftovers.
+pub fn migrate_legacy_chest(counts: &[u16; LEGACY_KINDS]) -> ([ItemStack; CHEST_SLOTS], [u16; LEGACY_KINDS]) {
+    let mut slots = [ItemStack::EMPTY; CHEST_SLOTS];
+    let mut rem = *counts;
+    let mut item = 1u8;
+    while (item as usize) < LEGACY_KINDS {
+        let mut n = rem[item as usize];
+        while n > 0 {
+            let max = item_max_stack(item) as u16;
+            if max == 0 {
+                break;
+            }
+            let take = n.min(max) as u8;
+            let stack = ItemStack::new(item, take);
+            let before = stack.count as u16;
+            let left = add_stack_to_slots(&mut slots, stack);
+            n -= before - left.count as u16;
+            if !left.is_empty() {
+                break;
+            }
+        }
+        rem[item as usize] = n;
+        item += 1;
+    }
+    (slots, rem)
+}
+
 /// The player's real slot inventory: 9 hotbar + 27 storage, 4 armor stacks,
 /// off-hand stack and selected hotbar index.
 #[derive(Copy, Clone, Debug)]
@@ -861,6 +890,31 @@ mod tests {
         assert_eq!(count_item_in_slots(&chest, 16), 70);
         assert_eq!(remove_item_from_slots(&mut chest, 16, 10), 10);
         assert_eq!(count_item_in_slots(&chest, 16), 60);
+    }
+
+    #[test]
+    fn legacy_chest_migration_splits_stacks_and_reports_overflow() {
+        let mut counts = [0u16; LEGACY_KINDS];
+        counts[16] = 70; // planks: 64 + 6
+        counts[3] = 5; // stone
+        counts[1] = 30;
+        let (slots, rem) = migrate_legacy_chest(&counts);
+        assert_eq!(slots[0].item, 1);
+        assert_eq!(slots[0].count, 30);
+        assert_eq!(slots[1].item, 3);
+        assert_eq!(slots[1].count, 5);
+        assert_eq!(slots[2].item, 16);
+        assert_eq!(slots[2].count, 64);
+        assert_eq!(slots[3].item, 16);
+        assert_eq!(slots[3].count, 6);
+        assert_eq!(rem, [0u16; LEGACY_KINDS]);
+
+        // More than 27 full stacks cannot fit; leftovers stay in rem.
+        let mut huge = [0u16; LEGACY_KINDS];
+        huge[16] = 70 * 64;
+        let (full, left) = migrate_legacy_chest(&huge);
+        assert_eq!(full.len(), CHEST_SLOTS);
+        assert_eq!(left[16], (70 - CHEST_SLOTS as u16) * 64);
     }
 
     #[test]
