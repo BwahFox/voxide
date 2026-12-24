@@ -148,6 +148,7 @@ pub const ENCHANT: u8 = 41;
 pub const SAPLING: u8 = 42;
 pub const RAW_MEAT: u8 = 43;
 pub const COOKED_MEAT: u8 = 44;
+pub const RAW_FISH: u8 = 122;
 pub const GUNPOWDER: u8 = 45;
 pub const DOOR_C: u8 = 46;
 pub const DOOR_O: u8 = 47;

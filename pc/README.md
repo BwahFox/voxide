@@ -66,7 +66,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 
 - `W A S D` move / strafe, Mouse look
 - Left click attack a mob / mine a block (hold), right click use/place/open
-  (hold to draw and release a bow), middle click pick block. Right-click a
+  (hold to draw and release a bow), middle click pick block. Hold right click
+  (or left trigger on a gamepad) with food in hand to eat it; food is never
+  eaten automatically. Right-click a
   wild wolf with a bone to tame it; right-click a tamed wolf with a non-food
   item to toggle sit/follow (meat still heals)
 - `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint

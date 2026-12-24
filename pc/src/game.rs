@@ -234,6 +234,7 @@ pub struct Game {
     pub mine_total: u32,
     pub mine_cool: u32,
     pub place_cool: u32,
+    pub eat_cool: u32,
     pub dig_snd_t: u32,
     pub step_t: u32,
     pub walk_dist: f32,
@@ -368,6 +369,7 @@ impl Game {
             mine_total: 0,
             mine_cool: 0,
             place_cool: 0,
+            eat_cool: 0,
             dig_snd_t: 0,
             step_t: 0,
             walk_dist: 0.0,
@@ -3139,6 +3141,9 @@ impl Game {
         if self.place_cool > 0 {
             self.place_cool -= 1;
         }
+        if self.eat_cool > 0 {
+            self.eat_cool -= 1;
+        }
         if attack_down && mob_target.is_none() && self.pick.hit && self.mine_cool == 0 {
             self.tick_mining();
         } else {
@@ -3207,7 +3212,7 @@ impl Game {
             if self.fish_t > 0 {
                 self.fish_t -= 1;
                 if self.fish_t == 0 {
-                    self.save.player.food_items += 1;
+                    self.give_item(crate::RAW_FISH, 1);
                     self.wear_item(crate::FISHING_ROD);
                     self.save.player.hotbar_sync();
                     self.audio.play(22);
@@ -3672,6 +3677,25 @@ impl Game {
                 }
             }
         }
+        // Eat: hold use (right click / left trigger) while holding food. This
+        // does not need a block target and never happens automatically.
+        let food_item = self.held_item();
+        if let Some((food, sat)) = food_values(food_item) {
+            if self.eat_cool == 0
+                && self.save.player.food < MAX_FOOD
+                && self.inv_count(food_item) > 0
+            {
+                if !mode::creative() {
+                    self.save.player.inv_take(food_item);
+                }
+                eat_player(&mut self.save.player, food, sat);
+                self.save.player.hotbar_sync();
+                self.audio.play(23);
+                self.eat_cool = 12;
+                self.dirty = true;
+            }
+            return;
+        }
         if !self.pick.hit {
             return;
         }
@@ -3919,21 +3943,6 @@ impl Game {
             }
             return;
         }
-        if matches!(item, crate::RAW_MEAT | crate::COOKED_MEAT | crate::BREAD) {
-            if self.save.player.food < MAX_FOOD && self.inv_count(item) > 0 {
-                if !mode::creative() {
-                    self.save.player.inv_take(item);
-                }
-                match item {
-                    crate::COOKED_MEAT => eat_player(&mut self.save.player, 8, 1280),
-                    crate::BREAD => eat_player(&mut self.save.player, 5, 600),
-                    _ => eat_player(&mut self.save.player, 3, 180),
-                }
-                self.save.player.hotbar_sync();
-                self.audio.play(23);
-            }
-            return;
-        }
         if item == crate::FLINT_STEEL {
             let hit = self.world.get(dim, pick.bx, pick.by, pick.bz);
             let mut did;
@@ -4010,6 +4019,7 @@ impl Game {
                 | crate::RAW_MEAT
                 | crate::COOKED_MEAT
                 | crate::BREAD
+                | crate::RAW_FISH
                 | crate::COAL_ORE
                 | crate::IRON_ORE
                 | crate::GOLD_ORE
@@ -4569,17 +4579,6 @@ impl Game {
                 p.food -= 1;
             }
         }
-        // Auto-eat carried food, best first.
-        if p.food <= MAX_FOOD - 8 && p.stock.remove_item(crate::COOKED_MEAT, 1) > 0 {
-            eat_player(p, 8, 1280);
-        } else if p.food <= MAX_FOOD - 5 && p.stock.remove_item(crate::BREAD, 1) > 0 {
-            eat_player(p, 5, 600);
-        } else if p.food <= MAX_FOOD - 3 && p.stock.remove_item(crate::RAW_MEAT, 1) > 0 {
-            eat_player(p, 3, 180);
-        } else if p.food <= MAX_FOOD - 2 && p.food_items > 0 {
-            eat_player(p, 2, 40);
-            p.food_items -= 1;
-        }
         if p.eff_regen > 0 && p.health < MAX_HEALTH && p.eff_regen % REGEN_POTION_PERIOD as i16 == 0 {
             p.health += 1;
         }
@@ -5032,6 +5031,16 @@ impl Game {
 
 }
 
+fn food_values(item: u8) -> Option<(i32, i32)> {
+    match item {
+        crate::COOKED_MEAT => Some((8, 1280)),
+        crate::BREAD => Some((5, 600)),
+        crate::RAW_MEAT => Some((3, 180)),
+        crate::RAW_FISH => Some((2, 40)),
+        _ => None,
+    }
+}
+
 fn eat_player(p: &mut Player, food: i32, sat: i32) {
     p.food = (p.food + food).min(MAX_FOOD);
     p.saturation = (p.saturation + sat).min(p.food * 100);
@@ -5440,7 +5449,7 @@ impl Game {
             "W A S D ......... MOVE / STRAFE",
             "MOUSE ........... LOOK",
             "LEFT CLICK ...... ATTACK MOB / MINE (HOLD)",
-            "RIGHT CLICK ..... USE / PLACE / FEED / BOW",
+            "RIGHT CLICK ..... USE / PLACE / EAT / FEED / BOW",
             "SPACE ........... JUMP / SWIM / FLY UP",
             "SHIFT ........... SNEAK / FLY DOWN",
             "CTRL ............ SPRINT",
@@ -6746,6 +6755,55 @@ mod tests {
         assert!(g.world.aabb_collides(x, base, z));
         assert!(g.world.aabb_collides(x, base + 100, z));
         assert!(!g.world.aabb_collides(x, base + 2 * BLOCK + 1, z));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_food_is_eaten_manually_only() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("food");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.save.player.stock.clear();
+        g.save.player.food = 10;
+        g.save.player.saturation = 0;
+        g.give_item(crate::COOKED_MEAT, 2);
+        g.save.player.stock.set_selected(0);
+        g.save.player.hotbar_sync();
+        // Hungry survival tick no longer auto-eats.
+        g.update_survival(false, 0.0);
+        assert_eq!(g.save.player.food, 10);
+        assert_eq!(g.inv_count(crate::COOKED_MEAT), 2);
+        // Holding use with the food in hand eats one (no block target needed).
+        g.pick = Pick::NONE;
+        g.mouse_prev = [false; 5];
+        g.mouse[3] = true;
+        g.use_or_place();
+        assert_eq!(g.save.player.food, 18);
+        assert_eq!(g.inv_count(crate::COOKED_MEAT), 1);
+        assert!(g.eat_cool > 0);
+        // Too soon: holding use does not chomp the whole stack in one frame.
+        g.use_or_place();
+        assert_eq!(g.save.player.food, 18);
+        assert_eq!(g.inv_count(crate::COOKED_MEAT), 1);
+        // After the repeat delay the next one is eaten.
+        g.eat_cool = 0;
+        g.use_or_place();
+        assert_eq!(g.save.player.food, 20);
+        assert_eq!(g.inv_count(crate::COOKED_MEAT), 0);
+        // Fishing now yields a real raw fish item (2 hunger, 0.4 saturation).
+        g.save.player.stock.slots[0] = ItemStack::new(crate::RAW_FISH, 1);
+        g.save.player.stock.set_selected(0);
+        g.save.player.hotbar_sync();
+        g.save.player.food = 10;
+        g.save.player.saturation = 0;
+        g.eat_cool = 0;
+        g.use_or_place();
+        assert_eq!(g.save.player.food, 12);
+        assert_eq!(g.save.player.saturation, 40);
+        assert_eq!(g.inv_count(crate::RAW_FISH), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
