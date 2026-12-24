@@ -598,6 +598,7 @@ fn reset_transient() {
     inv::inventory_open_grid();
     inv::inventory_open(crate::AIR);
     inv::container_open();
+    crate::reset_runtime_state();
 }
 
 /// Restore a VOXS payload slice into the live world exactly as a card load

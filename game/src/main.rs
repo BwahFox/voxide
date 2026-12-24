@@ -4916,7 +4916,13 @@ fn main() {
             // where a slow frame performed more streaming and became slower still.
             telemetry::stage_begin(ST_MESH);
             world::set_view(cam.x, cam.z, cam.sy, cam.cy);
-            advance_streaming(true);
+            // Demo recording and playback use a deterministic streaming budget
+            // (and recording-pause frames do not stream at all), so chunk
+            // residency advances identically on both passes regardless of frame
+            // pacing. Live gameplay keeps the clock-aware throttling.
+            if !(demo_run::recording() && rec_paused) {
+                advance_streaming(!demo_run::input_semantic());
+            }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
             telemetry::stage_begin(ST_R_TAIL);
@@ -5031,7 +5037,6 @@ fn reset_session() {
     mob::reset_session();
     tnt::reset_session();
     world::reset_session();
-    sfx::reset_weather();
     equip::reset();
     grid::reset();
     menus::reset_session();
@@ -5041,8 +5046,21 @@ fn reset_session() {
     inv::inventory_open_grid();
     inv::inventory_open(AIR);
     inv::container_open();
+    reset_runtime_state();
+}
+
+/// Simulation state that is not in the VOXS snapshot: entity pools, world and
+/// weather RNG seeds, timers, tutorial progress and menu transients. Reset to
+/// one cold value for a new world AND for every demo snapshot restore, so a
+/// recording and its playback start from identical entity/world simulation
+/// state and stay in lockstep without recording entity streams.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset_runtime_state() {
     unsafe {
+        WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
+        DROP_ITEM = [AIR; MAX_DROPS];
         DROP_FLY = [0; MAX_DROPS];
         DROP_AGE = [0; MAX_DROPS];
         DROP_DELAY = [0; MAX_DROPS];
@@ -5072,8 +5090,12 @@ fn reset_session() {
         TOOL_DUR_SHOWN = 0;
         HUD_NAME_T = 0;
         HUD_NAME_LAST = 0xFF;
+        SNEAK_LATCH = false;
         SIM_TICK = 0; // the clock blast seeds and animations read, 0 at a cold boot
     }
+    tut_reset();
+    craft::reset();
+    sfx::reset_weather();
 }
 
 /// Title screen: a slow camera orbit over the spawn world with the logo and a
@@ -6320,11 +6342,11 @@ fn spawn_player() -> Player {
 }
 
 /// A random number for world timers (weather, crops, saplings, lightning).
+static mut WORLD_RAND: u32 = 0x2545_F491;
 fn world_rand() -> u32 {
-    static mut SEED: u32 = 0x2545_F491;
     unsafe {
-        SEED = psx_fx::LcgRng::step(SEED);
-        SEED >> 8
+        WORLD_RAND = psx_fx::LcgRng::step(WORLD_RAND);
+        WORLD_RAND >> 8
     }
 }
 

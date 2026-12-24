@@ -2704,7 +2704,10 @@ pub fn blast_reset() {
         BJ_LIVE = false;
         BLAST_DONE = 0;
         BLAST_REMESH = 0;
+        BLAST_REMESH_AGE = 0;
         RUN_LEN = 0;
+        RUN_LAST = 0;
+        BURST_TICK = 0;
     }
 }
 
@@ -2854,8 +2857,12 @@ pub fn blast_tick() {
             }
             // Every column is broken. A player-edit mesh in flight snapshots its
             // chunk and would clear the dirty flag we set, so wait for it
-            // (briefly) before marking the chunks.
-            if edit_backlog() && BJ_WAIT < BLAST_APPLY_WAIT {
+            // (briefly) before marking the chunks. Demo recording/playback have
+            // deterministic streaming, so finish on the same frame in both.
+            if !crate::demo_run::input_semantic()
+                && edit_backlog()
+                && BJ_WAIT < BLAST_APPLY_WAIT
+            {
                 BJ_WAIT += 1;
                 return;
             }
@@ -3907,6 +3914,7 @@ pub fn reset_session() {
         EDIT_SKY_CHANGED = false;
         FIRE_RNG = 0x2545_F491;
         RAINING = false;
+        GRASS_CURSOR = 0;
     }
 }
 

@@ -137,6 +137,9 @@ pub fn reset() {
         THUNDER_Q = 0;
         BOLTS = [NO_BOLT; BOLT_CAP];
         FLASH = 0;
+        SUB = 0;
+        RAIN_SEED = 0x1F2E_3D4C;
+        RAIN_WET = 0;
     }
 }
 
@@ -270,6 +273,10 @@ static mut BOLTS: [Bolt; BOLT_CAP] = [NO_BOLT; BOLT_CAP];
 static mut FLASH: u8 = 0;
 /// Sim ticks into the current game tick.
 static mut SUB: u8 = 0;
+/// Rain-sound probe generator and smoothed wetness (audio only, reset with the
+/// weather so a demo recording and its replay pick the same samples too).
+static mut RAIN_SEED: u32 = 0x1F2E_3D4C;
+static mut RAIN_WET: i32 = 0;
 /// Strike chunks a game tick: Java's 1 in 100,000 per ticked chunk, with the
 /// candidates drawn from the 17 x 17 chunks around the player and kept only
 /// when the chunk's centre is within 128 blocks, which leaves about the 201
@@ -762,11 +769,9 @@ fn lab_strike(p: &Player) {
 /// the hits steer the level of a looping hiss (sfx::rain).
 #[inline(never)]
 fn rain_sound(p: &Player) {
-    static mut SEED: u32 = 0x1F2E_3D4C;
-    static mut WET: i32 = 0;
     let level = rain();
     if level == 0 || world::dimension() != world::DIM_OVERWORLD {
-        unsafe { WET = 0 };
+        unsafe { RAIN_WET = 0 };
         sfx::rain(0, false);
         return;
     }
@@ -780,8 +785,8 @@ fn rain_sound(p: &Player) {
     let mut k = 0;
     while k < 4 {
         let r = unsafe {
-            SEED = psx_fx::LcgRng::step(SEED);
-            SEED >> 8
+            RAIN_SEED = psx_fx::LcgRng::step(RAIN_SEED);
+            RAIN_SEED >> 8
         };
         let (x, z) = (
             pbx + (r % 21) as i32 - 10,
@@ -797,8 +802,8 @@ fn rain_sound(p: &Player) {
         k += 1;
     }
     let wet = unsafe {
-        WET += (hits * 1024 - WET) / 8;
-        WET
+        RAIN_WET += (hits * 1024 - RAIN_WET) / 8;
+        RAIN_WET
     };
     sfx::rain(wet * level / 255, above * 2 > hits);
 }

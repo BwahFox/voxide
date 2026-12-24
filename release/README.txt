@@ -18,12 +18,16 @@ New in v0.9.0:
   card demos share the title-song-end random pool.
 - Recording captures active HIDE HUD / GOD MODE / flight cheats and restores
   them on playback; cheats are locked while a take is recording.
+- Entities stay synced in demos: mobs, arrows, drops, particles, TNT, lightning
+  and fire replay deterministically from the same cold start for recording and
+  playback (mob fights and explosions stay identical), with locked setting rows
+  only beeping when a change is actually attempted.
 - Snow now spreads to open dirt the same way grass does.
 - Closing a menu no longer leaks its closing button into the world (closing a
   chest no longer triggers sneak).
 - Looking straight up keeps a clean sky dome (no horizon/ground haze across
   the lower screen and no clipped sun/moon).
-- PS1 size pass: release opt-level 2; shipping link has 37,384 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 31,224 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

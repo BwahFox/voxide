@@ -43,8 +43,21 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 31,528 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 31,224 B
   free RAM (see `LIMITS.md`).
+- Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
+  fire and crops/saplings are deterministic from the clean snapshot start.
+  `reset_runtime_state` (main.rs) plus the module resets give recording start
+  and playback one cold state: world/weather/fire/mob/TNT RNG seeds, weather
+  lightning sub-step and rain probe, particle/drop/XP/tutorial/crafting/menu
+  transients, blast run counters and redstone/bow state are reset identically.
+  During recording and playback `slack` uses a fixed deterministic work budget
+  per frame instead of wall-clock spare time (so TNT detonation, blasts and
+  fire advance on the same frame in both passes), and chunk streaming uses a
+  deterministic slice count (recording-pause frames do not stream), while blast
+  finishing does not wait on edit-mesh timing. Live gameplay keeps its
+  clock-aware throttling. Gate journey record/playback of a night zombie attack
+  matched player health at every shared sim tick.
 
 ## Summary
 
@@ -152,10 +165,11 @@ Therefore **starting a recording first cleans the world**:
    - `world::reload` the ring from the snapshot seed and edits;
    - restore player, inventory, containers, signs, weather, day, mode flags and
      wolves from the snapshot;
-   - clear transient entities and reset session RNGs
+   - clear transient entities and reset session state/RNGs
      (`mob::reset_session`, `tnt::reset_session`, `world::reset_session`,
      `weather::reset`/restore, `clear_world_entities`, `torch_forget`,
-     `redstone::reset`, `sleep::cancel`, `bow::reset`);
+     `redstone::reset`, `sleep::cancel`, `bow::reset`, `reset_runtime_state`
+     for particles/drops/XP/tutorial/crafting timers and `world_rand`);
    - set local `frame = 0` and `SIM_TICK = 0`.
 3. Start recording from that state.
 
@@ -163,7 +177,12 @@ This means recording begins with a brief reload (behind a small
 `PREPARING DEMO` loading screen) and does not carry in-flight arrows, dropped
 items, particles, TNT or wild mobs into the demo. That is a deliberate, honest
 trade-off: the demo starts from the same clean world a save/load would produce,
-and recording and playback cannot diverge at frame zero.
+and recording and playback cannot diverge at frame zero. Entities that appear
+during the take (wild mobs, skeletons' arrows, mob loot, particles, primed TNT,
+lightning and fire) are simulated deterministically from that clean seed, so a
+mob fight or explosion replays exactly; recording/playback also use the fixed
+demo slack budget and deterministic streaming described above so wall-clock
+frame pacing cannot shift TNT, fire, blasts or chunk residency between passes.
 
 For the same reason, record `sim_n` per frame and replay that value directly.
 Playback must not use wall-clock catch-up: one demo frame is one rendered frame,
@@ -611,7 +630,9 @@ Call the shared `restore_snapshot` routine used by recording and playback:
   weather, day, wolves and edits;
 - `world::reload` around the snapshot player position, `finish_loading`,
   `regrow_from_edits`, `recenter`, unstuck as in `load_game`;
-- reset transient state/RNGs exactly as at the recording start;
+- reset transient state/RNGs exactly as at the recording start (including
+  entities, `world_rand`, weather lightning/rain-probe seeds, particle/drop/XP
+  and tutorial/crafting transients via `reset_runtime_state`);
 - start with `frame = 0`, `SIM_TICK = 0`, no menu open, and mark the session as
   demo playback so card writes/saves/format/delete and normal pause/exit menus
   are disabled.

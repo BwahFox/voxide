@@ -26,6 +26,20 @@ const TAB_TILES: [u8; CRAFT_TABS] = [tex::T_PLANK, tex::T_PICK, tex::T_I_STICK, 
 /// Set when a recipe was laid in the grid: the caller opens the player page.
 static mut TO_GRID: bool = false;
 
+/// Back to a fresh menu: no carried recipe, cursor or held-button repeat.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset() {
+    unsafe {
+        TO_GRID = false;
+        COL = 0;
+        TIER = 0;
+        HOLD_T = 0;
+        HOLD_RI = 0;
+        NAV_T = [0; 4];
+    }
+}
+
 /// True once after the list filled the grid.
 #[optimize(size)]
 pub fn take_to_grid() -> bool {

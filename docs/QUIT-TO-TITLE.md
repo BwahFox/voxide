@@ -19,7 +19,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Chunks, chunk pool owners, half-done generation and mesh jobs | world.rs | `prepare_new_world` (the NEW WORLD path), new seed from the frame count |
 | Other dimension | world.rs | quit leaves through the overworld first (`mob::leave_dimension`, `enter_dimension`) |
 | Fluid, fire, blast queues; fire list | world.rs | `world::reset_session` (`fluid_reset`, `blast_reset`) |
-| Length of the current run of blasts (`RUN_LEN`) | world.rs | `blast_reset` |
+| Length/times of the current run of blasts (`RUN_LEN`, `RUN_LAST`, `BURST_TICK`, `BLAST_REMESH_AGE`) | world.rs | `blast_reset` |
 | Edit log index (`EDIT_HASH`) | main.rs | `edit_log_clear`, from `reset_game_state` with the log |
 | The title's LOAD WORLD request, and what the card held (`TITLE_LOAD`, `TITLE_PROBE`) | main.rs | `main_menu` clears the request and looks at the card again on every visit to the title |
 | Title-selected demo request and CD demo index (`TITLE_DEMO`, `TITLE_DEMO_CD`, `TITLE_DEMO_SLOT`, `TITLE_DEMO_INDEX`) | main.rs | `main_menu` clears the demo request on every title visit; the gameplay pass consumes it once |
@@ -27,26 +27,31 @@ nothing behind. Every static in the game was read; this is the list.
 | Menu/modal-owned action-button latch (Circle/Cross/Start/Square through release) | main.rs | seeded from closing/title/sign/jukebox-modal polls and cleared when the button is released; `quit_to_title` re-enters the title where new input seeds it |
 | Title warning notice (`TITLE_NOTICE`, `TITLE_NOTICE_T`) | main.rs | shown on the title for 180 frames after a stopped/removed-disc demo or bad card demo; the title loop counts it down |
 | Queued and half-done edit remeshes, their change flags | world.rs | `world::reset_session` |
-| Fire generator, rain flag | world.rs | `world::reset_session` |
+| Fire generator, rain flag, grass sweep cursor | world.rs | `world::reset_session` |
+| World timer generator (`world_rand`) | main.rs | `reset_runtime_state` (`WORLD_RAND`) |
+| Weather lightning sub-step, rain-probe seed/wetness | weather.rs | `weather::reset` (`SUB`, `RAIN_SEED`, `RAIN_WET`) |
 | Mobs, arrows, knockback, dragon slain | mob.rs | `mob::reset_session` (`clear`, `reset`) |
 | Wolves parked in other dimensions | mob.rs | `mob::reset_session` (was not cleared by `clear`) |
 | Pack target, line-of-sight cache, hazard damage, spawn timer, generator, XP drops, death list, lure, spawn alternation, burn tick, rain flag | mob.rs | `mob::reset_session` |
 | Primed TNT, pending TNT, kick | tnt.rs | `tnt::reset_session` (`reset`) |
+| Bow draw state and held pull | bow.rs | `bow::reset` |
+| Redstone worked counter | redstone.rs | `redstone::reset` |
 | Fuse scatter generator, lost ticks, ground flags, player position | tnt.rs | `tnt::reset_session` |
 | Weather flags, timers, queued values, bolts, flash | weather.rs | `weather::reset` (from `reset_game_state`) |
 | Rain loop volume | sfx.rs | `sfx::reset_weather` (the voice kept playing at its last level) |
 | Inventory, hotbar, selection, edit log, chests, furnaces, crops, saplings | main.rs | `reset_game_state` |
-| Furnace XP fractions, pending XP | main.rs | `reset_session` |
-| Tutorial progress | main.rs | `reset_game_state` (`tut_reset`) and `TUT_PREV` |
+| Furnace XP fractions, pending XP | main.rs | `reset_runtime_state` |
+| Crafting menu cursor/tabs/timers | craft.rs, main.rs | `craft::reset`, `reset_runtime_state` |
+| Tutorial progress | main.rs | `reset_game_state` (`tut_reset`), `reset_runtime_state` (`tut_reset` + `TUT_PREV`) |
 | Cheat flags: god mode, HUD hidden, coordinates readout, the time, weather and spawn selections, message | cheat.rs | `cheat::reset` (it left the readout and the selections) |
 | Time-of-day lock flag | mode.rs | `mode::reset` (called from `reset_session`) clears `FLAG_TIME_LOCK` along with the other world flags |
 | Spare armour | equip.rs | `equip::reset` (was not cleared anywhere) |
 | 2x2 grid cells | grid.rs | `grid::reset` |
 | Carried stack, inventory and container cursors | inv.rs | the screens' own open functions, run once (`inventory_open`, `inventory_open_grid`, `container_open`) |
-| Drops, blast kick | main.rs | `clear_world_entities`, and the drop arrays' fly, age, delay and rest fields |
-| Particles | main.rs | `PART_LIFE` cleared |
-| Crafting tab and filter, at-bench flag, menu repeat timers, held-use and jump timers | main.rs | `reset_session` |
-| Equip toast, sleep prompt, footstep state, wet edge, HUD name popup, shown off hand and tool wear | main.rs | `reset_session` |
+| Drops, blast kick | main.rs | `clear_world_entities` plus `reset_runtime_state` clears the drop item and fly, age, delay, rest and count fields |
+| Particles | main.rs | `reset_runtime_state` clears `PART_LIFE` |
+| Crafting tab and filter, at-bench flag, menu repeat timers, held-use and jump timers | main.rs | `reset_runtime_state` |
+| Equip toast, sleep prompt, footstep state, wet edge, HUD name popup, shown off hand and tool wear | main.rs | `reset_runtime_state` |
 | Last death point and toast, unsaved-change flag, latched sneak | main.rs | `reset_game_state` clears `HAS_DEATH`, `DEATH_TOAST_T`, `WORLD_DIRTY` and `SNEAK_LATCH` |
 | Load-world confirmation arm | menus.rs | `menus::reset_session` and `clear_msg` |
 | Sim tick (blast seeds, animation clock) | main.rs | `reset_session` sets 0, as at a cold boot |

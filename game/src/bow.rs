@@ -75,6 +75,7 @@ pub fn reset() {
         HELD = 0;
         DRAWING = false;
         SINCE = RING_TICKS;
+        FROM = 0;
     }
 }
 
