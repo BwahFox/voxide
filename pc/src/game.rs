@@ -3586,6 +3586,10 @@ impl Game {
         let here = self.world.dim;
         let bx = crate::world_to_block_x(self.save.player.x);
         let bz = crate::world_to_block_z(self.save.player.z);
+        // Auto-protect the portal's chunk in the dimension being left; the
+        // arrival portal's chunk is protected in build_return_portal. The
+        // player can clear either flag from RESET CHUNK (Triangle).
+        let _ = self.save.edits.set_protected(here, bx >> 4, bz >> 4, true);
         let (nx, nz) = if to == crate::world::DIM_VOID {
             (0, 0)
         } else if to == crate::world::DIM_INFERNO {
@@ -3660,6 +3664,8 @@ impl Game {
             put(bx, by + h, bz, crate::PORTAL, false);
             put(bx + 1, by + h, bz, crate::PORTAL, false);
         }
+        // Protect the chunk the arrival portal starts in by default.
+        let _ = self.save.edits.set_protected(dim, bx >> 4, bz >> 4, true);
     }
 
     fn key_jukebox(&mut self, sc: i32) {
@@ -5331,6 +5337,14 @@ mod tests {
             }
         }
         assert!(found_portal, "no return portal built in the Inferno");
+        assert!(
+            g.save.edits.is_protected(0, bx >> 4, bz >> 4),
+            "source portal chunk should be auto-protected"
+        );
+        assert!(
+            g.save.edits.is_protected(1, ax >> 4, az >> 4),
+            "arrival portal chunk should be auto-protected"
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
