@@ -423,48 +423,59 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
         let ix = sy * f + cy * s;
         let iz = cy * f - sy * s;
 
-        // Starting from rest: pick the dominant input axis with a rail ahead.
+        // Starting from rest: pick the connected rail direction closest to the
+        // rider's input (not just the look axis, so a corner still starts).
         if VX[i] == 0 && VZ[i] == 0 && f != 0 {
-            let try_x = ix.abs() >= iz.abs();
-            let xdir = axis_sign(ix);
-            let zdir = axis_sign(iz);
-            let mut picked = false;
-            if try_x {
-                if xdir != 0 && rail_at(bx + xdir, by, bz) {
-                    VX[i] = xdir;
-                    picked = true;
-                } else if zdir != 0 && rail_at(bx, by, bz + zdir) {
-                    VZ[i] = zdir;
-                    picked = true;
-                }
-            } else {
-                if zdir != 0 && rail_at(bx, by, bz + zdir) {
-                    VZ[i] = zdir;
-                    picked = true;
-                } else if xdir != 0 && rail_at(bx + xdir, by, bz) {
-                    VX[i] = xdir;
-                    picked = true;
-                }
+            let mut best = 0i32;
+            let mut best_dot = i32::MIN;
+            let mut set_x = false;
+            if rail_at(bx + 1, by, bz) && ix >= best_dot {
+                best_dot = ix;
+                best = 1;
+                set_x = true;
             }
-            if picked {
-                let target = yaw_for_dir(axis_sign(VX[i]), axis_sign(VZ[i]));
-                YAW[i] = target;
+            if rail_at(bx - 1, by, bz) && -ix >= best_dot {
+                best_dot = -ix;
+                best = -1;
+                set_x = true;
+            }
+            if rail_at(bx, by, bz + 1) && iz >= best_dot {
+                best_dot = iz;
+                best = 1;
+                set_x = false;
+            }
+            if rail_at(bx, by, bz - 1) && -iz >= best_dot {
+                best_dot = -iz;
+                best = -1;
+                set_x = false;
+            }
+            if best != 0 {
+                let mag = f.abs().max(8) * CART_ACCEL_Q8 * 2 / 127;
+                if set_x {
+                    VX[i] = best * mag;
+                } else {
+                    VZ[i] = best * mag;
+                }
+                YAW[i] = yaw_for_dir(axis_sign(VX[i]), axis_sign(VZ[i]));
             }
         }
 
+        // Drag, then accelerate along the current rail axis. Keeping the
+        // launch impulse above a few Q8 units stops drag from rounding it to
+        // zero before the cart has started.
+        if VX[i] != 0 && VZ[i] != 0 {
+            if VX[i].abs() >= VZ[i].abs() {
+                VZ[i] = 0;
+            } else {
+                VX[i] = 0;
+            }
+        }
         drag(&mut VX[i], CART_DRAG);
         drag(&mut VZ[i], CART_DRAG);
-        if f != 0 && (VX[i] != 0 || VZ[i] != 0) {
-            if VX[i] != 0 && VZ[i] != 0 {
-                if VX[i].abs() >= VZ[i].abs() {
-                    VZ[i] = 0;
-                } else {
-                    VX[i] = 0;
-                }
-            }
+        if f != 0 {
             if VX[i] != 0 {
                 VX[i] += axis_sign(VX[i]) * f * CART_ACCEL_Q8 / 127;
-            } else {
+            } else if VZ[i] != 0 {
                 VZ[i] += axis_sign(VZ[i]) * f * CART_ACCEL_Q8 / 127;
             }
         }
