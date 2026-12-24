@@ -42,3 +42,23 @@ if you want to move a payload without booting the game.
 window, so 0.9.x demos load directly in v25. Demos recorded with much older
 pre-demo builds do not exist; a future format drop beyond the two-version
 window will need its own conversion note here.
+
+## Automatic conversion helper (planned, after v25 freezes)
+
+A host-side helper should make card conversion one step for players instead of
+requiring a manual old-build re-save:
+
+- planned command/tool (for example a `voxide-pc save convert` CLI plus a thin
+  wrapper script) reads a `.mcd`/`.mcr` memory-card image;
+- scans the card's world and demo files, reports every detected VOXS version,
+  and rejects/handles unknown data;
+- always writes a timestamped backup of the original card image first;
+- converts all valid worlds (and snapshots where supported) to a chosen target
+  format supported by the release the player wants (for example v25 for 1.0 or
+  v24 for 0.9.1), using conversion code kept in the host tool/PC port rather
+  than in PS1 RAM;
+- prints a clear per-file summary and does not modify the input on failure.
+
+The PS1 build stays lean with only the rolling two-format reader; the host
+converter can carry the longer historical conversion path. Build/finalize this
+after v25 is frozen at the stable release so the target format is final.

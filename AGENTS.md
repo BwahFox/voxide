@@ -65,6 +65,10 @@ changes, then read the document that owns the area you are changing.
      (convert in an older build first). Old builds do not need to read newer
      saves. Drop pre-v23 reader code when v25 lands to save code/RAM rather
      than carrying every historical reader forever.
+   - **v25 is the locked-in in-development format until 1.0 / the next stable
+     release is done.** Do not name a v26 for big changes while v25 is still
+     in development; fold them into v25 and bump the format only after the
+     stable release freezes v25.
    - World files: `BESLES-00000VOXIDE01..99`, title `VOXIDE DELUXE`.
      Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`. Card image:
      raw 128 KiB `.mcd`/`.mcr` using the standard PS1 filesystem.

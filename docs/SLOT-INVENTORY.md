@@ -220,10 +220,16 @@ Minecraft-like fallback behavior:
 
 ## Save format v25 and migration
 
-Bump `VOXS` layout to v25. From v25 onward use a **rolling compatibility
-window of the previous two formats**: the v25 build reads and converts v24 and
-v23 (plus v25 itself) into the new model, and drops the old v1..v22 readers to
-save code/RAM. Older saves are converted by loading and re-saving them in an
+Bump `VOXS` layout to v25. **v25 is locked in as the in-development format
+until 1.0 / the next stable release is done**: if later 1.0 work needs more
+format changes, fold them into v25 instead of naming v26 (saves made by
+pre-1.0 development builds are not promised to be compatible with each other).
+After the stable release freezes v25, future format changes bump to the next
+version.
+
+From v25 onward use a **rolling compatibility window of the previous two
+formats**: the v25 build reads and converts v24 and v23 (plus v25 itself) into
+the new model, and drops the old v1..v22 readers to save code/RAM. Older saves are converted by loading and re-saving them in an
 older compatible build first (for example 0.9.1 reads v1..v24 and writes v24);
 see the conversion guide (`docs/SAVE-CONVERSION.md`). Old builds do **not**
 need to read new v25 saves (one-version-apart forward incompatibility is
