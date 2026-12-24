@@ -152,7 +152,7 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
             };
             text_now(font, 20, 188, msg, grey);
         }
-        text_now(font, 4, 204, "X: PLAY  SQUARE: MODE  T: STOP  O: BACK", white);
+        text_now(font, 4, 204, "X: PLAY  []: MODE  T: STOP  O: BACK", white);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

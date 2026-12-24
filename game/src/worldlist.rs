@@ -598,7 +598,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 text(font, 224, "O: BACK", white);
             } else {
                 text(font, 212, "TRIANGLE: DEMOS", grey);
-                text(font, 224, "X: LOAD  SQUARE: DELETE  O: BACK", white);
+                text(font, 224, "X: LOAD  []: DELETE  O: BACK", white);
             }
         }
         draw_brightness_now();
@@ -720,7 +720,7 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                     r += 1;
                 }
             }
-            text(font, 224, "X: PLAY  SQUARE: DELETE  O: BACK", white);
+            text(font, 224, "X: PLAY  []: DELETE  O: BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();

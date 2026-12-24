@@ -6434,7 +6434,7 @@ fn reset_chunk_select(
             } else if n > ROWS {
                 immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
             }
-            immediate_text(font, 204, "SQUARE:MARK X:RESET /\\:PROTECT O:BACK", white);
+            immediate_text(font, 204, "[]:MARK X:RESET /\\:PROTECT O:BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();
