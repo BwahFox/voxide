@@ -6,12 +6,14 @@ use crate::font;
 use crate::recipes::{self, RECIPES};
 use crate::render::{self, Fb, TileCache};
 use crate::world::Pick;
+use crate::inventory::{self, ItemStack};
 use crate::save::{
     self, Chest, Furnace, Outcome, Player, WorldEntry, WorldSave,
 };
 use crate::sdl::{Event, SC_0, SC_1, SC_9, SC_A, SC_BACKSPACE, SC_C, SC_D, SC_DOWN, SC_E,
-                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_Q, SC_R, SC_RETURN, SC_RIGHT, SC_S,
-                 SC_SPACE, SC_TAB, SC_U, SC_UP, SC_V, SC_W};
+                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_LEFTBRACKET, SC_Q, SC_R, SC_RETURN,
+                 SC_RIGHT, SC_RIGHTBRACKET, SC_S, SC_SPACE, SC_T, SC_TAB, SC_U, SC_UP, SC_V, SC_W,
+                 SC_X};
 use crate::signs::Signs;
 use crate::world::World;
 use crate::{bstate, edits::Edits, kind_of, mode, sdl, tex, AIR, ARMOR_POINTS,
@@ -49,6 +51,11 @@ const VOXIDE_ACTIONS: ActionMap<5> = ActionMap::new([
     ActionBinding::new(button::RIGHT, 0),
     ActionBinding::new(button::CIRCLE, 0),
 ]);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ScreenKind {
+    Inventory,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -106,6 +113,60 @@ pub struct CraftUi {
     pub scroll: usize,
 }
 
+/// Where the slot screen's carried stack came from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InvSrc {
+    None,
+    Stock(usize),
+    Armor(usize),
+    Offhand,
+    Grid(usize),
+    Chest(usize),
+    FurnIn,
+    FurnFuel,
+    FurnOut,
+    Result,
+    Catalogue(u8),
+}
+
+/// Per-screen slot cursor / carried stack state (the PC counterpart of PS1
+/// inv.rs's static state; one Game owns one screen state).
+pub struct InvUi {
+    /// 0 storage, 1 player, 2 recipe book, 3.. creative catalogue tabs.
+    pub page: u8,
+    pub cat_page: usize,
+    pub cur_x: usize,
+    pub cur_y: usize,
+    pub carry: ItemStack,
+    pub carry_from: InvSrc,
+    pub open_idx: usize,
+    pub nav: [u16; 4],
+}
+
+impl InvUi {
+    pub fn new() -> Self {
+        Self {
+            page: 0,
+            cat_page: 0,
+            cur_x: 0,
+            cur_y: 0,
+            carry: ItemStack::EMPTY,
+            carry_from: InvSrc::None,
+            open_idx: 0,
+            nav: [0; 4],
+        }
+    }
+    pub fn reset_cursor(&mut self) {
+        self.cur_x = 0;
+        self.cur_y = 0;
+        self.nav = [0; 4];
+    }
+    pub fn clear_carry(&mut self) {
+        self.carry = ItemStack::EMPTY;
+        self.carry_from = InvSrc::None;
+    }
+}
+
 pub struct Game {
     pub card_path: std::path::PathBuf,
     pub card: CardFile,
@@ -128,9 +189,7 @@ pub struct Game {
     pub load_error: Option<String>,
     pub new_world: NewWorldOpts,
     pub craft: CraftUi,
-    pub inv_sel: usize,
-    pub chest_sel: usize,
-    pub chest_in_chest: bool,
+    pub inv: InvUi,
     pub settings_sel: usize,
     pub pick: Pick,
     pub keys: std::collections::HashSet<i32>,
@@ -241,9 +300,7 @@ impl Game {
                 at_bench: false,
                 scroll: 0,
             },
-            inv_sel: 0,
-            chest_sel: 0,
-            chest_in_chest: true,
+            inv: InvUi::new(),
             settings_sel: 0,
             pick: Pick::NONE,
             keys: std::collections::HashSet::new(),
@@ -369,7 +426,7 @@ impl Game {
                 }
                 Event::Wheel { y } => {
                     if self.screen == Screen::World {
-                        let cur = self.save.player.hotbar_sel as i32;
+                        let cur = self.save.player.stock.selected as i32;
                         let n = HOTBAR_VIS as i32;
                         let ns = (cur - y.signum()).rem_euclid(n) as usize;
                         self.select_hotbar(ns);
@@ -399,7 +456,7 @@ impl Game {
 
     fn select_hotbar(&mut self, idx: usize) {
         if idx < HOTBAR_VIS {
-            self.save.player.hotbar_sel = idx;
+            self.save.player.stock.set_selected(idx);
             self.save.player.hotbar_sync();
         }
     }
@@ -694,20 +751,747 @@ impl Game {
         }
     }
 
+    // --------------------------------------------------------------------
+    // Inventory helpers (real slot model)
+    // --------------------------------------------------------------------
+    fn drop_stack_at_player(&mut self, st: ItemStack, seed: u32) -> bool {
+        if st.is_empty() {
+            return false;
+        }
+        let (sy, cy) = (sin_q12(self.save.player.yaw), cos_q12(self.save.player.yaw));
+        let p = &self.save.player;
+        let wx = p.x + ((sy * 24) >> 12);
+        let wz = p.z + ((cy * 24) >> 12);
+        let wy = p.y + EYE_HEIGHT - 8;
+        if self.sim.drops.len() >= 64 {
+            return false;
+        }
+        let _ = (cy,);
+        self.sim.spawn_stack_drop(wx, wy, wz, st, seed);
+        self.dirty = true;
+        true
+    }
+
+    fn drop_overflow_item(&mut self, item: u8, mut n: u16, durability: u16) {
+        let item = if (item as usize) < BLOCK_KINDS {
+            kind_of(item)
+        } else if inventory::is_tool_item(item) {
+            item
+        } else {
+            AIR
+        };
+        if item == AIR || n == 0 {
+            return;
+        }
+        let max = inventory::item_max_stack(item) as u16;
+        if max == 0 {
+            return;
+        }
+        let p = &self.save.player;
+        let (px, py, pz) = (p.x, p.y + EYE_HEIGHT - 8, p.z);
+        let mut seed = item as u32 ^ ((n as u32) << 8) ^ ((durability as u32) << 16);
+        while n > 0 {
+            let take = n.min(max) as u8;
+            let st = if durability > 0 {
+                ItemStack::with_durability(item, take, durability)
+            } else {
+                ItemStack::new(item, take)
+            };
+            if self.sim.drops.len() >= 64 {
+                break;
+            }
+            self.sim.spawn_stack_drop(px, py, pz, st, seed);
+            n -= take as u16;
+            seed = seed.wrapping_add(37);
+        }
+        self.dirty = true;
+    }
+
+    /// Central inventory gain: overflow drops at the player instead of
+    /// vanishing when the 36-slot pack is full.
+    fn give_item(&mut self, item: u8, n: u16) {
+        if n == 0 {
+            return;
+        }
+        let left = self.save.player.inv_give(item, n);
+        if left > 0 {
+            self.drop_overflow_item(item, left, 0);
+        }
+        self.save.player.hotbar_sync();
+    }
+
+    fn give_stack(&mut self, st: ItemStack) -> bool {
+        if st.is_empty() {
+            return true;
+        }
+        let left = self.save.player.inv_give_stack(st);
+        self.save.player.hotbar_sync();
+        if left.is_empty() {
+            true
+        } else {
+            self.drop_stack_at_player(left, st.item as u32);
+            false
+        }
+    }
+
+    fn inv_count(&self, item: u8) -> u16 {
+        self.save.player.inv_count(item)
+    }
+
+    fn held_item(&self) -> u8 {
+        self.save.player.held_item()
+    }
+
+    fn held_tool(&self) -> (u8, u8) {
+        self.save.player.held_tool()
+    }
+
+    fn inv_page_count(&self) -> usize {
+        if mode::creative() {
+            3 + 4
+        } else {
+            3
+        }
+    }
+
+    fn catalogue_items(tab: usize) -> Vec<u8> {
+        match tab {
+            0 => blocks::PLACEABLE.to_vec(),
+            1 => {
+                let mut v: Vec<u8> = vec![
+                    crate::BOW,
+                    crate::ARROW,
+                    crate::BUCKET,
+                    crate::WATER_BUCKET,
+                    crate::LAVA_BUCKET,
+                    crate::FLINT_STEEL,
+                    crate::FISHING_ROD,
+                    crate::BONEMEAL,
+                    crate::BOTTLE,
+                    crate::POTION_AWKWARD,
+                    crate::POTION_SPEED,
+                    crate::POTION_STRENGTH,
+                    crate::POTION_REGEN,
+                    crate::POTION_FIRE,
+                ];
+                let mut armor = crate::ARMOR0;
+                while armor < crate::ARMOR0 + crate::ARMOR_KINDS {
+                    v.push(armor);
+                    armor += 1;
+                }
+                for t in 0..inventory::TOOL_ITEM_COUNT {
+                    v.push(inventory::TOOL_ITEM_BASE + t);
+                }
+                v
+            }
+            2 => vec![
+                crate::BREAD,
+                crate::COOKED_MEAT,
+                crate::RAW_MEAT,
+                crate::WHEAT_ITEM,
+                crate::SEEDS,
+            ],
+            _ => vec![
+                crate::COAL_ORE,
+                crate::IRON_ORE,
+                crate::IRON_INGOT,
+                crate::GOLD_ORE,
+                crate::DIAMOND_ORE,
+                crate::STICK,
+                crate::STRING,
+                crate::BONE,
+                crate::GUNPOWDER,
+                crate::ARROW,
+                crate::CLAY,
+                crate::SUGAR_CANE,
+                crate::EMBER_CAP,
+                crate::EMBER_ROD,
+                crate::MAGMA_PASTE,
+                crate::WAILER_TEAR,
+                crate::VOID_PEARL,
+                crate::POTION_AWKWARD,
+            ],
+        }
+    }
+
+    fn inv_storage_loc(cx: usize, cy: usize) -> Option<InvSrc> {
+        if cx >= 9 {
+            return None;
+        }
+        if cy < 3 {
+            Some(InvSrc::Stock(9 + cy * 9 + cx))
+        } else if cy == 3 {
+            Some(InvSrc::Stock(cx))
+        } else {
+            None
+        }
+    }
+
+    fn inv_player_loc(cx: usize, cy: usize) -> Option<InvSrc> {
+        if cy == 0 && cx < 4 {
+            Some(InvSrc::Armor(cx))
+        } else if cy == 0 && cx == 4 {
+            Some(InvSrc::Offhand)
+        } else {
+            None
+        }
+    }
+
+    fn inv_catalogue_loc(&self, cx: usize, cy: usize) -> Option<InvSrc> {
+        if cx >= 9 || cy >= 4 {
+            return None;
+        }
+        let tab = self.inv.page as usize - 3;
+        let table = Self::catalogue_items(tab);
+        let idx = self.inv.cat_page * 36 + cy * 9 + cx;
+        if idx < table.len() {
+            Some(InvSrc::Catalogue(table[idx]))
+        } else {
+            None
+        }
+    }
+
+    fn inv_chest_loc(cx: usize, cy: usize) -> Option<InvSrc> {
+        if cx >= 9 {
+            return None;
+        }
+        if cy < 3 {
+            Some(InvSrc::Chest(cy * 9 + cx))
+        } else if cy < 6 {
+            Some(InvSrc::Stock(9 + (cy - 3) * 9 + cx))
+        } else if cy == 6 {
+            Some(InvSrc::Stock(cx))
+        } else {
+            None
+        }
+    }
+
+    fn inv_furn_loc(cx: usize, cy: usize) -> Option<InvSrc> {
+        if cy == 0 {
+            match cx {
+                2 => Some(InvSrc::FurnIn),
+                4 => Some(InvSrc::FurnFuel),
+                6 => Some(InvSrc::FurnOut),
+                _ => None,
+            }
+        } else if cx < 9 && (1..=3).contains(&cy) {
+            Some(InvSrc::Stock(9 + (cy - 1) * 9 + cx))
+        } else if cy == 4 && cx < 9 {
+            Some(InvSrc::Stock(cx))
+        } else {
+            None
+        }
+    }
+
+    fn inv_loc(&self, src: crate::game::ScreenKind, cx: usize, cy: usize) -> Option<InvSrc> {
+        let _ = src;
+        match self.inv.page {
+            0 => Self::inv_storage_loc(cx, cy),
+            1 => Self::inv_player_loc(cx, cy),
+            _ if self.inv.page >= 3 => self.inv_catalogue_loc(cx, cy),
+            _ => None,
+        }
+    }
+
+    fn inv_move_cursor(&mut self, dx: i32, dy: i32, rows: usize, chest: bool, furnace: bool) {
+        let mut cx = self.inv.cur_x as i32;
+        let mut cy = self.inv.cur_y as i32;
+        let mut tries = 0;
+        while tries < 9 * rows {
+            cx = (cx + dx + 9) % 9;
+            cy = (cy + dy + rows as i32) % rows as i32;
+            let ok = if chest {
+                Self::inv_chest_loc(cx as usize, cy as usize).is_some()
+            } else if furnace {
+                Self::inv_furn_loc(cx as usize, cy as usize).is_some()
+            } else {
+                self.inv_loc(ScreenKind::Inventory, cx as usize, cy as usize).is_some()
+            };
+            if ok {
+                self.inv.cur_x = cx as usize;
+                self.inv.cur_y = cy as usize;
+                return;
+            }
+            tries += 1;
+        }
+    }
+
+    fn inv_get_src(&self, src: InvSrc) -> ItemStack {
+        match src {
+            InvSrc::Stock(i) if i < inventory::INV_SLOTS => self.save.player.stock.slots[i],
+            InvSrc::Armor(i) if i < inventory::ARMOR_SLOTS => self.save.player.stock.armor[i],
+            InvSrc::Offhand => self.save.player.stock.offhand,
+            InvSrc::Chest(s) if s < inventory::CHEST_SLOTS => self
+                .save
+                .chests
+                .get(self.inv.open_idx)
+                .map(|c| c.slots[s])
+                .unwrap_or(ItemStack::EMPTY),
+            InvSrc::FurnIn => self
+                .save
+                .furnaces
+                .get(self.inv.open_idx)
+                .map(|f| {
+                    if f.input == AIR || f.input_n == 0 {
+                        ItemStack::EMPTY
+                    } else {
+                        ItemStack::new(f.input, f.input_n.min(64) as u8)
+                    }
+                })
+                .unwrap_or(ItemStack::EMPTY),
+            InvSrc::FurnOut => self
+                .save
+                .furnaces
+                .get(self.inv.open_idx)
+                .map(|f| {
+                    if f.output == AIR || f.output_n == 0 {
+                        ItemStack::EMPTY
+                    } else {
+                        ItemStack::new(f.output, f.output_n.min(64) as u8)
+                    }
+                })
+                .unwrap_or(ItemStack::EMPTY),
+            _ => ItemStack::EMPTY,
+        }
+    }
+
+    fn inv_set_src(&mut self, src: InvSrc, st: ItemStack) {
+        match src {
+            InvSrc::Stock(i) if i < inventory::INV_SLOTS => self.save.player.stock.slots[i] = st,
+            InvSrc::Armor(i) if i < inventory::ARMOR_SLOTS => self.save.player.stock.armor[i] = st,
+            InvSrc::Offhand => self.save.player.stock.offhand = st,
+            InvSrc::Chest(s) if s < inventory::CHEST_SLOTS => {
+                if let Some(c) = self.save.chests.get_mut(self.inv.open_idx) {
+                    c.slots[s] = st;
+                }
+            }
+            InvSrc::FurnIn => {
+                if let Some(f) = self.save.furnaces.get_mut(self.inv.open_idx) {
+                    if st.is_empty() {
+                        f.input = AIR;
+                        f.input_n = 0;
+                        f.progress = 0;
+                    } else {
+                        f.input = st.item;
+                        f.input_n = st.count as u16;
+                    }
+                }
+            }
+            InvSrc::FurnOut => {
+                if let Some(f) = self.save.furnaces.get_mut(self.inv.open_idx) {
+                    if st.is_empty() {
+                        f.output = AIR;
+                        f.output_n = 0;
+                    } else {
+                        f.output = st.item;
+                        f.output_n = st.count as u16;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.save.player.hotbar_sync();
+        self.dirty = true;
+    }
+
+    fn inv_drop_carry(&mut self) -> bool {
+        let st = self.inv.carry;
+        if st.is_empty() {
+            return false;
+        }
+        let seed = st.item as u32
+            ^ ((st.count as u32) << 8)
+            ^ ((st.durability as u32) << 16);
+        if self.drop_stack_at_player(st, seed) {
+            self.inv.clear_carry();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn inv_return_carry(&mut self) {
+        let st = self.inv.carry;
+        if st.is_empty() {
+            return;
+        }
+        let from = self.inv.carry_from;
+        if matches!(from, InvSrc::Catalogue(_)) {
+            self.inv.clear_carry();
+            return;
+        }
+        let cur = self.inv_get_src(from);
+        if cur.is_empty()
+            && !matches!(from, InvSrc::Result | InvSrc::FurnFuel | InvSrc::None)
+            && from != InvSrc::FurnOut
+        {
+            self.inv_set_src(from, st);
+            self.inv.clear_carry();
+            return;
+        }
+        let left = self.save.player.stock.add_stack(st);
+        if left.is_empty() {
+            self.inv.clear_carry();
+        } else {
+            self.inv.carry = left;
+        }
+        self.save.player.hotbar_sync();
+    }
+
+    fn inv_cross(&mut self, src: InvSrc) {
+        let mut slot = self.inv_get_src(src);
+        let carry = self.inv.carry;
+        if carry.is_empty() {
+            if !slot.is_empty() {
+                self.inv.carry = slot;
+                self.inv.carry_from = src;
+                self.inv_set_src(src, ItemStack::EMPTY);
+                self.audio.play(12);
+            }
+            return;
+        }
+        if slot.is_empty() {
+            self.inv_set_src(src, carry);
+            self.inv.clear_carry();
+        } else if slot.matches(&carry) && inventory::item_max_stack(slot.item) > 1 {
+            let left = slot.add_count(carry.count as u16) as u8;
+            self.inv_set_src(src, slot);
+            if left == 0 {
+                self.inv.clear_carry();
+            } else {
+                self.inv.carry.count = left;
+            }
+        } else {
+            self.inv_set_src(src, carry);
+            self.inv.carry = slot;
+            self.inv.carry_from = src;
+        }
+        self.audio.play(12);
+    }
+
+    fn inv_square(&mut self, src: InvSrc, one: bool) {
+        let mut slot = self.inv_get_src(src);
+        let carry = self.inv.carry;
+        if one {
+            if !carry.is_empty() && (slot.is_empty() || slot.matches(&carry)) {
+                let max = inventory::item_max_stack(slot.item) as u16;
+                let room = max.saturating_sub(slot.count as u16);
+                if room > 0 {
+                    if slot.is_empty() {
+                        slot = ItemStack {
+                            item: carry.item,
+                            count: 1,
+                            durability: carry.durability,
+                        };
+                    } else {
+                        slot.count += 1;
+                    }
+                    self.inv_set_src(src, slot);
+                    let left = carry.count - 1;
+                    if left == 0 {
+                        self.inv.clear_carry();
+                    } else {
+                        self.inv.carry.count = left;
+                    }
+                    self.audio.play(12);
+                }
+            }
+            return;
+        }
+        if carry.is_empty() {
+            if !slot.is_empty() {
+                let out = slot.split_half();
+                self.inv_set_src(src, slot);
+                self.inv.carry = out;
+                self.inv.carry_from = src;
+                self.audio.play(12);
+            }
+        } else {
+            self.inv_square(src, true);
+        }
+    }
+
+    fn inv_triangle_storage(&mut self, slot_idx: usize) {
+        let st = self.save.player.stock.slots[slot_idx];
+        if st.is_empty() {
+            return;
+        }
+        self.save.player.stock.slots[slot_idx] = ItemStack::EMPTY;
+        let (lo, hi) = if slot_idx < inventory::HOTBAR_SLOTS {
+            (inventory::HOTBAR_SLOTS, inventory::INV_SLOTS)
+        } else {
+            (0, inventory::HOTBAR_SLOTS)
+        };
+        let left = inventory::add_stack_to_slots(
+            &mut self.save.player.stock.slots[lo..hi],
+            st,
+        );
+        if !left.is_empty() {
+            self.save.player.stock.slots[slot_idx] = left;
+        }
+        self.save.player.hotbar_sync();
+        self.dirty = true;
+        self.audio.play(12);
+    }
+
+    fn inv_sort_hotbar(&mut self) {
+        let sel_item = self.save.player.stock.selected_stack().item;
+        let slots = &mut self.save.player.stock.slots[..inventory::HOTBAR_SLOTS];
+        for a in 0..slots.len() {
+            for b in (a + 1)..slots.len() {
+                let ka = slots[a];
+                let kb = slots[b];
+                let swap = if ka.is_empty() {
+                    !kb.is_empty()
+                } else if kb.is_empty() {
+                    false
+                } else {
+                    blocks::block_name(kb.item).as_bytes() < blocks::block_name(ka.item).as_bytes()
+                };
+                if swap {
+                    slots.swap(a, b);
+                }
+            }
+        }
+        if sel_item != AIR {
+            for i in 0..inventory::HOTBAR_SLOTS {
+                if self.save.player.stock.slots[i].item == sel_item
+                    && !self.save.player.stock.slots[i].is_empty()
+                {
+                    self.save.player.stock.set_selected(i);
+                    break;
+                }
+            }
+        }
+        self.save.player.hotbar_sync();
+        self.dirty = true;
+        self.audio.play(self.audio.click());
+    }
+
+    fn inv_deposit_fuel(&mut self, one: bool) {
+        let carry = self.inv.carry;
+        if carry.is_empty() {
+            return;
+        }
+        let f = furnace_fuel_smelts(carry.item);
+        if f == 0 {
+            return;
+        }
+        let n = if one { 1u16 } else { carry.count as u16 };
+        if let Some(furn) = self.save.furnaces.get_mut(self.inv.open_idx) {
+            furn.fuel = furn.fuel.saturating_add(f.saturating_mul(n));
+        }
+        let left = carry.count as u16 - n;
+        if left == 0 {
+            self.inv.clear_carry();
+        } else {
+            self.inv.carry.count = left as u8;
+        }
+        self.dirty = true;
+        self.audio.play(12);
+    }
+
+    fn inv_move_ui(&mut self, sc: i32, shift: bool, chest: bool, furnace: bool) -> bool {
+        let (dx, dy) = match sc {
+            SC_UP | SC_W => (0, -1),
+            SC_DOWN | SC_S => (0, 1),
+            SC_LEFT | SC_A => (-1, 0),
+            SC_RIGHT | SC_D => (1, 0),
+            _ => return false,
+        };
+        let rows = if chest {
+            7
+        } else if furnace {
+            5
+        } else if self.inv.page == 0 || self.inv.page >= 3 {
+            4
+        } else {
+            2
+        };
+        self.inv_move_cursor(dx, dy, rows, chest, furnace);
+        self.audio.play(12);
+        let _ = shift;
+        true
+    }
+
     fn key_inventory(&mut self, sc: i32, shift: bool) {
+        if sc == SC_ESCAPE {
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if self.inv.page == 2 {
+            // PC recipe-book page (keyboard-driven, matching the old pocket
+            // recipe list).
+            if sc == SC_TAB {
+                let pgs = self.inv_page_count();
+                self.inv.page = if shift {
+                    ((self.inv.page as usize + pgs - 1) % pgs) as u8
+                } else {
+                    ((self.inv.page as usize + 1) % pgs) as u8
+                };
+                self.inv.cat_page = 0;
+                self.inv.reset_cursor();
+                self.audio.play(self.audio.click());
+                return;
+            }
+            if sc == SC_Q && !self.inv.carry.is_empty() {
+                self.inv_drop_carry();
+                return;
+            }
+            self.key_recipe_book(sc, shift);
+            return;
+        }
+        // Slot pages (storage, player, creative catalogue).
+        if sc == SC_TAB {
+            let pgs = self.inv_page_count();
+            self.inv.page = if shift {
+                ((self.inv.page as usize + pgs - 1) % pgs) as u8
+            } else {
+                ((self.inv.page as usize + 1) % pgs) as u8
+            };
+            self.inv.cat_page = 0;
+            self.inv.reset_cursor();
+            self.audio.play(self.audio.click());
+            return;
+        }
+        if self.inv.page >= 3 && (sc == SC_LEFTBRACKET || sc == SC_RIGHTBRACKET) {
+            let tab = self.inv.page as usize - 3;
+            let n = Self::catalogue_items(tab).len();
+            let np = if n == 0 { 1 } else { (n + 35) / 36 };
+            self.inv.cat_page = if sc == SC_RIGHTBRACKET {
+                (self.inv.cat_page + 1) % np
+            } else {
+                (self.inv.cat_page + np - 1) % np
+            };
+            self.audio.play(self.audio.click());
+            return;
+        }
+        if sc == SC_Q {
+            if !self.inv.carry.is_empty() {
+                self.inv_drop_carry();
+                return;
+            }
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if sc == SC_R {
+            self.inv_sort_hotbar();
+            return;
+        }
+        if sc == SC_G {
+            if self.equip_best_armor() {
+                self.dirty = true;
+                self.audio.play(self.audio.confirm());
+                self.toast = "ARMOR EQUIPPED".into();
+            } else {
+                self.audio.play(self.audio.click());
+                self.toast = "NOTHING TO WEAR".into();
+            }
+            self.toast_t = 100;
+            return;
+        }
+        if sc == SC_U {
+            if self.take_off_armor() {
+                self.dirty = true;
+                self.audio.play(self.audio.confirm());
+                self.toast = "ARMOR REMOVED".into();
+            }
+            self.toast_t = 100;
+            return;
+        }
+        if sc == SC_H {
+            self.swap_offhand();
+            self.dirty = true;
+            self.audio.play(self.audio.click());
+            return;
+        }
+        if sc == SC_V {
+            self.cycle_weapon();
+            self.dirty = true;
+            self.audio.play(self.audio.click());
+            return;
+        }
+        if self.inv_move_ui(sc, shift, false, false) {
+            return;
+        }
+        let Some(src) = self.inv_loc(
+            ScreenKind::Inventory,
+            self.inv.cur_x,
+            self.inv.cur_y,
+        ) else {
+            return;
+        };
+        let cross = sc == SC_RETURN || sc == SC_SPACE;
+        let square = sc == SC_X;
+        let triangle = sc == SC_T || (cross && shift);
+        match src {
+            InvSrc::Catalogue(item) => {
+                if cross && self.inv.carry.is_empty() {
+                    let max = inventory::item_max_stack(item);
+                    if max > 0 {
+                        self.inv.carry = ItemStack::new(item, max);
+                        self.inv.carry_from = InvSrc::Catalogue(item);
+                        self.audio.play(12);
+                    }
+                } else if triangle {
+                    let max = inventory::item_max_stack(item);
+                    if max > 0 {
+                        let st = ItemStack::new(item, max);
+                        let _ = self.give_stack(st);
+                        self.audio.play(12);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        if cross && !triangle {
+            self.inv_cross(src);
+        }
+        if square {
+            self.inv_square(src, false);
+        }
+        if triangle {
+            match src {
+                InvSrc::Stock(i) => self.inv_triangle_storage(i),
+                InvSrc::Armor(i) => {
+                    self.inv_take_off_armor_slot(i);
+                    self.audio.play(12);
+                }
+                InvSrc::Offhand => {
+                    let st = self.save.player.stock.offhand;
+                    if !st.is_empty() {
+                        let left = self.save.player.stock.add_stack(st);
+                        if left.is_empty() {
+                            self.save.player.stock.offhand = ItemStack::EMPTY;
+                        }
+                        self.save.player.hotbar_sync();
+                        self.dirty = true;
+                        self.audio.play(12);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.save.player.hotbar_sync();
+    }
+
+    /// Old recipe-book controls, now only active on the dedicated recipe page.
+    fn key_recipe_book(&mut self, sc: i32, shift: bool) {
         let cols = self.visible_recipes();
         let n = cols.len();
         match sc {
-            SC_ESCAPE | SC_E => {
+            SC_ESCAPE | SC_E | SC_Q => {
+                self.inv_return_carry();
                 self.audio.play(self.audio.click());
                 self.screen = Screen::World;
             }
-            SC_TAB | SC_W | SC_UP => {
-                if sc == SC_TAB {
-                    self.craft.tab = (self.craft.tab + 1) % 4;
-                    self.craft.sel = 0;
-                    self.craft.scroll = 0;
-                } else if n > 0 {
+            SC_W | SC_UP => {
+                if n > 0 {
                     self.craft.sel = (self.craft.sel + n - 1) % n;
                 }
                 self.audio.play(self.audio.click());
@@ -770,16 +1554,6 @@ impl Game {
                 }
                 self.toast_t = 100;
             }
-            SC_V => {
-                self.cycle_weapon();
-                self.dirty = true;
-                self.audio.play(self.audio.click());
-            }
-            SC_H => {
-                self.swap_offhand();
-                self.dirty = true;
-                self.audio.play(self.audio.click());
-            }
             SC_U => {
                 if self.take_off_armor() {
                     self.dirty = true;
@@ -788,8 +1562,18 @@ impl Game {
                 }
                 self.toast_t = 100;
             }
+            SC_H => {
+                self.swap_offhand();
+                self.dirty = true;
+                self.audio.play(self.audio.click());
+            }
+            SC_V => {
+                self.cycle_weapon();
+                self.dirty = true;
+                self.audio.play(self.audio.click());
+            }
             SC_R => {
-                self.sort_hotbar();
+                self.inv_sort_hotbar();
             }
             _ => {}
         }
@@ -801,132 +1585,80 @@ impl Game {
             Screen::Chest(i) => i,
             _ => return,
         };
-        let chest_kinds = self.chest_nonzero(idx);
-        let n_chest = chest_kinds.len();
-        let n_inv = HOTBAR_VIS;
-        match sc {
-            SC_ESCAPE | SC_E => {
-                self.audio.play(self.audio.click());
-                self.screen = Screen::World;
+        self.inv.open_idx = idx;
+        if sc == SC_ESCAPE {
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if sc == SC_Q {
+            if !self.inv.carry.is_empty() {
+                self.inv_drop_carry();
+                return;
             }
-            SC_TAB => {
-                self.chest_in_chest = !self.chest_in_chest;
-                self.chest_sel = 0;
-                self.audio.play(self.audio.click());
-            }
-            SC_UP | SC_W => {
-                let n = if self.chest_in_chest { n_chest } else { n_inv };
-                if n > 0 {
-                    self.chest_sel = (self.chest_sel + n - 1) % n;
-                }
-                self.audio.play(self.audio.click());
-            }
-            SC_DOWN | SC_S => {
-                let n = if self.chest_in_chest { n_chest } else { n_inv };
-                if n > 0 {
-                    self.chest_sel = (self.chest_sel + 1) % n;
-                }
-                self.audio.play(self.audio.click());
-            }
-            SC_RETURN | SC_SPACE => {
-                let shift_all = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
-                if self.chest_in_chest {
-                    if shift_all {
-                        let mut moved = 0u16;
-                        for k in 0..BLOCK_KINDS {
-                            let count = self.save.chests[idx].inv[k];
-                            if count > 0 && self.save.player.inv[k] < u16::MAX {
-                                self.save.chests[idx].inv[k] = 0;
-                                self.save.player.inv_give(k as u8, count);
-                                moved = moved.saturating_add(count);
-                            }
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if sc == SC_R {
+            self.inv_sort_hotbar();
+            return;
+        }
+        if self.inv_move_ui(sc, false, true, false) {
+            return;
+        }
+        let Some(src) = Self::inv_chest_loc(self.inv.cur_x, self.inv.cur_y) else {
+            return;
+        };
+        let cross = sc == SC_RETURN || sc == SC_SPACE;
+        let shift = sc == SC_RETURN || sc == SC_SPACE || sc == SC_T;
+        let _ = shift;
+        let shift_held = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
+        let triangle = sc == SC_T || (cross && shift_held);
+        if triangle {
+            match src {
+                InvSrc::Chest(s) => {
+                    let st = self.inv_get_src(InvSrc::Chest(s));
+                    if !st.is_empty() {
+                        self.inv_set_src(InvSrc::Chest(s), ItemStack::EMPTY);
+                        let left = self.save.player.stock.add_stack(st);
+                        if !left.is_empty() {
+                            let _ = self.inv_set_src(InvSrc::Chest(s), left);
                         }
-                        if moved > 0 {
-                            self.dirty = true;
-                            self.audio.play(self.audio.break_snd());
-                            self.toast = format!("TOOK {} ITEMS", moved);
-                            self.toast_t = 90;
-                        }
-                    } else if let Some(&kind) = chest_kinds.get(self.chest_sel) {
-                        let count = self.save.chests[idx].inv[kind as usize];
-                        if count > 0 && self.save.player.inv[kind as usize] < u16::MAX {
-                            self.save.chests[idx].inv[kind as usize] = 0;
-                            self.save.player.inv_give(kind, count);
-                            self.dirty = true;
-                            self.audio.play(self.audio.break_snd());
-                            self.toast = format!("TOOK {} {}", count, blocks::block_name(kind));
-                            self.toast_t = 90;
-                        }
-                    }
-                } else if shift_all {
-                    let mut moved = 0u16;
-                    for j in 0..HOTBAR_VIS {
-                        let item = self.save.player.hotbar[j];
-                        if item == AIR {
-                            continue;
-                        }
-                        let move_n = self.save.player.inv[item as usize];
-                        if move_n == 0 {
-                            continue;
-                        }
-                        let cur = self.save.chests[idx].inv[item as usize];
-                        if cur as u32 + move_n as u32 <= u16::MAX as u32 {
-                            self.save.chests[idx].inv[item as usize] = cur + move_n;
-                            if !mode::creative() {
-                                self.save.player.inv[item as usize] = 0;
-                            }
-                            moved = moved.saturating_add(move_n);
-                        }
-                    }
-                    if moved > 0 {
                         self.save.player.hotbar_sync();
                         self.dirty = true;
-                        self.audio.play(self.audio.place_snd());
-                        self.toast = format!("PUT {} ITEMS", moved);
-                        self.toast_t = 90;
+                        self.audio.play(12);
                     }
-                } else {
-                    let s = self.save.player.hotbar_sel;
-                    let item = self.save.player.hotbar[s];
-                    if item != AIR && self.save.player.inv[item as usize] > 0 {
-                        let move_n = self.save.player.inv[item as usize];
-                        let cur = self.save.chests[idx].inv[item as usize];
-                        if cur as u32 + move_n as u32 <= u16::MAX as u32 {
-                            self.save.chests[idx].inv[item as usize] = cur + move_n;
-                            if !mode::creative() {
-                                self.save.player.inv[item as usize] = 0;
-                            }
-                            self.save.player.hotbar_sync();
-                            self.dirty = true;
-                            self.audio.play(self.audio.place_snd());
-                            self.toast = format!("PUT {} {}", move_n, blocks::block_name(item));
-                            self.toast_t = 90;
+                }
+                InvSrc::Stock(i) => {
+                    let st = self.save.player.stock.slots[i];
+                    if !st.is_empty() {
+                        self.save.player.stock.slots[i] = ItemStack::EMPTY;
+                        let left = if let Some(c) = self.save.chests.get_mut(idx) {
+                            inventory::add_stack_to_slots(&mut c.slots, st)
+                        } else {
+                            st
+                        };
+                        if !left.is_empty() {
+                            self.save.player.stock.slots[i] = left;
                         }
+                        self.save.player.hotbar_sync();
+                        self.dirty = true;
+                        self.audio.play(12);
                     }
                 }
-                let n = if self.chest_in_chest {
-                    self.chest_nonzero(idx).len()
-                } else {
-                    n_inv
-                };
-                if self.chest_sel >= n && n > 0 {
-                    self.chest_sel = n - 1;
-                }
+                _ => {}
             }
-            _ => {}
+            return;
         }
-    }
-
-    fn chest_nonzero(&self, idx: usize) -> Vec<u8> {
-        let mut v = Vec::new();
-        if let Some(c) = self.save.chests.get(idx) {
-            for k in 0..BLOCK_KINDS {
-                if c.inv[k] != 0 {
-                    v.push(k as u8);
-                }
-            }
+        if cross {
+            self.inv_cross(src);
         }
-        v
+        if sc == SC_X {
+            self.inv_square(src, false);
+        }
     }
 
     fn key_furnace(&mut self, sc: i32) {
@@ -934,78 +1666,117 @@ impl Game {
             Screen::Furnace(i) => i,
             _ => return,
         };
-        match sc {
-            SC_ESCAPE | SC_E => {
-                self.audio.play(self.audio.click());
-                self.screen = Screen::World;
+        self.inv.open_idx = idx;
+        if sc == SC_ESCAPE {
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if sc == SC_Q {
+            if !self.inv.carry.is_empty() {
+                self.inv_drop_carry();
+                return;
             }
-            SC_RETURN | SC_SPACE => {
-                let sel = self.save.player.selected;
-                let shift_all = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
-                let f = &mut self.save.furnaces[idx];
-                if f.output_n > 0 && f.output != AIR {
-                    let out = f.output;
-                    let n = f.output_n;
-                    self.save.player.inv_give(out, n);
-                    let xp100 = match out {
-                        crate::IRON_INGOT => 70,
-                        crate::COOKED_MEAT => 35,
-                        crate::BRICK => 30,
-                        crate::GLASS | crate::STONE => 10,
-                        _ => 0,
-                    };
-                    self.save.player.xp += n as i32 * xp100 / 100;
-                    self.toast = format!("TOOK {} {}", n, blocks::block_name(out));
-                    self.toast_t = 90;
-                    f.output = AIR;
-                    f.output_n = 0;
-                    self.dirty = true;
-                    self.audio.play(self.audio.confirm());
-                } else if sel != AIR && self.save.player.inv[sel as usize] > 0 {
-                    let smelt = furnace_smelt_result(sel) != AIR;
-                    let fuel = furnace_fuel_smelts(sel) > 0;
-                    if smelt && (f.input == AIR || f.input == sel) && f.input_n < 64 {
-                        let want = if shift_all {
-                            self.save.player.inv[sel as usize]
-                        } else {
-                            1
-                        };
-                        let n = want.min(64 - f.input_n);
-                        for _ in 0..n {
-                            self.save.player.inv_take(sel);
-                        }
-                        f.input = sel;
-                        f.input_n += n;
-                        self.save.player.hotbar_sync();
-                        if n > 0 {
-                            self.dirty = true;
-                            self.audio.play(self.audio.place_snd());
-                        }
-                    } else if fuel {
-                        let add = furnace_fuel_smelts(sel);
-                        let want = if shift_all {
-                            self.save.player.inv[sel as usize].min(64)
-                        } else {
-                            1
-                        };
-                        let mut done = 0;
-                        while done < want && f.fuel <= u16::MAX - add {
-                            f.fuel += add;
-                            self.save.player.inv_take(sel);
-                            done += 1;
-                        }
-                        if done > 0 {
-                            self.save.player.hotbar_sync();
-                            self.dirty = true;
-                            self.audio.play(self.audio.place_snd());
+            self.inv_return_carry();
+            self.audio.play(self.audio.click());
+            self.screen = Screen::World;
+            return;
+        }
+        if self.inv_move_ui(sc, false, false, true) {
+            return;
+        }
+        let Some(src) = Self::inv_furn_loc(self.inv.cur_x, self.inv.cur_y) else {
+            return;
+        };
+        match src {
+            InvSrc::FurnFuel => {
+                if sc == SC_RETURN || sc == SC_SPACE {
+                    self.inv_deposit_fuel(false);
+                } else if sc == SC_X {
+                    self.inv_deposit_fuel(true);
+                }
+            }
+            InvSrc::FurnOut => {
+                if sc == SC_RETURN || sc == SC_SPACE {
+                    if self.inv.carry.is_empty() {
+                        let st = self.inv_get_src(InvSrc::FurnOut);
+                        if !st.is_empty() {
+                            let out = st.item;
+                            let n = st.count as u16;
+                            let left = self.save.player.inv_give_stack(
+                                ItemStack::new(out, st.count),
+                            );
+                            if left.is_empty() {
+                                self.inv_set_src(InvSrc::FurnOut, ItemStack::EMPTY);
+                                let xp100 = match out {
+                                    crate::IRON_INGOT => 70,
+                                    crate::COOKED_MEAT => 35,
+                                    crate::BRICK => 30,
+                                    crate::GLASS | crate::STONE => 10,
+                                    _ => 0,
+                                };
+                                self.save.player.xp += n as i32 * xp100 / 100;
+                                self.toast = format!("TOOK {} {}", n, blocks::block_name(out));
+                                self.toast_t = 90;
+                                self.dirty = true;
+                                self.audio.play(self.audio.confirm());
+                            } else {
+                                let _ = self.inv_set_src(InvSrc::FurnOut, left);
+                                self.audio.play(12);
+                            }
                         }
                     } else {
-                        self.toast = "NOT SMELTABLE / NOT FUEL".into();
+                        self.audio.play(12);
+                    }
+                } else if sc == SC_T || (sc == SC_RETURN && self.key_held(sdl::SC_LSHIFT)) {
+                    // Quick-take output into the pack, dropping overflow.
+                    let st = self.inv_get_src(InvSrc::FurnOut);
+                    if !st.is_empty() {
+                        self.inv_set_src(InvSrc::FurnOut, ItemStack::EMPTY);
+                        self.give_stack(ItemStack::new(st.item, st.count));
+                        let xp100 = match st.item {
+                            crate::IRON_INGOT => 70,
+                            crate::COOKED_MEAT => 35,
+                            crate::BRICK => 30,
+                            crate::GLASS | crate::STONE => 10,
+                            _ => 0,
+                        };
+                        self.save.player.xp += st.count as i32 * xp100 / 100;
+                        self.toast = format!("TOOK {} {}", st.count, blocks::block_name(st.item));
                         self.toast_t = 90;
+                        self.dirty = true;
+                        self.audio.play(self.audio.confirm());
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if sc == SC_RETURN || sc == SC_SPACE {
+                    self.inv_cross(src);
+                }
+                if sc == SC_X {
+                    self.inv_square(src, false);
+                }
+                if sc == SC_T {
+                    match src {
+                        InvSrc::Stock(i) => self.inv_triangle_storage(i),
+                        InvSrc::FurnIn => {
+                            let st = self.inv_get_src(InvSrc::FurnIn);
+                            if !st.is_empty() {
+                                self.inv_set_src(InvSrc::FurnIn, ItemStack::EMPTY);
+                                let left = self.save.player.stock.add_stack(st);
+                                if !left.is_empty() {
+                                    let _ = self.inv_set_src(InvSrc::FurnIn, left);
+                                }
+                                self.save.player.hotbar_sync();
+                                self.dirty = true;
+                                self.audio.play(12);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -1461,6 +2232,10 @@ impl Game {
         self.craft.at_bench = at_bench || self.near_crafting_table();
         self.craft.sel = 0;
         self.craft.scroll = 0;
+        self.inv.page = 0;
+        self.inv.cat_page = 0;
+        self.inv.reset_cursor();
+        self.inv.clear_carry();
         self.screen = Screen::Inventory;
         self.audio.play(self.audio.click());
     }
@@ -1597,127 +2372,110 @@ impl Game {
         }
         let r = RECIPES[ri];
         for k in 0..r.n_in as usize {
-            self.save.player.inv[r.in_item[k] as usize] -= r.in_qty[k];
+            self.save.player.stock.remove_item(r.in_item[k], r.in_qty[k]);
         }
         if recipes::is_tool_recipe(r.out) {
-            let tier = r.out_qty as u8;
-            match r.out {
-                crate::CRAFT_PICK => {
-                    self.save.player.pick = tier.max(self.save.player.pick.min(4));
-                    // PS tiers are strictly upgraded by recipe availability; set tier.
-                    self.save.player.pick = tier;
-                    self.save.player.tool_dur[0] = TOOL_DUR[tier as usize];
-                }
-                crate::CRAFT_AXE => {
-                    self.save.player.axe = tier;
-                    self.save.player.tool_dur[1] = TOOL_DUR[tier as usize];
-                }
-                crate::CRAFT_SHOVEL => {
-                    self.save.player.shovel = tier;
-                    self.save.player.tool_dur[2] = TOOL_DUR[tier as usize];
-                }
-                _ => {
-                    self.save.player.sword = tier;
-                    self.save.player.tool_dur[3] = TOOL_DUR[tier as usize];
-                    if self.save.player.weapon == TOOL_NONE {
-                        self.save.player.weapon = TOOL_SWORD;
-                    }
-                }
-            }
+            let class = match r.out {
+                crate::CRAFT_AXE => crate::TOOL_AXE,
+                crate::CRAFT_SHOVEL => crate::TOOL_SHOVEL,
+                crate::CRAFT_SWORD => crate::TOOL_SWORD,
+                _ => TOOL_PICK,
+            };
+            let item = inventory::tool_item(class, r.out_qty as u8);
+            self.give_item(item, 1);
+            self.toast = match r.out {
+                crate::CRAFT_AXE => "AXE CRAFTED".into(),
+                crate::CRAFT_SHOVEL => "SHOVEL CRAFTED".into(),
+                crate::CRAFT_SWORD => "SWORD CRAFTED".into(),
+                _ => "PICKAXE CRAFTED".into(),
+            };
+            self.toast_t = 100;
         } else if (crate::CRAFT_HELMET..=crate::CRAFT_BOOTS).contains(&r.out) {
             let slot = (r.out - crate::CRAFT_HELMET) as usize;
             let tier = r.out_qty as usize - 1;
-            self.save
-                .player
-                .inv_give(crate::armor_item(tier, slot), r.out_qty.min(1) as u16);
+            self.give_item(crate::armor_item(tier, slot), 1);
         } else {
-            self.save.player.inv_give(r.out, r.out_qty);
+            self.give_item(r.out, r.out_qty);
         }
         self.save.player.hotbar_sync();
         true
     }
 
     fn drop_selected(&mut self) {
-        let sel = self.save.player.selected;
-        if sel == AIR {
+        if mode::creative() {
             return;
         }
-        if !mode::creative() && self.save.player.inv[sel as usize] > 0 {
-            self.save.player.inv[sel as usize] -= 1;
-            self.save.player.hotbar_sync();
-            let (fx, fy, fz) = self.camera_forward_q12();
-            let p = &self.save.player;
-            self.sim.spawn_drop(
-                p.x + fx / 2,
-                p.y + EYE_HEIGHT,
-                p.z + fz / 2,
-                sel,
-                1,
-                self.game_tick as u32,
-            );
-            let _ = (fy,);
-            self.toast = format!("DROPPED {}", blocks::block_name(sel));
-            self.toast_t = 70;
-            self.dirty = true;
-        }
-    }
-
-    fn drop_selected_stack(&mut self) {
-        let sel = self.save.player.selected;
-        if sel == AIR || mode::creative() {
+        let item = self.save.player.held_item();
+        if item == AIR {
             return;
         }
-        let n = self.save.player.inv[sel as usize];
-        if n == 0 {
+        let st = self.save.player.held_stack();
+        if st.is_empty() {
             return;
         }
-        self.save.player.inv[sel as usize] = 0;
+        // Take one item off the held stack preserving durability.
+        let mut one = st;
+        let rest = one.split(1);
+        *self.save.player.stock.selected_stack_mut() = one;
         self.save.player.hotbar_sync();
         let (fx, fy, fz) = self.camera_forward_q12();
         let p = &self.save.player;
-        self.sim.spawn_drop(
-            p.x + fx / 2,
-            p.y + EYE_HEIGHT,
-            p.z + fz / 2,
-            sel,
-            n,
-            self.game_tick as u32,
-        );
+        let seed = item as u32 ^ 1u32.rotate_left(8);
+        if self.sim.drops.len() < 64 {
+            self.sim.spawn_stack_drop(
+                p.x + fx / 2,
+                p.y + EYE_HEIGHT,
+                p.z + fz / 2,
+                rest,
+                self.game_tick as u32 ^ seed,
+            );
+        } else {
+            // Drop pool full: put it back.
+            let left = self.save.player.stock.add_stack(rest);
+            let _ = left;
+        }
         let _ = (fy,);
-        self.toast = format!("DROPPED {} x{}", blocks::block_name(sel), n);
+        self.toast = format!("DROPPED {}", blocks::block_name(item));
         self.toast_t = 70;
         self.dirty = true;
     }
 
-    /// Quick sort the hotbar by item name, keeping the selected item selected.
-    fn sort_hotbar(&mut self) {
-        let p = &mut self.save.player;
-        let sel_item = p.hotbar[p.hotbar_sel];
-        for a in 0..HOTBAR_VIS {
-            for b in (a + 1)..HOTBAR_VIS {
-                let ka = p.hotbar[a];
-                let kb = p.hotbar[b];
-                let swap = if ka == AIR {
-                    kb != AIR
-                } else if kb == AIR {
-                    false
-                } else {
-                    blocks::block_name(kb).as_bytes() < blocks::block_name(ka).as_bytes()
-                };
-                if swap {
-                    p.hotbar[a] = kb;
-                    p.hotbar[b] = ka;
-                }
-            }
+    fn drop_selected_stack(&mut self) {
+        if mode::creative() {
+            return;
         }
-        if sel_item != AIR {
-            if let Some(i) = p.hotbar.iter().position(|&s| s == sel_item) {
-                p.hotbar_sel = i;
-            }
+        let st = self.save.player.held_stack();
+        if st.is_empty() {
+            return;
         }
-        p.hotbar_sync();
+        *self.save.player.stock.selected_stack_mut() = ItemStack::EMPTY;
+        self.save.player.hotbar_sync();
+        let (fx, fy, fz) = self.camera_forward_q12();
+        let p = &self.save.player;
+        let wx = p.x + fx / 2;
+        let wy = p.y + EYE_HEIGHT;
+        let wz = p.z + fz / 2;
+        if self.sim.drops.len() < 64 {
+            self.sim.spawn_stack_drop(
+                wx,
+                wy,
+                wz,
+                st,
+                self.game_tick as u32,
+            );
+        } else {
+            let _ = self.save.player.stock.add_stack(st);
+            self.save.player.hotbar_sync();
+            return;
+        }
+        let _ = (fy,);
+        self.toast = format!("DROPPED {} x{}", blocks::block_name(st.item), st.count);
+        self.toast_t = 70;
         self.dirty = true;
-        self.audio.play(self.audio.click());
+    }
+
+    fn sort_hotbar(&mut self) {
+        self.inv_sort_hotbar();
     }
 
     fn pick_block(&mut self) {
@@ -1739,18 +2497,57 @@ impl Game {
             return;
         }
         if mode::creative() {
-            if self.save.player.inv[item as usize] == 0 {
-                self.save.player.inv[item as usize] = 64;
+            let mut has = false;
+            for s in self.save.player.stock.slots.iter() {
+                if s.item == item && !s.is_empty() {
+                    has = true;
+                    break;
+                }
             }
-        } else if self.save.player.inv[item as usize] == 0 {
+            if !has {
+                let max = inventory::item_max_stack(item);
+                if max > 0 {
+                    let st = ItemStack::new(item, max);
+                    let _ = self.save.player.stock.add_stack(st);
+                }
+            }
+        } else if self.inv_count(item) == 0 {
             self.audio.play(self.audio.click());
             return;
         }
-        if let Some(j) = self.save.player.hotbar.iter().position(|&s| s == item) {
+        // Select an existing hotbar stack of this item, or swap it into the
+        // selected slot.
+        let mut found = None;
+        for j in 0..inventory::HOTBAR_SLOTS {
+            if self.save.player.stock.slots[j].item == item
+                && !self.save.player.stock.slots[j].is_empty()
+            {
+                found = Some(j);
+                break;
+            }
+        }
+        if let Some(j) = found {
             self.select_hotbar(j);
         } else {
-            let s = self.save.player.hotbar_sel;
-            self.save.player.hotbar[s] = item;
+            let sel = self.save.player.stock.selected as usize;
+            let max = inventory::item_max_stack(item);
+            if max > 0 {
+                // Try to move one existing stack of the item into the hand.
+                let mut src = None;
+                for j in 0..inventory::INV_SLOTS {
+                    if self.save.player.stock.slots[j].item == item
+                        && !self.save.player.stock.slots[j].is_empty()
+                    {
+                        src = Some(j);
+                        break;
+                    }
+                }
+                if let Some(j) = src {
+                    let st = self.save.player.stock.slots[j];
+                    self.save.player.stock.slots[j] = self.save.player.stock.slots[sel];
+                    self.save.player.stock.slots[sel] = st;
+                }
+            }
             self.save.player.hotbar_sync();
         }
         self.save.player.attack_t = 0;
@@ -2067,9 +2864,9 @@ impl Game {
             self.bow_kick -= 1;
         }
 
-        let bow_sel = self.save.player.selected == crate::BOW;
+        let bow_sel = self.held_item() == crate::BOW;
         if bow_sel || crate::bow::drawing() {
-            let arrows = self.save.player.inv[crate::ARROW as usize] > 0 || mode::creative();
+            let arrows = self.inv_count(crate::ARROW) > 0 || mode::creative();
             let usable = arrows && !right_pressed && self.screen == Screen::World;
             let _ = usable;
             match crate::bow::update(bow_sel, arrows, right_pressed, right_down, 1) {
@@ -2110,11 +2907,9 @@ impl Game {
                 if hit {
                     self.save.player.exhaustion += EXH_ATTACK;
                     self.audio.play(9);
-                    let w = self.save.player.weapon;
+                    let (w, _t) = self.held_tool();
                     if w != TOOL_NONE {
                         self.wear_tool(w, 1);
-                    } else if self.save.player.sword > 0 {
-                        self.wear_tool(TOOL_SWORD, 1);
                     }
                     self.save.player.hotbar_sync();
                 }
@@ -2135,7 +2930,11 @@ impl Game {
             self.mine_target = (i32::MIN, i32::MIN, i32::MIN);
         }
         if right_down && !bow_sel && !crate::bow::drawing() && self.place_cool == 0 && self.screen == Screen::World {
+            let swapped = self.maybe_swap_offhand_for_place();
             self.use_or_place();
+            if swapped {
+                self.swap_hand_stacks();
+            }
             self.place_cool = 4;
         }
 
@@ -2185,15 +2984,10 @@ impl Game {
         // --- furnace smelting ---
         self.tick_furnaces();
 
-        // Hotbar selected item might run out (e.g. dropped item use).
-        if self.save.player.selected != AIR
-            && !mode::creative()
-            && self.save.player.inv[self.save.player.selected as usize] == 0
-        {
-            self.save.player.hotbar_sync();
-        }
+        // Keep the cached selected item kind in sync with the real stack.
+        self.save.player.hotbar_sync();
         // Fishing line countdown.
-        if self.save.player.selected == crate::FISHING_ROD {
+        if self.held_item() == crate::FISHING_ROD {
             if self.fish_t > 0 {
                 self.fish_t -= 1;
                 if self.fish_t == 0 {
@@ -2294,6 +3088,18 @@ impl Game {
         self.world
             .ensure_chunk(crate::floor_div(bx, 16), crate::floor_div(bz, 16), &self.save.edits);
         let h = self.world.surface_y(0, bx, bz);
+        // The inventory survives death, so worn armor goes back into the pack
+        // first (overflow drops at the player, matching PS1 take_all_off).
+        let armor = self.save.player.stock.armor;
+        self.save.player.stock.armor = [ItemStack::EMPTY; inventory::ARMOR_SLOTS];
+        for st in armor {
+            if !st.is_empty() {
+                let left = self.save.player.inv_give_stack(st);
+                if !left.is_empty() {
+                    self.drop_stack_at_player(left, st.item as u32);
+                }
+            }
+        }
         let p = &mut self.save.player;
         p.x = bx * BLOCK + 32;
         p.y = h * BLOCK;
@@ -2493,10 +3299,20 @@ impl Game {
                 .iter()
                 .position(|c| c.x == x && c.y == y && c.z == z && c.dim == dim)
             {
-                let inv = self.save.chests[i].inv;
-                for kk in 0..BLOCK_KINDS {
-                    if inv[kk] > 0 {
-                        drop(kk as u8, inv[kk], 10 + kk as u32);
+                let slots = self.save.chests[i].slots;
+                for st in slots {
+                    if st.is_empty() {
+                        continue;
+                    }
+                    let seed2 = seed ^ (st.item as u32) ^ 10;
+                    if self.sim.drops.len() < 64 {
+                        self.sim.spawn_stack_drop(
+                            x * BLOCK + BLOCK / 2,
+                            y * BLOCK + BLOCK / 4,
+                            z * BLOCK + BLOCK / 2,
+                            st,
+                            seed2,
+                        );
                     }
                 }
                 self.save.chests.remove(i);
@@ -2572,31 +3388,8 @@ impl Game {
         if !mode::creative() {
             self.save.player.exhaustion += EXH_BREAK;
             let class = blocks::tool_for(b);
-            if class != TOOL_NONE {
-                let tier = blocks::tool_tier(&self.save.player, class);
-                if tier > 0 {
-                    let slot = match class {
-                        crate::TOOL_PICK => 0,
-                        crate::TOOL_AXE => 1,
-                        crate::TOOL_SHOVEL => 2,
-                        _ => 3,
-                    };
-                    let d = &mut self.save.player.tool_dur[slot];
-                    if *d == 0 || *d > TOOL_DUR[tier as usize] {
-                        *d = TOOL_DUR[tier as usize];
-                    }
-                    *d = d.saturating_sub(1);
-                    if *d == 0 {
-                        match class {
-                            crate::TOOL_PICK => self.save.player.pick = 0,
-                            crate::TOOL_AXE => self.save.player.axe = 0,
-                            crate::TOOL_SHOVEL => self.save.player.shovel = 0,
-                            _ => self.save.player.sword = 0,
-                        }
-                        self.toast = "TOOL BROKE".into();
-                        self.toast_t = 100;
-                    }
-                }
+            if class != TOOL_NONE && blocks::tool_tier(&self.save.player, class) > 0 {
+                self.wear_tool(class, 1);
             }
         }
         self.save.player.hotbar_sync();
@@ -2617,8 +3410,8 @@ impl Game {
         );
         if self.mouse[3] && !self.mouse_prev[3] {
             if let Some(t) = mob_target {
-                let item = self.save.player.selected;
-                let wheat = self.save.player.inv[crate::WHEAT_ITEM as usize];
+                let item = self.held_item();
+                let wheat = self.inv_count(crate::WHEAT_ITEM);
                 match crate::mob::interact(t, item, wheat) {
                     crate::mob::Interact::Tamed => {
                         self.save.player.inv_take(crate::BONE);
@@ -2638,7 +3431,7 @@ impl Game {
                         for _ in 0..8 {
                             self.save.player.inv_take(crate::WHEAT_ITEM);
                         }
-                        self.save.player.inv_give(crate::IRON_ORE, 1);
+                        self.give_item(crate::IRON_ORE, 1);
                         self.save.player.hotbar_sync();
                         self.toast = "TRADED".into();
                         self.toast_t = 100;
@@ -2648,7 +3441,7 @@ impl Game {
                     crate::mob::Interact::None => {}
                 }
                 if item != AIR
-                    && (self.save.player.inv[item as usize] > 0 || mode::creative())
+                    && (self.inv_count(item) > 0 || mode::creative())
                     && crate::mob::feed(t, item)
                 {
                     if !mode::creative() {
@@ -2702,8 +3495,9 @@ impl Game {
             }
             CHEST => {
                 if let Some(idx) = self.find_or_add_chest(pick.bx, pick.by, pick.bz) {
-                    self.chest_sel = 0;
-                    self.chest_in_chest = true;
+                    self.inv.open_idx = idx;
+                    self.inv.reset_cursor();
+                    self.inv.clear_carry();
                     self.screen = Screen::Chest(idx);
                     self.audio.play(12);
                 }
@@ -2711,6 +3505,9 @@ impl Game {
             }
             FURNACE => {
                 if let Some(idx) = self.find_or_add_furnace(pick.bx, pick.by, pick.bz) {
+                    self.inv.open_idx = idx;
+                    self.inv.reset_cursor();
+                    self.inv.clear_carry();
                     self.screen = Screen::Furnace(idx);
                     self.audio.play(12);
                 }
@@ -2793,13 +3590,13 @@ impl Game {
             _ => {}
         }
         // Place the selected item.
-        let item = self.save.player.selected;
+        let item = self.held_item();
         if item == AIR {
             return;
         }
         if mode::creative() {
             // Creative places without consuming.
-        } else if self.save.player.inv[item as usize] == 0 {
+        } else if self.inv_count(item) == 0 {
             self.save.player.hotbar_sync();
             return;
         }
@@ -2846,7 +3643,7 @@ impl Game {
                 let _ = self.record_set(px, py, pz, fluid);
                 if !mode::creative() {
                     self.save.player.inv_take(item);
-                    self.save.player.inv_give(crate::BUCKET, 1);
+                    self.give_item(crate::BUCKET, 1);
                     self.save.player.hotbar_sync();
                 }
                 self.audio.play(self.audio.place_snd());
@@ -2864,7 +3661,7 @@ impl Game {
                 let _ = self.record_set(pick.bx, pick.by, pick.bz, AIR);
                 if !mode::creative() {
                     self.save.player.inv_take(item);
-                    self.save.player.inv_give(filled, 1);
+                    self.give_item(filled, 1);
                     self.save.player.hotbar_sync();
                 }
                 self.audio.play(self.audio.place_snd());
@@ -2887,7 +3684,7 @@ impl Game {
                 | crate::POTION_REGEN
                 | crate::POTION_FIRE
         ) {
-            if self.save.player.inv[item as usize] > 0 {
+            if self.inv_count(item) > 0 {
                 if !mode::creative() {
                     self.save.player.inv_take(item);
                 }
@@ -2904,7 +3701,7 @@ impl Game {
             return;
         }
         if matches!(item, crate::RAW_MEAT | crate::COOKED_MEAT | crate::BREAD) {
-            if self.save.player.food < MAX_FOOD && self.save.player.inv[item as usize] > 0 {
+            if self.save.player.food < MAX_FOOD && self.inv_count(item) > 0 {
                 if !mode::creative() {
                     self.save.player.inv_take(item);
                 }
@@ -2940,7 +3737,7 @@ impl Game {
         }
         if item == crate::BONEMEAL {
             if self.world.get(dim, pick.bx, pick.by, pick.bz) == crate::WHEAT
-                && self.save.player.inv[crate::BONEMEAL as usize] > 0
+                && self.inv_count(crate::BONEMEAL) > 0
             {
                 let grew = {
                     let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
@@ -3011,7 +3808,8 @@ impl Game {
                 | crate::WAILER_TEAR
                 | crate::MAGMA_PASTE
                 | crate::VOID_PEARL
-        ) || (item >= crate::ARMOR0 && item < crate::ARMOR0 + crate::ARMOR_KINDS);
+        ) || (item >= crate::ARMOR0 && item < crate::ARMOR0 + crate::ARMOR_KINDS)
+            || inventory::is_tool_item(item);
         if non_place {
             return;
         }
@@ -3128,7 +3926,7 @@ impl Game {
                     y: py,
                     z: pz,
                     dim,
-                    inv: [0; BLOCK_KINDS],
+                    slots: [ItemStack::EMPTY; inventory::CHEST_SLOTS],
                 });
             }
             FURNACE => {
@@ -3204,7 +4002,7 @@ impl Game {
             y,
             z,
             dim,
-            inv: [0; BLOCK_KINDS],
+            slots: [ItemStack::EMPTY; inventory::CHEST_SLOTS],
         });
         Some(self.save.chests.len() - 1)
     }
@@ -3316,20 +4114,16 @@ impl Game {
 
     fn melee_damage(&self) -> i16 {
         let p = &self.save.player;
-        let class = if p.weapon != TOOL_NONE {
-            p.weapon
-        } else if p.sword > 0 {
-            TOOL_SWORD
+        let (class, tier_u8) = p.held_tool();
+        let class = if matches!(
+            class,
+            crate::TOOL_SWORD | crate::TOOL_AXE | TOOL_PICK | crate::TOOL_SHOVEL
+        ) {
+            class
         } else {
             TOOL_NONE
         };
-        let tier = match class {
-            crate::TOOL_SWORD => p.sword,
-            crate::TOOL_AXE => p.axe,
-            TOOL_PICK => p.pick,
-            crate::TOOL_SHOVEL => p.shovel,
-            _ => 0,
-        } as i32;
+        let tier = tier_u8 as i32;
         let base = match class {
             crate::TOOL_SWORD => 4 + tier - 1,
             crate::TOOL_AXE => 7 + tier - 1,
@@ -3352,76 +4146,69 @@ impl Game {
     }
 
     fn wear_item(&mut self, item: u8) {
-        if mode::creative() {
+        if mode::creative() || self.held_item() != item {
             return;
         }
-        for k in 0..3 {
-            let (it, max) = crate::ITEM_DUR[k];
-            if it == item {
-                let broke;
-                {
-                    let d = &mut self.save.player.item_dur[k];
-                    if *d == 0 || *d > max {
-                        *d = max;
-                    }
-                    *d = d.saturating_sub(1);
-                    broke = *d == 0;
-                    if broke {
-                        *d = max;
-                    }
-                }
-                if broke {
-                    self.save.player.inv_take(item);
-                    self.toast = "ITEM BROKE".into();
-                    self.toast_t = 100;
-                    self.audio.play(7);
-                } else if self.save.player.item_dur[k] <= 2 {
-                    self.toast = "ITEM ALMOST BROKEN".into();
-                    self.toast_t = 100;
-                }
-                return;
+        let max = inventory::item_max_durability(item);
+        if max == 0 {
+            return;
+        }
+        let mut st = self.save.player.held_stack();
+        if st.durability == 0 || st.durability > max {
+            st.durability = max;
+        }
+        let before = st.durability;
+        st.durability = st.durability.saturating_sub(1);
+        if st.durability == 0 {
+            *self.save.player.stock.selected_stack_mut() = ItemStack::EMPTY;
+            self.toast = "ITEM BROKE".into();
+            self.toast_t = 100;
+            self.audio.play(7);
+        } else {
+            *self.save.player.stock.selected_stack_mut() = st;
+            if before > 2 && st.durability <= 2 {
+                self.toast = "ITEM ALMOST BROKEN".into();
+                self.toast_t = 100;
             }
         }
+        self.save.player.hotbar_sync();
     }
 
     fn wear_tool(&mut self, class: u8, uses: u16) {
         if mode::creative() || class == TOOL_NONE {
             return;
         }
-        let tier = blocks::tool_tier(&self.save.player, class);
-        if tier == 0 {
+        let (c, _) = self.held_tool();
+        if c != class {
             return;
         }
-        let slot = match class {
-            TOOL_PICK => 0,
-            crate::TOOL_AXE => 1,
-            crate::TOOL_SHOVEL => 2,
-            _ => 3,
-        };
-        let max = TOOL_DUR[tier as usize];
-        let d = &mut self.save.player.tool_dur[slot];
-        if *d == 0 || *d > max {
-            *d = max;
+        let max = inventory::item_max_durability(self.held_item());
+        if max == 0 {
+            return;
         }
-        let before = *d;
-        *d = d.saturating_sub(uses);
-        if *d == 0 {
-            match class {
-                TOOL_PICK => self.save.player.pick = 0,
-                crate::TOOL_AXE => self.save.player.axe = 0,
-                crate::TOOL_SHOVEL => self.save.player.shovel = 0,
-                _ => self.save.player.sword = 0,
-            }
+        let mut st = self.save.player.held_stack();
+        if st.durability == 0 || st.durability > max {
+            st.durability = max;
+        }
+        let before = st.durability;
+        let broke = st.damage(uses);
+        *self.save.player.stock.selected_stack_mut() = if broke {
+            ItemStack::EMPTY
+        } else {
+            st
+        };
+        if broke {
             self.toast = "TOOL BROKE".into();
             self.toast_t = 100;
             self.audio.play(7);
         } else {
             let warn = (max / 10).max(4);
-            if before > warn && *d <= warn {
+            if before > warn && st.durability <= warn {
                 self.toast = "TOOL ALMOST BROKEN".into();
                 self.toast_t = 100;
             }
         }
+        self.save.player.hotbar_sync();
     }
 
     fn update_survival(&mut self, sprint: bool, move_dist: f32) {
@@ -3564,14 +4351,11 @@ impl Game {
             }
         }
         // Auto-eat carried food, best first.
-        if p.food <= MAX_FOOD - 8 && p.inv[crate::COOKED_MEAT as usize] > 0 {
-            p.inv[crate::COOKED_MEAT as usize] -= 1;
+        if p.food <= MAX_FOOD - 8 && p.stock.remove_item(crate::COOKED_MEAT, 1) > 0 {
             eat_player(p, 8, 1280);
-        } else if p.food <= MAX_FOOD - 5 && p.inv[crate::BREAD as usize] > 0 {
-            p.inv[crate::BREAD as usize] -= 1;
+        } else if p.food <= MAX_FOOD - 5 && p.stock.remove_item(crate::BREAD, 1) > 0 {
             eat_player(p, 5, 600);
-        } else if p.food <= MAX_FOOD - 3 && p.inv[crate::RAW_MEAT as usize] > 0 {
-            p.inv[crate::RAW_MEAT as usize] -= 1;
+        } else if p.food <= MAX_FOOD - 3 && p.stock.remove_item(crate::RAW_MEAT, 1) > 0 {
             eat_player(p, 3, 180);
         } else if p.food <= MAX_FOOD - 2 && p.food_items > 0 {
             eat_player(p, 2, 40);
@@ -3800,108 +4584,132 @@ impl Game {
         fb.text_plain(px + 10, py + ph - 16, "ESC: CLOSE", (0x28, 0x28, 0x30), 1);
     }
 
+    fn inv_take_off_armor_slot(&mut self, slot: usize) -> bool {
+        if slot >= inventory::ARMOR_SLOTS {
+            return false;
+        }
+        let st = self.save.player.stock.armor[slot];
+        if st.is_empty() {
+            return false;
+        }
+        self.save.player.stock.armor[slot] = ItemStack::EMPTY;
+        let left = self.save.player.stock.add_stack(st);
+        if !left.is_empty() {
+            self.drop_stack_at_player(left, st.item as u32 ^ slot as u32);
+        }
+        self.save.player.hotbar_sync();
+        self.dirty = true;
+        true
+    }
+
     fn equip_best_armor(&mut self) -> bool {
         let mut changed = false;
-        for slot in 0..4usize {
-            let cur_tier = self.save.player.worn[slot]
-                .checked_sub(0)
-                .and_then(crate::armor_piece)
+        for slot in 0..inventory::ARMOR_SLOTS {
+            let cur_tier = crate::armor_piece(self.save.player.stock.armor[slot].item)
                 .map(|(t, _)| t);
-            let mut best: Option<(usize, usize)> = None;
-            for item in crate::ARMOR0..crate::ARMOR0 + crate::ARMOR_KINDS {
-                if self.save.player.inv[item as usize] > 0 {
-                    if let Some((t, s)) = crate::armor_piece(item) {
-                        if s == slot && cur_tier.map_or(true, |c| t > c) {
-                            if best.map_or(true, |(bt, _)| t > bt) {
-                                best = Some((t, item as usize));
-                            }
+            let mut best_idx: Option<usize> = None;
+            let mut best_tier: Option<usize> = None;
+            for idx in 0..inventory::INV_SLOTS {
+                let st = self.save.player.stock.slots[idx];
+                if st.is_empty() {
+                    continue;
+                }
+                if let Some((t, s)) = crate::armor_piece(st.item) {
+                    if s == slot && cur_tier.map_or(true, |c| t > c) {
+                        if best_tier.map_or(true, |bt| t > bt) {
+                            best_tier = Some(t);
+                            best_idx = Some(idx);
                         }
                     }
                 }
             }
-            if let Some((tier, item)) = best {
-                let kind = (item as u8 - crate::ARMOR0) as usize;
-                let old = self.save.player.worn[slot];
-                if old != AIR {
-                    self.save.player.inv_give(old, 1);
-                    if let Some((ot, _)) = crate::armor_piece(old) {
-                        self.save.player.spare[ot * 4 + slot] = self.save.player.armor_dur[slot];
-                    }
-                }
-                self.save.player.inv_take(item as u8);
-                self.save.player.worn[slot] = item as u8;
-                self.save.player.armor_dur[slot] = if self.save.player.spare[kind] > 0 {
-                    self.save.player.spare[kind]
-                } else {
-                    crate::ARMOR_DUR[tier][slot]
-                };
-                self.save.player.spare[kind] = 0;
+            if let Some(idx) = best_idx {
+                let st = self.save.player.stock.slots[idx];
+                let old = self.save.player.stock.armor[slot];
+                self.save.player.stock.slots[idx] = old;
+                self.save.player.stock.armor[slot] = st;
                 changed = true;
             }
         }
         if changed {
             self.save.player.hotbar_sync();
+            self.dirty = true;
         }
         changed
     }
 
     fn take_off_armor(&mut self) -> bool {
         let mut changed = false;
-        for slot in 0..4 {
-            let w = self.save.player.worn[slot];
-            if w != AIR {
-                if let Some((t, _)) = crate::armor_piece(w) {
-                    self.save.player.spare[t * 4 + slot] = self.save.player.armor_dur[slot];
-                }
-                self.save.player.inv_give(w, 1);
-                self.save.player.worn[slot] = AIR;
-                self.save.player.armor_dur[slot] = 0;
+        for slot in 0..inventory::ARMOR_SLOTS {
+            if self.inv_take_off_armor_slot(slot) {
                 changed = true;
             }
-        }
-        if changed {
-            self.save.player.hotbar_sync();
         }
         changed
     }
 
     fn cycle_weapon(&mut self) {
-        let classes = [TOOL_SWORD, crate::TOOL_AXE, TOOL_PICK, crate::TOOL_SHOVEL, TOOL_NONE];
-        let cur = self.save.player.weapon;
-        let start = classes.iter().position(|&c| c == cur).unwrap_or(0);
-        for k in 1..=classes.len() {
-            let c = classes[(start + k) % classes.len()];
-            let ok = c == TOOL_NONE || blocks::tool_tier(&self.save.player, c) > 0;
-            if ok {
-                self.save.player.weapon = c;
-                self.toast = if c == TOOL_NONE {
-                    "WEAPON: NONE".into()
-                } else {
-                    format!("WEAPON: {}", blocks::block_name(c))
-                };
+        let cur = self.save.player.stock.selected as usize;
+        for step in 1..=inventory::HOTBAR_SLOTS {
+            let j = (cur + step) % inventory::HOTBAR_SLOTS;
+            let st = self.save.player.stock.slots[j];
+            if inventory::is_tool_item(st.item) {
+                self.save.player.stock.set_selected(j);
+                self.save.player.hotbar_sync();
+                let (c, t) = self.held_tool();
+                self.toast = format!("TOOL: {} T{}", blocks::block_name(st.item), t.max(c));
                 self.toast_t = 90;
                 return;
             }
         }
+        self.toast = "NO TOOLS IN HOTBAR".into();
+        self.toast_t = 90;
+    }
+
+    /// Swap the selected hotbar stack with the off-hand stack (no sound; the
+    /// caller decides feedback).
+    fn swap_hand_stacks(&mut self) {
+        let cur = self.save.player.stock.selected as usize;
+        let held = self.save.player.stock.slots[cur];
+        let off = self.save.player.stock.offhand;
+        self.save.player.stock.slots[cur] = off;
+        self.save.player.stock.offhand = held;
+        self.save.player.hotbar_sync();
+        self.dirty = true;
     }
 
     fn swap_offhand(&mut self) {
-        let old = self.save.player.offhand;
-        if old != AIR {
-            self.save.player.inv_give(old, 1);
-            self.save.player.offhand = AIR;
+        let had = !self.save.player.stock.offhand.is_empty()
+            || !self.save.player.held_stack().is_empty();
+        if !had {
+            return;
         }
-        let sel = self.save.player.selected;
-        if sel != AIR && self.save.player.inv[sel as usize] > 0 {
-            self.save.player.inv_take(sel);
-            self.save.player.offhand = sel;
-            self.toast = format!("OFFHAND: {}", blocks::block_name(sel));
+        self.swap_hand_stacks();
+        let cur = self.save.player.stock.offhand;
+        if !cur.is_empty() && self.save.player.held_stack().item != cur.item {
+            self.toast = format!("OFFHAND: {}", blocks::block_name(cur.item));
             self.toast_t = 90;
-        } else if old != AIR {
+        } else if cur.is_empty() {
             self.toast = "OFFHAND CLEARED".into();
             self.toast_t = 90;
         }
-        self.save.player.hotbar_sync();
+        self.save.player.attack_t = 0;
+    }
+
+    /// Hold a placeable off-hand item in the main hand for one use when the
+    /// main hand is empty or a tool (PS1 off-hand torch/block fallback).
+    fn maybe_swap_offhand_for_place(&mut self) -> bool {
+        let main = self.save.player.held_item();
+        let off = self.save.player.stock.offhand;
+        if !off.is_empty()
+            && blocks::in_placeable(off.item)
+            && (main == AIR || inventory::is_tool_item(main))
+        {
+            self.swap_hand_stacks();
+            true
+        } else {
+            false
+        }
     }
 
     fn camera_forward_q12(&self) -> (i32, i32, i32) {
@@ -4028,12 +4836,15 @@ fn wear_armor_player(p: &mut Player, raw: i32) {
         return;
     }
     let loss = (raw / 4).max(1) as u16;
-    for k in 0..4 {
-        if p.worn[k] != AIR {
-            p.armor_dur[k] = p.armor_dur[k].saturating_sub(loss);
-            if p.armor_dur[k] == 0 {
-                p.worn[k] = AIR;
-                let _ = k;
+    for k in 0..inventory::ARMOR_SLOTS {
+        let st = p.stock.armor[k];
+        if !st.is_empty() && st.durability > 0 {
+            let mut s = st;
+            if s.damage(loss) {
+                p.stock.armor[k] = ItemStack::EMPTY;
+                crate::shim::sfx::break_block();
+            } else {
+                p.stock.armor[k] = s;
             }
         }
     }
@@ -4462,6 +5273,9 @@ impl Game {
         let rain = self.sim.rain();
         let thunder = self.sim.thunder();
         let flash = self.sim.flash();
+        let off = self.save.player.stock.offhand;
+        let held_torch = self.held_item() == crate::TORCH
+            || (off.item == crate::TORCH && !off.is_empty());
         render::render_scene(
             fb,
             cache,
@@ -4473,6 +5287,7 @@ impl Game {
             rain,
             thunder,
             flash,
+            held_torch,
         );
         render::render_entities(fb, cache, &self.world, &cam, self.save.day, &self.sim);
         render::draw_weather(fb, &self.sim, self.game_tick as u32);
@@ -4546,68 +5361,42 @@ impl Game {
             }
         }
 
-        // Hotbar layout.
+        // Hotbar layout: real slot stacks with counts + durability bars.
         let slot_w = 18i32;
         let x0 = (fb.w as i32 - HOTBAR_VIS as i32 * slot_w) / 2;
         let y0 = fb.h as i32 - 22;
         fb.fill_rect(x0 - 2, y0 - 2, HOTBAR_VIS as i32 * slot_w + 4, slot_w + 4, render::rgb(24, 24, 30));
+        let creative = mode::creative();
         for j in 0..HOTBAR_VIS {
             let sx = x0 + j as i32 * slot_w;
-            fb.fill_rect(sx, y0, 17, 17, render::rgb(54, 54, 62));
-            fb.outline(sx, y0, 17, 17, render::rgb(30, 30, 36));
-            let item = self.save.player.hotbar[j];
-            if item != AIR {
-                let tile = blocks::icon_tile(item);
-                let mut tint = (255u8, 255u8, 255u8);
-                if let Some((t, _)) = crate::armor_piece(item) {
-                    let c = blocks::armor_tint(t);
-                    tint = c;
-                }
-                fb.draw_tile(cache, tile, sx + 1, y0 + 1, 1, (tint.0 as u8 / 2 + 64, tint.1 as u8 / 2 + 64, tint.2 as u8 / 2 + 64));
-                let cnt = self.save.player.inv[item as usize];
-                if cnt != 1 && !mode::creative() {
-                    let s = if cnt > 99 { "99".to_string() } else { format!("{}", cnt) };
-                    let tx = sx + 17 - s.len() as i32 * 8;
-                    fb.text_plain(tx, y0 + 10, &s, (255, 255, 255), 1);
-                }
-            }
-            if j == self.save.player.hotbar_sel {
+            draw_slot_box(fb, sx, y0);
+            let st = self.save.player.stock.slots[j];
+            draw_item_stack(fb, cache, sx, y0, st, creative);
+            if j == self.save.player.stock.selected as usize {
                 let c = render::rgb(245, 245, 245);
                 fb.outline(sx - 2, y0 - 2, 21, 21, c);
                 fb.outline(sx - 1, y0 - 1, 19, 19, c);
             }
         }
-        // Equipped tool slot left of hotbar.
-        let target_kind = if self.pick.hit {
-            self.world.get(self.world.dim, self.pick.bx, self.pick.by, self.pick.bz)
-        } else {
-            AIR
-        };
-        let (tc, tt) = hud_tool(&self.save.player, target_kind);
-        if tt > 0 {
-            let tx = x0 - 24;
-            fb.fill_rect(tx - 2, y0 - 2, 21, 21, render::rgb(24, 24, 30));
-            fb.fill_rect(tx, y0, 17, 17, render::rgb(54, 54, 62));
-            let tile = match tc {
-                crate::TOOL_AXE => tex::T_AXE,
-                crate::TOOL_SHOVEL => tex::T_SHOVEL,
-                crate::TOOL_SWORD => tex::T_SWORD,
-                _ => tex::T_PICK,
-            };
-            let tint = match tt {
-                1 => (140, 100, 55),
-                2 => (115, 115, 120),
-                3 => (205, 205, 210),
-                _ => (90, 220, 220),
-            };
-            fb.draw_tile(cache, tile, tx + 1, y0 + 1, 1, tint);
+        // Off-hand slot left of the bar (a real stack now).
+        let off = self.save.player.stock.offhand;
+        if !off.is_empty() {
+            let ox = x0 - 24;
+            fb.fill_rect(ox - 2, y0 - 2, 21, 21, render::rgb(24, 24, 30));
+            draw_slot_box(fb, ox, y0);
+            draw_item_stack(fb, cache, ox, y0, off, creative);
         }
         // Hotbar caption / toast.
         let p = &self.save.player;
+        let held = p.held_stack();
         let name_line = if !self.toast.is_empty() {
             self.toast.clone()
-        } else if p.selected != AIR {
-            format!("{}  x{}", blocks::block_name(p.selected), if mode::creative() { 999 } else { p.inv[p.selected as usize] })
+        } else if !held.is_empty() {
+            if creative {
+                blocks::block_name(held.item).to_string()
+            } else {
+                format!("{}  x{}", blocks::block_name(held.item), held.count)
+            }
         } else {
             String::new()
         };
@@ -4686,31 +5475,182 @@ impl Game {
     }
 
     fn draw_inventory(&mut self, fb: &mut Fb, cache: &TileCache) {
+        let creative = mode::creative();
+        let page = self.inv.page;
         fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0, 0, 0), 0.55);
+        draw_panel(fb, 8, 3, 304, 207);
+        fb.text(8 + (304 - font::text_width("INVENTORY", 1)) / 2, 8, "INVENTORY", (0x20, 0x20, 0x30), 1);
+        let pgs = self.inv_page_count();
+        fb.text(292, 8, &format!("{}/{}", page as usize + 1, pgs), (0x30, 0x30, 0x40), 1);
+        if page == 2 {
+            self.draw_recipe_page(fb, cache);
+            return;
+        }
+        const SLOT: i32 = 18;
+        const GRID_X: i32 = 79;
+        const GRID_Y: i32 = 53;
+        if page == 0 {
+            fb.text(GRID_X, 40, "STORAGE", (0x20, 0x20, 0x30), 1);
+            for cy in 0..4usize {
+                for cx in 0..9usize {
+                    let src = Self::inv_storage_loc(cx, cy);
+                    let x = GRID_X + cx as i32 * SLOT;
+                    let y = GRID_Y + cy as i32 * SLOT;
+                    draw_slot_with(fb, cache, x, y, src.and_then(|s| Some(self.inv_get_src(s))), creative);
+                    if cy == 3 && cx == self.save.player.stock.selected as usize {
+                        fb.outline(x - 2, y - 2, 21, 21, render::rgb(0xB0, 0xB0, 0xB8));
+                        fb.outline(x - 1, y - 1, 19, 19, render::rgb(0xB0, 0xB0, 0xB8));
+                    }
+                    if src.is_some() && cx == self.inv.cur_x && cy == self.inv.cur_y {
+                        draw_cursor_box(fb, x, y);
+                        if !self.inv.carry.is_empty() {
+                            draw_item_stack(fb, cache, x, y, self.inv.carry, creative);
+                        }
+                    }
+                }
+            }
+            self.draw_slot_prompt(fb);
+        } else if page == 1 {
+            fb.text(GRID_X, 40, "PLAYER", (0x20, 0x20, 0x30), 1);
+            for cy in 0..2usize {
+                for cx in 0..9usize {
+                    let src = Self::inv_player_loc(cx, cy);
+                    let x = GRID_X + cx as i32 * SLOT;
+                    let y = GRID_Y + cy as i32 * SLOT;
+                    if let Some(s) = src {
+                        draw_slot_box(fb, x, y);
+                        match s {
+                            InvSrc::Armor(i) => {
+                                let st = self.save.player.stock.armor[i];
+                                if st.is_empty() {
+                                    fb.draw_tile(
+                                        cache,
+                                        blocks::armor_tile(i),
+                                        x + 1,
+                                        y + 1,
+                                        1,
+                                        (48, 48, 58),
+                                    );
+                                } else {
+                                    draw_item_stack(fb, cache, x, y, st, creative);
+                                }
+                            }
+                            InvSrc::Offhand => {
+                                let st = self.save.player.stock.offhand;
+                                if st.is_empty() {
+                                    fb.draw_tile(
+                                        cache,
+                                        tex::T_I_BOW,
+                                        x + 1,
+                                        y + 1,
+                                        1,
+                                        (48, 48, 58),
+                                    );
+                                } else {
+                                    draw_item_stack(fb, cache, x, y, st, creative);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if cx == self.inv.cur_x && cy == self.inv.cur_y {
+                            draw_cursor_box(fb, x, y);
+                            if !self.inv.carry.is_empty() {
+                                draw_item_stack(fb, cache, x, y, self.inv.carry, creative);
+                            }
+                        }
+                    }
+                }
+            }
+            // Stats beside the armor row.
+            let p = &self.save.player;
+            let (pts, _) = armor_points(p);
+            fb.text_plain(GRID_X + 120, 56, &format!("ARMOR DEF {}", pts), (0x20, 0x20, 0x30), 1);
+            let (tc, tt) = p.held_tool();
+            let held = p.held_stack();
+            let held_txt = if held.is_empty() {
+                "HAND EMPTY".to_string()
+            } else {
+                format!("HELD {} T{}", short_name(held.item), tt.max(tc))
+            };
+            fb.text_plain(GRID_X + 120, 70, &held_txt, (0x20, 0x20, 0x30), 1);
+            fb.text_plain(GRID_X + 120, 84, "ENTER: TAKE/PLACE  X: HALF", (0x40, 0x40, 0x50), 1);
+            fb.text_plain(GRID_X + 120, 98, "T: QUICK MOVE  R: SORT HOTBAR", (0x40, 0x40, 0x50), 1);
+            fb.text_plain(GRID_X + 120, 112, "G: WEAR BEST  U: REMOVE ARMOR", (0x40, 0x40, 0x50), 1);
+            fb.text_plain(GRID_X + 120, 126, "H: SWAP OFFHAND  V: NEXT TOOL", (0x40, 0x40, 0x50), 1);
+            self.draw_slot_prompt(fb);
+        } else {
+            let tab = page as usize - 3;
+            let names = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
+            let name = names.get(tab).copied().unwrap_or("ITEMS");
+            fb.text(GRID_X, 40, name, (0x20, 0x20, 0x30), 1);
+            let table = Self::catalogue_items(tab);
+            let np = if table.is_empty() { 1 } else { (table.len() + 35) / 36 };
+            fb.text_plain(220, 40, &format!("PAGE {}/{}  [ ] FLIP", self.inv.cat_page + 1, np), (0x20, 0x20, 0x30), 1);
+            for cy in 0..4usize {
+                for cx in 0..9usize {
+                    let x = GRID_X + cx as i32 * SLOT;
+                    let y = GRID_Y + cy as i32 * SLOT;
+                    let src = self.inv_catalogue_loc(cx, cy);
+                    if let Some(InvSrc::Catalogue(item)) = src {
+                        draw_slot_box(fb, x, y);
+                        let st = ItemStack::new(item, inventory::item_max_stack(item).max(1));
+                        draw_item_stack(fb, cache, x, y, st, true);
+                        if cx == self.inv.cur_x && cy == self.inv.cur_y {
+                            draw_cursor_box(fb, x, y);
+                            if !self.inv.carry.is_empty() {
+                                draw_item_stack(fb, cache, x, y, self.inv.carry, creative);
+                            }
+                        }
+                    }
+                }
+            }
+            let text = if self.inv.carry.is_empty() {
+                "ENTER TAKE  T ADD  Q BACK  TAB PAGE"
+            } else {
+                "ENTER TAKE  T ADD  Q DROP  TAB PAGE"
+            };
+            fb.text_plain(16, 194, text, (0xA8, 0xA8, 0xA8), 1);
+        }
+    }
+
+    fn draw_slot_prompt(&self, fb: &mut Fb) {
+        let text = if self.inv.carry.is_empty() {
+            "ENTER TAKE  X HALF  T QUICK  Q BACK  TAB PAGE"
+        } else {
+            "ENTER TAKE  X HALF  T QUICK  Q DROP  TAB PAGE"
+        };
+        fb.text_plain(16, 194, text, (0xA8, 0xA8, 0xA8), 1);
+    }
+
+    fn draw_recipe_page(&mut self, fb: &mut Fb, cache: &TileCache) {
+        let _ = cache;
         let px = 8;
         let py = 8;
         let pw = 304;
-        let ph = 224;
-        fb.fill_rect(px, py, pw, ph, render::rgb(0xC6, 0xC6, 0xC6));
-        fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
-        fb.text(px + 8, py + 5, "INVENTORY & CRAFTING", (0x20, 0x20, 0x30), 1);
-        fb.text(px + pw - 104, py + 5, if self.craft.at_bench { "AT CRAFTING TABLE" } else { "POCKET RECIPES" }, (0x20, 0x20, 0x30), 1);
+        fb.text(px + 8, py + 18, "RECIPES", (0x20, 0x20, 0x30), 1);
+        fb.text(
+            px + pw - 110,
+            py + 18,
+            if self.craft.at_bench { "AT CRAFTING TABLE" } else { "POCKET RECIPES" },
+            (0x20, 0x20, 0x30),
+            1,
+        );
         let tabs = ["BLOCKS", "GEAR", "ITEMS", "FOOD"];
         let mut tx = px + 8;
         for (i, t) in tabs.iter().enumerate() {
             let sel = i == self.craft.tab;
             let w = font::text_width(t, 1) + 6;
             if sel {
-                fb.fill_rect(tx - 2, py + 16, w, 12, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(tx - 2, py + 28, w, 12, render::rgb(0x55, 0x66, 0x99));
             }
-            fb.text(tx, py + 18, t, if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) }, 1);
+            fb.text(tx, py + 30, t, if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) }, 1);
             tx += w + 8;
         }
-        fb.text(px + pw - 94, py + 18, &format!("TAB:{}", self.craft.tab + 1), (0x40, 0x40, 0x50), 1);
+        fb.text(px + pw - 70, py + 30, &format!("TAB:{}", self.craft.tab + 1), (0x40, 0x40, 0x50), 1);
         let recs = self.visible_recipes();
         let list_x = px + 8;
-        let list_y = py + 32;
-        let row_h = 14;
+        let list_y = py + 46;
+        let row_h = 13;
         let vis = 12usize;
         self.clamp_craft_sel();
         for row in 0..vis {
@@ -4723,7 +5663,7 @@ impl Game {
             let r = &RECIPES[ri];
             let sel = idx == self.craft.sel;
             if sel {
-                fb.fill_rect(list_x - 2, y - 1, 200, row_h - 1, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(list_x - 2, y - 1, 288, row_h - 1, render::rgb(0x55, 0x66, 0x99));
             }
             let can = recipes::can_craft(ri, &self.save.player);
             let col = if sel {
@@ -4741,36 +5681,13 @@ impl Game {
                 }
                 need.push_str(&format!("{} {}", r.in_qty[k], short_name(r.in_item[k])));
             }
-            fb.text_plain(list_x + 122, y, &need, col, 1);
-        }
-        // Owned pack icons on right.
-        fb.text_plain(px + 216, py + 32, "PACK", (0x20, 0x20, 0x30), 1);
-        let mut shown = 0;
-        for k in 0..BLOCK_KINDS {
-            let cnt = self.save.player.inv[k];
-            if cnt == 0 {
-                continue;
-            }
-            let col = shown % 5;
-            let row = shown / 5;
-            if row >= 10 {
-                break;
-            }
-            let x = px + 216 + col as i32 * 17;
-            let y = py + 46 + row as i32 * 17;
-            fb.fill_rect(x, y, 16, 16, render::rgb(54, 54, 62));
-            fb.draw_tile(cache, blocks::icon_tile(k as u8), x, y, 1, (128, 128, 128));
-            if cnt > 1 {
-                let s = if cnt > 99 { "99".to_string() } else { format!("{}", cnt) };
-                fb.text_plain(x + 16 - s.len() as i32 * 8, y + 8, &s, (255, 255, 255), 1);
-            }
-            shown += 1;
+            fb.text_plain(list_x + 130, y, &need, col, 1);
         }
         fb.text_plain(
             px + 8,
-            py + ph - 36,
+            180,
             &format!(
-                "W/S: RECIPE   A/D: TAB   ENTER: CRAFT   SHIFT+ENTER: CRAFT MAX   C: FILTER {}",
+                "W/S: RECIPE  A/D: TAB  ENTER: CRAFT  SHIFT+ENTER: MAX  C: FILTER {}",
                 if self.craft.hide { "ON" } else { "OFF" }
             ),
             (0x28, 0x28, 0x30),
@@ -4778,18 +5695,8 @@ impl Game {
         );
         fb.text_plain(
             px + 8,
-            py + ph - 22,
-            &format!(
-                "G: WEAR  U: REMOVE  V: WEAPON({})  H: OFFHAND  E/ESC: CLOSE",
-                match self.save.player.weapon {
-                    TOOL_NONE => "HAND",
-                    TOOL_SWORD => "SWORD",
-                    TOOL_PICK => "PICK",
-                    crate::TOOL_AXE => "AXE",
-                    crate::TOOL_SHOVEL => "SHOVEL",
-                    _ => "?",
-                }
-            ),
+            194,
+            "G: WEAR  U: REMOVE  V: NEXT TOOL  H: OFFHAND  Q/ESC/TAB: CLOSE/PAGE",
             (0x28, 0x28, 0x30),
             1,
         );
@@ -4800,56 +5707,38 @@ impl Game {
             Screen::Chest(i) => i,
             _ => return,
         };
+        self.inv.open_idx = idx;
+        let creative = mode::creative();
         fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0, 0, 0), 0.55);
-        let px = 20;
-        let py = 20;
-        let pw = 280;
-        let ph = 200;
-        fb.fill_rect(px, py, pw, ph, render::rgb(0xC6, 0xC6, 0xC6));
-        fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
-        fb.text(px + 10, py + 8, "CHEST", (0x20, 0x20, 0x30), 1);
-        fb.text(px + pw - 120, py + 8, if self.chest_in_chest { "[CHEST]" } else { "[HOTBAR]" }, (0x20, 0x20, 0x30), 1);
-        let list = self.chest_nonzero(idx);
-        fb.text_plain(px + 10, py + 26, "CHEST CONTENTS", (0x28, 0x28, 0x30), 1);
-        for (i, &k) in list.iter().enumerate().take(12) {
-            let y = py + 38 + i as i32 * 14;
-            let sel = self.chest_in_chest && i == self.chest_sel;
-            if sel {
-                fb.fill_rect(px + 6, y - 1, 130, 13, render::rgb(0x55, 0x66, 0x99));
-            }
-            let cnt = self.save.chests[idx].inv[k as usize];
-            let c = if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) };
-            fb.text_plain(px + 10, y, &format!("{:10} x{}", blocks::block_name(k), cnt), c, 1);
-        }
-        fb.text_plain(px + 148, py + 26, "YOUR HOTBAR", (0x28, 0x28, 0x30), 1);
-        for j in 0..HOTBAR_VIS {
-            let y = py + 38 + j as i32 * 14;
-            let sel = !self.chest_in_chest && j == self.chest_sel;
-            if sel {
-                fb.fill_rect(px + 144, y - 1, 126, 13, render::rgb(0x55, 0x66, 0x99));
-            }
-            let item = self.save.player.hotbar[j];
-            if item != AIR {
-                fb.draw_tile(cache, blocks::icon_tile(item), px + 148, y, 1, (128, 128, 128));
-                let cnt = self.save.player.inv[item as usize];
-                let c = if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) };
-                fb.text_plain(px + 166, y, &format!("{} x{}", blocks::block_name(item), cnt), c, 1);
+        draw_panel(fb, 8, 3, 304, 207);
+        fb.text(8 + (304 - font::text_width("CHEST", 1)) / 2, 8, "CHEST", (0x20, 0x20, 0x30), 1);
+        const SLOT: i32 = 18;
+        const GRID_X: i32 = 79;
+        const CHEST_Y: i32 = 40;
+        const MAIN_Y: i32 = 110;
+        const HOT_Y: i32 = 174;
+        for cy in 0..7usize {
+            let y = if cy < 3 {
+                CHEST_Y + cy as i32 * SLOT
+            } else if cy < 6 {
+                MAIN_Y + (cy as i32 - 3) * SLOT
+            } else {
+                HOT_Y
+            };
+            for cx in 0..9usize {
+                let src = Self::inv_chest_loc(cx, cy);
+                let x = GRID_X + cx as i32 * SLOT;
+                let st = src.and_then(|s| Some(self.inv_get_src(s)));
+                draw_slot_with(fb, cache, x, y, st, creative);
+                if src.is_some() && cx == self.inv.cur_x && cy == self.inv.cur_y {
+                    draw_cursor_box(fb, x, y);
+                    if !self.inv.carry.is_empty() {
+                        draw_item_stack(fb, cache, x, y, self.inv.carry, creative);
+                    }
+                }
             }
         }
-        fb.text_plain(
-            px + 10,
-            py + ph - 32,
-            "TAB: PANE  W/S: SELECT  ESC: CLOSE",
-            (0x28, 0x28, 0x30),
-            1,
-        );
-        fb.text_plain(
-            px + 10,
-            py + ph - 20,
-            "ENTER: STACK   SHIFT+ENTER: ALL",
-            (0x28, 0x28, 0x30),
-            1,
-        );
+        self.draw_slot_prompt(fb);
     }
 
     fn draw_furnace(&mut self, fb: &mut Fb, cache: &TileCache) {
@@ -4857,65 +5746,84 @@ impl Game {
             Screen::Furnace(i) => i,
             _ => return,
         };
+        self.inv.open_idx = idx;
+        let creative = mode::creative();
         fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0, 0, 0), 0.55);
-        let px = 40;
-        let py = 40;
-        let pw = 240;
-        let ph = 160;
-        fb.fill_rect(px, py, pw, ph, render::rgb(0xC6, 0xC6, 0xC6));
-        fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
-        fb.text(px + 10, py + 8, "FURNACE", (0x20, 0x20, 0x30), 1);
-        if let Some(f) = self.save.furnaces.get(idx) {
-            let head = if f.input != AIR {
-                format!(
-                    "SMELTING {} > {}",
-                    blocks::block_name(f.input),
-                    blocks::block_name(furnace_smelt_result(f.input))
-                )
+        draw_panel(fb, 8, 3, 304, 207);
+        fb.text(8 + (304 - font::text_width("FURNACE", 1)) / 2, 8, "FURNACE", (0x20, 0x20, 0x30), 1);
+        const SLOT: i32 = 18;
+        const GRID_X: i32 = 79;
+        const TOP_Y: i32 = 48;
+        const MAIN_Y: i32 = 94;
+        const HOT_Y: i32 = 154;
+        for cy in 0..5usize {
+            let y = if cy == 0 {
+                TOP_Y
+            } else if cy <= 3 {
+                MAIN_Y + (cy as i32 - 1) * SLOT
             } else {
-                "EMPTY".to_string()
+                HOT_Y
             };
-            fb.text_plain(px + 10, py + 20, &head, (0x28, 0x28, 0x30), 1);
-            fb.text_plain(px + 14, py + 30, "INPUT", (0x28, 0x28, 0x30), 1);
-            if f.input != AIR {
-                fb.draw_tile(cache, blocks::icon_tile(f.input), px + 14, py + 42, 1, (128, 128, 128));
-                fb.text_plain(px + 34, py + 46, &format!("{} x{}", blocks::block_name(f.input), f.input_n), (0x28, 0x28, 0x30), 1);
+            for cx in 0..9usize {
+                let src = Self::inv_furn_loc(cx, cy);
+                let x = GRID_X + cx as i32 * SLOT;
+                let st = src.and_then(|opt| match opt {
+                    InvSrc::FurnFuel => None,
+                    other => Some(self.inv_get_src(other)),
+                });
+                draw_slot_with(fb, cache, x, y, st, creative);
+                if matches!(src, Some(InvSrc::FurnFuel)) {
+                    let fuel = self
+                        .save
+                        .furnaces
+                        .get(idx)
+                        .map(|f| f.fuel)
+                        .unwrap_or(0);
+                    if fuel > 0 {
+                        let st = ItemStack::new(crate::COAL_ORE, 1);
+                        draw_item_stack(fb, cache, x, y, st, true);
+                    }
+                }
+                if src.is_some() && cx == self.inv.cur_x && cy == self.inv.cur_y {
+                    draw_cursor_box(fb, x, y);
+                    if !self.inv.carry.is_empty() {
+                        draw_item_stack(fb, cache, x, y, self.inv.carry, creative);
+                    }
+                }
             }
-            fb.text_plain(px + 100, py + 30, "FUEL", (0x28, 0x28, 0x30), 1);
-            let fuel_txt = if f.fuel % 2 == 0 {
-                format!("{} SMELTS", f.fuel / 2)
-            } else {
-                format!("{}.5 SMELTS", f.fuel / 2)
-            };
-            fb.text_plain(px + 100, py + 46, &fuel_txt, (0x28, 0x28, 0x30), 1);
-            fb.text_plain(
-                px + 100,
-                py + 62,
-                &format!("PROGRESS {}%", f.progress as u32 * 100 / 600),
-                (0x28, 0x28, 0x30),
-                1,
-            );
-            fb.text_plain(px + 14, py + 84, "OUTPUT", (0x28, 0x28, 0x30), 1);
-            if f.output != AIR {
-                fb.draw_tile(cache, blocks::icon_tile(f.output), px + 14, py + 96, 1, (128, 128, 128));
-                fb.text_plain(px + 34, py + 100, &format!("{} x{}", blocks::block_name(f.output), f.output_n), (0x28, 0x28, 0x30), 1);
-            }
-            let sel = self.save.player.selected;
-            fb.text_plain(
-                px + 10,
-                py + ph - 34,
-                &format!("HELD: {}", if sel == AIR { "EMPTY" } else { blocks::block_name(sel) }),
-                (0x28, 0x28, 0x30),
-                1,
-            );
         }
-        fb.text_plain(
-            px + 10,
-            py + ph - 20,
-            "ENTER: TAKE OUTPUT / INSERT HELD INPUT OR FUEL   ESC: CLOSE",
-            (0x28, 0x28, 0x30),
-            1,
-        );
+        fb.text_plain(GRID_X + 2 * SLOT, TOP_Y - 11, "IN", (0x20, 0x20, 0x30), 1);
+        fb.text_plain(GRID_X + 4 * SLOT, TOP_Y - 11, "FUEL", (0x20, 0x20, 0x30), 1);
+        fb.text_plain(GRID_X + 6 * SLOT, TOP_Y - 11, "OUT", (0x20, 0x20, 0x30), 1);
+        let pg = self
+            .save
+            .furnaces
+            .get(idx)
+            .map(|f| f.progress as i32)
+            .unwrap_or(0);
+        let w = (pg * 36 / 600).clamp(0, 36);
+        if w > 0 {
+            fb.fill_rect(GRID_X + 3 * SLOT + 2, TOP_Y + 6, w, 3, render::rgb(240, 160, 50));
+        }
+        let fuel_txt = self
+            .save
+            .furnaces
+            .get(idx)
+            .map(|f| {
+                if f.fuel % 2 == 0 {
+                    format!("{} SMELTS", f.fuel / 2)
+                } else {
+                    format!("{}.5 SMELTS", f.fuel / 2)
+                }
+            })
+            .unwrap_or_default();
+        fb.text_plain(GRID_X + 4 * SLOT, TOP_Y + 22, &fuel_txt, (0x20, 0x20, 0x30), 1);
+        let text = if self.inv.carry.is_empty() {
+            "ENTER TAKE/PLACE  X HALF  T QUICK  Q/ESC BACK"
+        } else {
+            "ENTER TAKE/PLACE  X HALF  T QUICK  Q DROP  ESC BACK"
+        };
+        fb.text_plain(16, 194, text, (0xA8, 0xA8, 0xA8), 1);
     }
 
     fn draw_pause(&mut self, fb: &mut Fb) {
@@ -4990,11 +5898,85 @@ impl Game {
     }
 }
 
+fn draw_panel(fb: &mut Fb, x: i32, y: i32, w: i32, h: i32) {
+    fb.fill_rect(x, y, w, h, render::rgb(0, 0, 0));
+    fb.fill_rect(x + 1, y + 1, w - 2, h - 2, render::rgb(0xC6, 0xC6, 0xC6));
+    fb.fill_rect(x + 1, y + 1, w - 3, 1, render::rgb(255, 255, 255));
+    fb.fill_rect(x + 1, y + 1, 1, h - 3, render::rgb(255, 255, 255));
+    fb.fill_rect(x + 2, y + h - 2, w - 3, 1, render::rgb(0x55, 0x55, 0x55));
+    fb.fill_rect(x + w - 2, y + 2, 1, h - 3, render::rgb(0x55, 0x55, 0x55));
+}
+
+fn draw_slot_box(fb: &mut Fb, x: i32, y: i32) {
+    fb.fill_rect(x, y, 17, 17, render::rgb(30, 30, 36));
+    fb.fill_rect(x + 1, y + 1, 16, 16, render::rgb(96, 96, 106));
+    fb.fill_rect(x + 1, y + 1, 15, 15, render::rgb(54, 54, 62));
+}
+
+fn draw_cursor_box(fb: &mut Fb, x: i32, y: i32) {
+    let c = render::rgb(0xFF, 0xE0, 0x40);
+    fb.outline(x - 2, y - 2, 21, 21, c);
+    fb.outline(x - 1, y - 1, 19, 19, c);
+}
+
+fn stack_tint(st: ItemStack) -> (u8, u8, u8) {
+    if let Some((t, _)) = crate::armor_piece(st.item) {
+        blocks::armor_tint(t)
+    } else if let Some((_, tier)) = inventory::tool_item_info(st.item) {
+        blocks::tool_tint(tier)
+    } else {
+        (128, 128, 128)
+    }
+}
+
+fn draw_item_stack(
+    fb: &mut Fb,
+    cache: &TileCache,
+    x: i32,
+    y: i32,
+    st: ItemStack,
+    creative: bool,
+) {
+    if st.is_empty() {
+        return;
+    }
+    fb.draw_tile(cache, blocks::icon_tile(st.item), x + 1, y + 1, 1, stack_tint(st));
+    if st.count != 1 && !creative {
+        let s = if st.count > 99 { "99".to_string() } else { format!("{}", st.count) };
+        let tw = font::text_width(&s, 1);
+        fb.text_plain(x + 16 - tw, y + 10, &s, (255, 255, 255), 1);
+    }
+    let max = inventory::item_max_durability(st.item);
+    if max > 0 && st.durability > 0 && st.durability < max && !creative {
+        let left = st.durability as i32;
+        let m = max as i32;
+        let w = (14 * left / m).max(1);
+        let g = (255 * left / m) as u8;
+        fb.fill_rect(x + 2, y + 13, 14, 2, render::rgb(0, 0, 0));
+        fb.fill_rect(x + 2, y + 13, w, 1, render::rgb(255 - g, g, 0));
+    }
+}
+
+fn draw_slot_with(
+    fb: &mut Fb,
+    cache: &TileCache,
+    x: i32,
+    y: i32,
+    st: Option<ItemStack>,
+    creative: bool,
+) {
+    draw_slot_box(fb, x, y);
+    if let Some(st) = st {
+        draw_item_stack(fb, cache, x, y, st, creative);
+    }
+}
+
 fn armor_points(p: &Player) -> (i32, i32) {
     let (mut pts, mut tough) = (0, 0);
-    for k in 0..4 {
-        if let Some((t, _)) = crate::armor_piece(p.worn[k]) {
-            if p.armor_dur[k] > 0 {
+    for k in 0..inventory::ARMOR_SLOTS {
+        let st = p.stock.armor[k];
+        if !st.is_empty() && st.durability > 0 {
+            if let Some((t, _)) = crate::armor_piece(st.item) {
                 pts += ARMOR_POINTS[t][k];
                 tough += ARMOR_TOUGH[t];
             }
@@ -5003,23 +5985,8 @@ fn armor_points(p: &Player) -> (i32, i32) {
     (pts, tough)
 }
 
-fn hud_tool(p: &Player, target: u8) -> (u8, u8) {
-    let class = blocks::tool_for(target);
-    if class != TOOL_NONE && blocks::tool_tier(p, class) > 0 {
-        return (class, blocks::tool_tier(p, class));
-    }
-    let w = p.weapon;
-    let wt = blocks::tool_tier(p, w);
-    if w != TOOL_NONE && wt > 0 {
-        return (w, wt);
-    }
-    for c in [TOOL_PICK, crate::TOOL_AXE, crate::TOOL_SHOVEL] {
-        let t = blocks::tool_tier(p, c);
-        if t > 0 {
-            return (c, t);
-        }
-    }
-    (TOOL_PICK, 0)
+fn hud_tool(p: &Player, _target: u8) -> (u8, u8) {
+    p.held_tool()
 }
 
 fn short_name(item: u8) -> &'static str {
@@ -5084,17 +6051,13 @@ mod tests {
             .ensure_chunk(crate::floor_div(mx, 16), crate::floor_div(mz, 16), &g.save.edits);
         assert!(g.record_set(mx, my, mz, crate::BRICK));
         // Add a chest, a furnace, a sign and an edit in another chunk.
-        g.save.chests.push(Chest {
-            x: mx,
-            y: my + 1,
-            z: mz,
-            dim: 0,
-            inv: {
-                let mut inv = [0u16; BLOCK_KINDS];
-                inv[crate::DIRT as usize] = 9;
-                inv
-            },
-        });
+        let mut chest = Chest::blank();
+        chest.x = mx;
+        chest.y = my + 1;
+        chest.z = mz;
+        chest.dim = 0;
+        chest.slots[0] = ItemStack::new(crate::DIRT, 9);
+        g.save.chests.push(chest);
         g.save.furnaces.push(Furnace {
             x: mx,
             y: my + 2,
@@ -5111,7 +6074,8 @@ mod tests {
         g.save.signs.set(slot, b"PC SIGN");
         g.save.edits.record(0, mx + 40, 50, mz - 40, crate::GOLD_ORE);
         g.save.edits.record(0, mx + 41, 50, mz - 40, crate::GOLD_ORE);
-        g.save.player.inv[crate::DIRT as usize] = 42;
+        g.save.player.stock.slots[0] = ItemStack::new(crate::DIRT, 42);
+        g.save.player.hotbar_sync();
         g.save.player.sharpness = 2;
         g.save.player.wearing_test_marker();
         let saved_pos = (g.save.player.x, g.save.player.y, g.save.player.z);
@@ -5132,15 +6096,20 @@ mod tests {
             (h.save.player.x, h.save.player.y, h.save.player.z),
             saved_pos
         );
-        assert_eq!(h.save.player.inv[crate::DIRT as usize], 42);
+        assert_eq!(h.save.player.inv_count(crate::DIRT), 42);
         assert_eq!(h.save.player.sharpness, 2);
-        assert_eq!(h.save.player.worn[0], crate::armor_item(0, 0));
+        assert_eq!(h.save.player.stock.armor[0].item, crate::armor_item(0, 0));
+        assert_eq!(
+            h.save.player.stock.armor[0].durability,
+            crate::ARMOR_DUR[0][0]
+        );
         let dim = h.world.dim;
         h.world
             .ensure_chunk(crate::floor_div(mx, 16), crate::floor_div(mz, 16), &h.save.edits);
         assert_eq!(h.world.get(dim, mx, my, mz), crate::BRICK);
         assert_eq!(h.save.chests.len(), 1);
-        assert_eq!(h.save.chests[0].inv[crate::DIRT as usize], 9);
+        assert_eq!(h.save.chests[0].slots[0].item, crate::DIRT);
+        assert_eq!(h.save.chests[0].slots[0].count, 9);
         assert_eq!(h.save.furnaces.len(), 1);
         assert_eq!(h.save.furnaces[0].input_n, 3);
         assert_eq!(h.save.furnaces[0].fuel, 12);
@@ -5155,7 +6124,7 @@ mod tests {
     #[test]
     fn crafting_consumes_and_grants_like_the_ps1_recipe_book() {
         let mut p = Player::new_at(0, 0, 0);
-        p.inv[crate::WOOD as usize] = 2;
+        let _ = p.inv_give(crate::WOOD, 2);
         let planks = RECIPES
             .iter()
             .position(|r| r.label == "PLANKS")
@@ -5550,12 +6519,131 @@ mod tests {
         assert!(!g.world.aabb_collides(x, base + 2 * BLOCK + 1, z));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+
+    #[test]
+    fn pc_slot_tools_are_held_items_with_durability() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("slot-tools");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let _ = &g;
+        g.save.player.stock.clear();
+        let pick = inventory::tool_item(TOOL_PICK, 2);
+        assert_eq!(g.save.player.inv_give(pick, 1), 0);
+        g.save.player.stock.set_selected(0);
+        g.save.player.hotbar_sync();
+        assert_eq!(g.held_item(), pick);
+        assert_eq!(g.held_tool(), (TOOL_PICK, 2));
+        let mut bare_p = g.save.player.clone();
+        bare_p.stock.clear();
+        bare_p.hotbar_sync();
+        let bare = blocks::break_ticks(&bare_p, crate::STONE, false, true);
+        let with_pick = blocks::break_ticks(&g.save.player, crate::STONE, false, true);
+        assert!(with_pick < bare, "pick {with_pick} bare {bare}");
+        assert!(blocks::can_harvest(&g.save.player, crate::STONE));
+        assert!(!blocks::can_harvest(&bare_p, crate::STONE));
+        // 131 uses is the stone pickaxe's whole life.
+        g.wear_tool(TOOL_PICK, 131);
+        assert!(g.save.player.held_stack().is_empty());
+        assert_eq!(g.held_item(), AIR);
+        assert_eq!(g.toast, "TOOL BROKE");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_chest_slots_store_stacks_and_spill_with_durability() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("slot-chest");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.save.player.stock.clear();
+        let sword = inventory::tool_item(TOOL_SWORD, 3);
+        let st = ItemStack::with_durability(sword, 1, 200);
+        g.save.player.stock.slots[0] = st;
+        g.save.player.hotbar_sync();
+        let bx = crate::world_to_block_x(g.save.player.x) + 2;
+        let bz = crate::world_to_block_z(g.save.player.z);
+        let by = g.world.surface_y(0, bx, bz);
+        g.world.set(0, bx, by, bz, CHEST);
+        let mut chest = Chest::blank();
+        chest.x = bx;
+        chest.y = by;
+        chest.z = bz;
+        chest.dim = 0;
+        g.save.chests.push(chest);
+        g.inv.open_idx = 0;
+        g.inv.clear_carry();
+        g.inv_cross(InvSrc::Stock(0));
+        assert_eq!(g.inv.carry, st);
+        assert!(g.save.player.stock.slots[0].is_empty());
+        g.inv_cross(InvSrc::Chest(0));
+        assert!(g.inv.carry.is_empty());
+        assert_eq!(g.save.chests[0].slots[0], st);
+        // Breaking the chest spills the whole stack with durability intact.
+        g.break_block(bx, by, bz);
+        assert!(g.save.chests.is_empty());
+        assert!(g
+            .sim
+            .drops
+            .iter()
+            .any(|d| d.item == sword && d.count == 1 && d.durability == 200));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_offhand_armor_and_overflow_drops_use_real_stacks() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("slot-offhand");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.save.player.stock.clear();
+        let pick = inventory::tool_item(TOOL_PICK, 1);
+        g.save.player.stock.slots[0] = ItemStack::new(pick, 1);
+        g.save.player.stock.offhand = ItemStack::new(crate::TORCH, 16);
+        g.save.player.hotbar_sync();
+        assert!(g.maybe_swap_offhand_for_place());
+        assert_eq!(g.held_item(), crate::TORCH);
+        assert_eq!(g.save.player.stock.offhand.item, pick);
+        g.swap_hand_stacks();
+        assert_eq!(g.held_item(), pick);
+        assert_eq!(g.save.player.stock.offhand.item, crate::TORCH);
+
+        // Worn armor returns to the pack, or drops when the pack is full.
+        let helm = ItemStack::with_durability(crate::armor_item(1, 0), 1, 321);
+        g.save.player.stock.armor[0] = helm;
+        for i in 0..inventory::INV_SLOTS {
+            g.save.player.stock.slots[i] = ItemStack::new(crate::DIRT, 64);
+        }
+        g.give_item(crate::STONE, 5);
+        assert!(g
+            .sim
+            .drops
+            .iter()
+            .any(|d| d.item == crate::STONE && d.count == 5));
+        assert!(g.inv_take_off_armor_slot(0));
+        assert!(g.save.player.stock.armor[0].is_empty());
+        assert!(g
+            .sim
+            .drops
+            .iter()
+            .any(|d| d.item == crate::armor_item(1, 0) && d.durability == 321));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }
 
 impl Player {
     #[cfg(test)]
     fn wearing_test_marker(&mut self) {
-        self.worn[0] = crate::armor_item(0, 0);
-        self.armor_dur[0] = crate::ARMOR_DUR[0][0];
+        self.stock.armor[0] = ItemStack::with_durability(
+            crate::armor_item(0, 0),
+            1,
+            crate::ARMOR_DUR[0][0],
+        );
     }
 }

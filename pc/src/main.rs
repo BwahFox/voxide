@@ -367,9 +367,18 @@ fn cmd_save(args: &[String]) {
                     println!("dimension: {}  seed: {}  dragon_slain: {}", ws.dim, ws.seed, ws.dragon_slain);
                     println!("player: x={} y={} z={} yaw={} health={} food={} xp={} sel={}",
                         p.x, p.y, p.z, p.yaw, p.health, p.food, p.xp, p.selected);
-                    println!("tools: pick={} axe={} shovel={} sword={} weapon={}",
-                        p.pick, p.axe, p.shovel, p.sword, p.weapon);
-                    println!("hotbar: {:?}", p.hotbar);
+                    let (tc, tt) = p.held_tool();
+                    println!("held tool: class={} tier={} slot={}", tc, tt, p.stock.selected);
+                    println!("hotbar:");
+                    for (i, st) in p.stock.slots[..voxide_pc::inventory::HOTBAR_SLOTS].iter().enumerate() {
+                        if !st.is_empty() {
+                            println!("  {}: item={} count={} dur={}{}",
+                                i, st.item, st.count, st.durability,
+                                if i == p.stock.selected as usize { " *" } else { "" });
+                        }
+                    }
+                    println!("armor: {:?}", p.stock.armor.iter().map(|s| (s.item, s.durability)).collect::<Vec<_>>());
+                    println!("offhand: item={} count={} dur={}", p.stock.offhand.item, p.stock.offhand.count, p.stock.offhand.durability);
                     println!("day: {}  respawn: ({}, {})  mode flags: {} (creative={} flat={} peaceful={} sky={} time_lock={})",
                         ws.day, ws.respawn_bx, ws.respawn_bz, ws.flags,
                         ws.flags & 1 != 0, ws.flags & 2 != 0, ws.flags & 4 != 0,

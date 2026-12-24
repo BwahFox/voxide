@@ -85,7 +85,17 @@ impl Gen {
         c.y = y;
         c.z = z;
         for &(k, n) in loot {
-            c.inv[k as usize] += n;
+            let mut left = n;
+            let max = voxide_pc::inventory::item_max_stack(k) as u16;
+            let mut idx = 0usize;
+            while left > 0 && idx < voxide_pc::inventory::CHEST_SLOTS {
+                if c.slots[idx].is_empty() && max > 0 {
+                    let take = left.min(max) as u8;
+                    c.slots[idx] = voxide_pc::inventory::ItemStack::new(k, take);
+                    left -= take as u16;
+                }
+                idx += 1;
+            }
         }
         self.chests.push(c);
         self.p(x, y, z, CHEST);
@@ -367,18 +377,17 @@ fn main() {
     let [sx, sy, sz, yaw, day] = start;
     let mut player = Player::new_at(sx * 64 + 32, sy * 64, sz * 64 + 32);
     player.yaw = yaw as u16;
-    player.pick = 4;
-    player.axe = 4;
-    player.shovel = 4;
-    player.sword = 4;
-    player.weapon = TOOL_SWORD;
     player.xp = 4000;
-    player.worn = [
-        armor_item(1, 0),
-        armor_item(1, 1),
-        armor_item(1, 2),
-        armor_item(1, 3),
-    ];
+    for class in [TOOL_PICK, TOOL_AXE, TOOL_SHOVEL, TOOL_SWORD] {
+        let _ = player.inv_give(voxide_pc::inventory::tool_item(class, 4), 1);
+    }
+    for slot in 0..4 {
+        player.stock.armor[slot] = voxide_pc::inventory::ItemStack::with_durability(
+            armor_item(1, slot),
+            1,
+            ARMOR_DUR[1][slot],
+        );
+    }
     for (k, num) in [
         (WOOL, 64),
         (STONE, 64),
@@ -393,9 +402,8 @@ fn main() {
     ] {
         player.inv_give(k, num);
     }
-    player.hotbar_sel = 0;
-    player.selected = player.hotbar[0];
-    player.full_durability();
+    player.stock.set_selected(3); // diamond sword
+    player.hotbar_sync();
 
     let mut ws = WorldSave::new(player, SEED, sx, sz);
     ws.name = *b"SKYCITDL";

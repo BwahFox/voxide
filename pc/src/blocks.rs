@@ -98,7 +98,10 @@ pub fn in_placeable(item: u8) -> bool {
 }
 
 pub fn holdable(item: u8) -> bool {
-    in_placeable(item) || is_material(item) || crate::armor_piece(item).is_some()
+    in_placeable(item)
+        || is_material(item)
+        || crate::armor_piece(item).is_some()
+        || crate::inventory::is_tool_item(item)
 }
 
 pub fn replaceable(b: u8) -> bool {
@@ -213,6 +216,14 @@ pub fn block_name(block: u8) -> &'static str {
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
+        _ if crate::inventory::tool_item_info(block).is_some() => {
+            match crate::inventory::tool_item_info(block).unwrap().0 {
+                crate::TOOL_AXE => "AXE",
+                crate::TOOL_SHOVEL => "SHOVEL",
+                crate::TOOL_SWORD => "SWORD",
+                _ => "PICKAXE",
+            }
+        }
         _ => "BLOCK",
     }
 }
@@ -272,13 +283,7 @@ pub fn tool_for(block: u8) -> u8 {
 }
 
 pub fn tool_tier(p: &crate::save::Player, class: u8) -> u8 {
-    match class {
-        crate::TOOL_PICK => p.pick,
-        crate::TOOL_AXE => p.axe,
-        crate::TOOL_SHOVEL => p.shovel,
-        crate::TOOL_SWORD => p.sword,
-        _ => 0,
-    }
+    p.tool_tier(class)
 }
 
 pub fn mine_min_tier(block: u8) -> u8 {
@@ -293,11 +298,12 @@ pub fn mine_min_tier(block: u8) -> u8 {
 
 pub fn can_harvest(p: &crate::save::Player, block: u8) -> bool {
     use crate::*;
+    let (class, tier) = p.held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
         | ENCHANT | crate::CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
-        | OBSIDIAN => p.pick >= mine_min_tier(block).max(1),
-        SNOW => p.shovel >= 1,
+        | OBSIDIAN => class == TOOL_PICK && tier >= mine_min_tier(block).max(1),
+        SNOW => class == TOOL_SHOVEL && tier >= 1,
         _ => true,
     }
 }
@@ -514,13 +520,36 @@ pub fn icon_tile(item: u8) -> u8 {
         STAIRS_N => tex::T_I_STAIRS,
         SAPLING => tex::T_SAPLING_CROSS,
         _ => {
-            if let Some((t, slot)) = crate::armor_piece(item) {
+            if let Some((class, _tier)) = crate::inventory::tool_item_info(item) {
+                tool_tile(class)
+            } else if let Some((t, slot)) = crate::armor_piece(item) {
                 let _ = t;
                 armor_tile(slot)
             } else {
                 face_tile(item, 0)
             }
         }
+    }
+}
+
+/// Atlas tile for a tool class (wood/stone/iron/diamond share the shape and
+/// are coloured by `tool_tint`).
+pub fn tool_tile(class: u8) -> u8 {
+    match class {
+        crate::TOOL_AXE => tex::T_AXE,
+        crate::TOOL_SHOVEL => tex::T_SHOVEL,
+        crate::TOOL_SWORD => tex::T_SWORD,
+        _ => tex::T_PICK,
+    }
+}
+
+/// Tier colour: wood, stone, iron, diamond.
+pub fn tool_tint(tier: u8) -> (u8, u8, u8) {
+    match tier {
+        1 => (140, 100, 55),
+        2 => (115, 115, 120),
+        3 => (205, 205, 210),
+        _ => (90, 220, 220),
     }
 }
 
@@ -585,12 +614,11 @@ mod drop_tests {
         // Simulate the old bad path too: an ext cell handed straight to inv_give.
         let bad_door = bstate::door(true, 3, true);
         assert!(bad_door >= 128);
-        p.inv_give(bad_door, 1);
-        assert_eq!(p.inv[DOOR_C as usize], 1);
-        assert!(p.hotbar.contains(&DOOR_C));
+        assert_eq!(p.inv_give(bad_door, 1), 0);
+        assert_eq!(p.inv_count(DOOR_C), 1);
         // Invalid palette cells are rejected rather than indexing out of bounds.
-        p.inv_give(255, 1);
-        assert_eq!(p.inv[DOOR_C as usize], 1);
+        assert_eq!(p.inv_give(255, 1), 1);
+        assert_eq!(p.inv_count(DOOR_C), 1);
     }
 }
 

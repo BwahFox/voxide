@@ -31,8 +31,10 @@ reimplementation rather than a port:
 - **Rendering**: PC draws mobs as flat-coloured cuboids with a box head, while
   PS1 has multi-box, face/body-textured models with legs, arms, gait and
   distance LOD. Dropped items and particles are also much simpler on PC.
-- **UI**: PC uses its own compact inventory/recipe-book screens rather than the
-  PS1 controller-first screen layout and flow.
+- **UI**: PC now uses the PS1-style slot inventory/chest/furnace screens and
+  held-item grammar; its recipe book and creative catalogue are still PC-local
+  tables rather than loaded `LAYOUT<n>.DAT` revisions, and the full UI pass
+  remains.
 - **Content tables**: recipe/creative/furnace layout has a PC copy instead of
   consuming the frozen `LAYOUT<n>.DAT` revision system; new inventory work must
   not be implemented twice.
@@ -43,8 +45,8 @@ reimplementation rather than a port:
   general stick calibration/parity behavior.
 - **Testing**: shared modules are tested, but there is no systematic
   cross-platform replay/state comparison for world/player/mob/inventory state.
-- **Inventory model**: the planned slot inventory (`docs/SLOT-INVENTORY.md`)
-  must be designed shared from the start, not ported to PC after the fact.
+- **Inventory model**: shared `inventory.rs` and the real slot runtime/UI are
+  now live on both PS1 and PC; shared layout/recipe tables remain.
 
 ## Architecture: one game definition, two targets
 
@@ -94,14 +96,15 @@ Those must not leak into shared gameplay code.
       saves go through `docs/SAVE-CONVERSION.md` (0.9.1 first).
 - [ ] Card files, settings, titles and preflight rules match byte-for-byte.
 - [ ] Save tests: round-trip and old-version fixtures shared across PS1 host
-      tests and PC tests; a PS1 save loads on PC and vice versa. (PC now has a
-      v24-to-v25 migration fixture and v25 round-trip coverage; PC runtime still
-      bridges through its temporary count-pool player until the slot UI port.)
+      tests and PC tests; a PS1 save loads on PC and vice versa. (PC has a
+      v24-to-v25 migration fixture and v25 round-trip coverage; the PC runtime
+      now speaks slots directly.)
 
 ### 2. Inventory and UI parity
 
-- [ ] PC uses the same 36-slot + armor/off-hand model, tool/durability rules,
-      held-item action rules, chest slots and recipe-book/layout revisions.
+- [x] PC uses the same 36-slot + armor/off-hand model, tool/durability rules,
+      held-item action rules, chest slots and furnace/off-hand behavior.
+- [ ] PC reads the same frozen `LAYOUT<n>.DAT` recipe/catalogue revisions.
 - [ ] Shared screen geometry and prompt language for inventory, crafting,
       chest, furnace, signs, title, pause/options, world list, loading.
 - [ ] PC mouse/keyboard shortcuts are conveniences on top of the shared screen
@@ -151,10 +154,10 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 
 | Area | PS1 | PC | Source of truth / test | Notes |
 | --- | --- | --- | --- | --- |
-| Saves/card/settings | v25 + v24/v23 | v25 + v24/v23 | shared payload tests | byte-compatible v25 layout; PC runtime bridge until slot UI port |
+| Saves/card/settings | v25 + v24/v23 | v25 + v24/v23 | shared payload tests | byte-compatible v25 layout; both runtimes use slots |
 | Terrain/worldgen/edits | working | working | shared modules + tests | verify parity scenarios |
 | Blocks/items/recipes/layouts | working | partial | `LAYOUT<n>.DAT`, shared tables | remove PC copy |
-| Player/inventory/tools | 36-slot model | save v25 slots, old runtime/UI | `SLOT-INVENTORY.md` | PC slot UI/runtime port pending |
+| Player/inventory/tools | 36-slot model | 36-slot model | `SLOT-INVENTORY.md` + PC tests | runtime/UI live; shared layout tables pending |
 | Mobs/AI/combat | shared rules | shared rules | shared `mob.rs` | rendering differs |
 | Fluid/fire/TNT/redstone/weather | working | working | shared/shims | add state compare |
 | UI screens | PS1 layout | compact PC UI | shared specs | full pass needed |

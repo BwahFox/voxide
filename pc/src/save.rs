@@ -8,8 +8,7 @@
 use crate::card::CardFile;
 use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
 use crate::signs::Signs;
-use crate::{bstate, edits::Edits, mode, AIR, ARMOR_KINDS, ARMOR_DUR, BLOCK_KINDS, HOTBAR_VIS,
-            MAX_CHESTS, MAX_FURNACES, TAMED_CAP, TOOL_DUR, TOOL_NONE, TOOL_SWORD};
+use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
 pub const VERSION: u16 = 25;
@@ -97,7 +96,7 @@ pub struct Chest {
     pub y: i32,
     pub z: i32,
     pub dim: u8,
-    pub inv: [u16; BLOCK_KINDS],
+    pub slots: [inventory::ItemStack; inventory::CHEST_SLOTS],
 }
 impl Chest {
     pub fn blank() -> Self {
@@ -106,7 +105,7 @@ impl Chest {
             y: 0,
             z: 0,
             dim: 0,
-            inv: [0; BLOCK_KINDS],
+            slots: [inventory::ItemStack::EMPTY; inventory::CHEST_SLOTS],
         }
     }
 }
@@ -141,7 +140,20 @@ impl Furnace {
     }
 }
 
+/// Normalise a stateful cell id to its item kind while keeping real tool ids.
+fn normalize_item(item: u8) -> u8 {
+    if inventory::is_tool_item(item) {
+        item
+    } else if (item as usize) < crate::bstate::EXT0 as usize + crate::bstate::EXT_USED {
+        crate::kind_of(item)
+    } else {
+        AIR
+    }
+}
+
 /// Player state saved on the card, plus the runtime fields the PC game uses.
+/// The inventory is the shared real-slot model (`inventory::SlotInventory`):
+/// 36 stacks (9 hotbar + 27 storage), 4 armor slots and an off-hand stack.
 #[derive(Clone)]
 pub struct Player {
     // --- saved ---
@@ -149,30 +161,18 @@ pub struct Player {
     pub y: i32,
     pub z: i32,
     pub yaw: u16,
-    pub pick: u8,
-    pub selected: u8,
     pub health: i32,
     pub food: i32,
     pub efficiency: u8,
     pub xp: i32,
-    pub axe: u8,
-    pub shovel: u8,
-    pub sword: u8,
-    pub hotbar_sel: usize,
-    pub hotbar: [u8; HOTBAR_VIS],
-    pub inv: [u16; BLOCK_KINDS],
     pub sharpness: u8,
     pub protection: u8,
     pub food_items: i32,
     pub saturation: i32,
     pub exhaustion: i32,
-    pub tool_dur: [u16; 4],
-    pub armor_dur: [u16; 4],
-    pub item_dur: [u16; 3],
-    pub worn: [u8; 4],
-    pub offhand: u8,
-    pub weapon: u8,
-    pub spare: [u16; ARMOR_KINDS as usize],
+    pub stock: inventory::SlotInventory,
+    /// Cached item kind of the selected hotbar stack.
+    pub selected: u8,
     // --- runtime (not saved, or saved elsewhere) ---
     pub pitch: i16,
     pub vy: i32,
@@ -204,30 +204,17 @@ impl Player {
             y,
             z,
             yaw: 0,
-            pick: 0,
-            selected: AIR,
             health: crate::MAX_HEALTH,
             food: crate::MAX_FOOD,
             efficiency: 0,
             xp: 0,
-            axe: 0,
-            shovel: 0,
-            sword: 0,
-            hotbar_sel: 0,
-            hotbar: [AIR; HOTBAR_VIS],
-            inv: [0; BLOCK_KINDS],
             sharpness: 0,
             protection: 0,
             food_items: 0,
             saturation: 500,
             exhaustion: 0,
-            tool_dur: [0; 4],
-            armor_dur: [0; 4],
-            item_dur: [0; 3],
-            worn: [AIR; 4],
-            offhand: AIR,
-            weapon: TOOL_NONE,
-            spare: [0; ARMOR_KINDS as usize],
+            stock: inventory::SlotInventory::new(),
+            selected: AIR,
             pitch: 0,
             vy: 0,
             on_ground: true,
@@ -250,81 +237,126 @@ impl Player {
             heal_frac: 0,
         }
     }
+
+    pub fn held_stack(&self) -> inventory::ItemStack {
+        self.stock.selected_stack()
+    }
+
+    pub fn held_item(&self) -> u8 {
+        self.held_stack().item
+    }
+
+    pub fn held_tool(&self) -> (u8, u8) {
+        inventory::tool_item_info(self.held_item()).unwrap_or((crate::TOOL_NONE, 0))
+    }
+
+    pub fn tool_tier(&self, class: u8) -> u8 {
+        let (c, tier) = self.held_tool();
+        if c == class {
+            tier
+        } else {
+            0
+        }
+    }
+
+    pub fn has_tool(&self, class: u8) -> bool {
+        self.stock
+            .slots
+            .iter()
+            .any(|s| !s.is_empty() && inventory::tool_item_info(s.item).map_or(false, |(c, _)| c == class))
+    }
+
+    pub fn inv_count(&self, item: u8) -> u16 {
+        self.stock.count_item(normalize_item(item))
+    }
+
     /// PS1 reset_game_state starter kit.
     pub fn give_starter_kit(&mut self) {
-        self.inv[DIRT_NUM as usize] = 16;
-        self.inv[SEEDS_NUM as usize] = 6;
-        self.inv[BOW_NUM as usize] = 1;
-        self.inv[ARROW_NUM as usize] = 8;
-        self.inv[BUCKET_NUM as usize] = 1;
-        self.hotbar = [AIR; HOTBAR_VIS];
-        self.hotbar_sel = 0;
-        for item in [DIRT_NUM, SEEDS_NUM, BOW_NUM, ARROW_NUM, BUCKET_NUM] {
-            self.hotbar_add(item);
+        for (item, n) in [
+            (DIRT_NUM, 16u8),
+            (SEEDS_NUM, 6),
+            (BOW_NUM, 1),
+            (ARROW_NUM, 8),
+            (BUCKET_NUM, 1),
+        ] {
+            let _ = self.inv_give(item, n as u16);
         }
-        self.selected = self.hotbar[0];
+        self.stock.set_selected(0);
+        self.hotbar_sync();
     }
-    pub fn hotbar_add(&mut self, item: u8) {
-        if item == AIR {
-            return;
-        }
-        if self.hotbar.iter().any(|&s| s == item) {
-            return;
-        }
-        if let Some(slot) = self.hotbar.iter_mut().find(|s| **s == AIR) {
-            *slot = item;
-        }
-    }
+
+    /// Kept as a no-op: every item now goes to the first free slot itself.
+    pub fn hotbar_add(&mut self, _item: u8) {}
+
     pub fn hotbar_sync(&mut self) {
-        if !mode::creative() {
-            for s in &mut self.hotbar {
-                if *s != AIR && self.inv[*s as usize] == 0 {
-                    *s = AIR;
-                }
+        self.selected = self.stock.selected_stack().item;
+    }
+
+    /// Add items into real stacks; returns how many did not fit (the caller
+    /// drops overflow on the ground).
+    pub fn inv_give(&mut self, item: u8, n: u16) -> u16 {
+        if n == 0 {
+            return 0;
+        }
+        let item = normalize_item(item);
+        if item == AIR || !inventory::is_valid_item(item) {
+            return n;
+        }
+        let max = inventory::item_max_stack(item) as u16;
+        if max == 0 {
+            return n;
+        }
+        let mut left = n;
+        while left > 0 {
+            let take = left.min(max) as u8;
+            let rem = self.stock.add_stack(inventory::ItemStack::new(item, take));
+            let placed = take as u16 - rem.count as u16;
+            left -= placed;
+            if placed == 0 {
+                break;
             }
         }
-        self.selected = self.hotbar.get(self.hotbar_sel).copied().unwrap_or(AIR);
-    }
-    pub fn inv_give(&mut self, item: u8, n: u16) {
-        if item == AIR || n == 0 {
-            return;
-        }
-        // Normalise stateful cell ids (>= 128) to the base item kind and
-        // reject anything outside the inventory table.
-        let item = crate::kind_of(item);
-        if item == AIR || item as usize >= crate::BLOCK_KINDS {
-            return;
-        }
-        if self.inv[item as usize] == 0 {
-            self.hotbar_add(item);
-        }
-        self.inv[item as usize] = self.inv[item as usize].saturating_add(n);
         crate::shim::note_dirty();
+        left
     }
+
+    /// Add a stack preserving durability; returns the leftover stack.
+    pub fn inv_give_stack(&mut self, st: inventory::ItemStack) -> inventory::ItemStack {
+        if st.is_empty() {
+            return inventory::ItemStack::EMPTY;
+        }
+        crate::shim::note_dirty();
+        self.stock.add_stack(st)
+    }
+
     pub fn inv_take(&mut self, item: u8) -> bool {
         if mode::creative() {
             return true;
         }
-        if self.inv[item as usize] > 0 {
-            self.inv[item as usize] -= 1;
+        let item = normalize_item(item);
+        if item != AIR && self.stock.remove_item(item, 1) > 0 {
+            self.hotbar_sync();
             crate::shim::note_dirty();
             true
         } else {
             false
         }
     }
-    pub fn full_durability(&mut self) {
-        let tiers = [self.pick, self.axe, self.shovel, self.sword];
-        for k in 0..4 {
-            self.tool_dur[k] = TOOL_DUR[(tiers[k] as usize).min(4)];
+
+    /// Damage the held durable item by one use. Returns true when it broke.
+    pub fn damage_held_item(&mut self, uses: u16) -> bool {
+        let mut st = self.stock.selected_stack();
+        if st.is_empty() {
+            return false;
         }
-        for k in 0..4 {
-            self.armor_dur[k] = match crate::armor_piece(self.worn[k]) {
-                Some((t, _)) => ARMOR_DUR[t][k],
-                None => 0,
-            };
-        }
-        self.item_dur = [0; 3];
+        let broke = st.damage(uses);
+        *self.stock.selected_stack_mut() = if broke {
+            inventory::ItemStack::EMPTY
+        } else {
+            st
+        };
+        self.hotbar_sync();
+        broke
     }
 }
 
@@ -584,47 +616,6 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Convert the PC port's count-based runtime player into the shared v25 slot
-/// inventory for writing. Spare armor durability is restored onto matching
-/// inventory stacks so taken-off pieces keep their wear.
-fn player_to_slots(p: &Player) -> inventory::SlotInventory {
-    let mut counts = p.inv;
-    if p.offhand != AIR
-        && (p.offhand as usize) < BLOCK_KINDS
-        && counts[p.offhand as usize] == 0
-    {
-        counts[p.offhand as usize] = 1;
-    }
-    let legacy = inventory::LegacyPlayer {
-        counts,
-        hotbar: p.hotbar,
-        selected: p.hotbar_sel as u8,
-        tool_tiers: [p.pick, p.axe, p.shovel, p.sword],
-        tool_dur: p.tool_dur,
-        worn: p.worn,
-        armor_dur: p.armor_dur,
-        offhand: p.offhand,
-        item_dur: p.item_dur,
-    };
-    let (mut inv, _) = inventory::migrate_legacy(&legacy);
-    let mut i = 0usize;
-    while i < inventory::INV_SLOTS {
-        let st = inv.slots[i];
-        if inventory::is_armor_item(st.item) {
-            let idx = (st.item - crate::ARMOR0) as usize;
-            if idx < p.spare.len() {
-                let sp = p.spare[idx];
-                let max = inventory::item_max_durability(st.item);
-                if sp > 0 && sp < max {
-                    inv.slots[i].durability = sp;
-                }
-            }
-        }
-        i += 1;
-    }
-    inv
-}
-
 /// Encode a save payload in the current format (version 25), max capacity 32 KiB.
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
@@ -647,12 +638,11 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     buf[38] = 0;
     buf[39] = 0;
     buf[40] = 0;
-    let inv = player_to_slots(p);
-    buf[OFF_HOTBAR_SEL] = inv.selected;
+    buf[OFF_HOTBAR_SEL] = p.stock.selected;
     for b in &mut buf[OFF_HOTBAR..OFF_INV] {
         *b = 0;
     }
-    let _ = inventory::write_player_slots(&inv, &mut buf[OFF_INV..]);
+    let _ = inventory::write_player_slots(&p.stock, &mut buf[OFF_INV..]);
     for b in &mut buf[OFF_INV + PLAYER_SLOTS_BYTES..OFF_EXTRA] {
         *b = 0;
     }
@@ -708,9 +698,8 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
         put_i16(&mut buf, off + 4, c.z as i16);
         buf[off + 6] = c.dim;
         buf[off + 7] = 0;
-        let (slots, _) = inventory::migrate_legacy_chest(&c.inv);
         let at = off + CUR.pos;
-        let _ = inventory::write_chest_slots(&slots, &mut buf[at..at + CHEST_SLOTS_BYTES]);
+        let _ = inventory::write_chest_slots(&c.slots, &mut buf[at..at + CHEST_SLOTS_BYTES]);
         off = at + CHEST_SLOTS_BYTES;
     }
     for i in 0..furnaces {
@@ -786,76 +775,58 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
             buf.get(OFF_INV..OFF_INV + PLAYER_SLOTS_BYTES)?,
             buf[OFF_HOTBAR_SEL],
         )?;
-        let legacy = inventory::downgrade_to_legacy(&inv);
-        p.pick = legacy.tool_tiers[0];
-        p.axe = legacy.tool_tiers[1];
-        p.shovel = legacy.tool_tiers[2];
-        p.sword = legacy.tool_tiers[3];
-        p.hotbar_sel = (legacy.selected as usize).min(HOTBAR_VIS - 1);
-        p.hotbar = legacy.hotbar;
-        p.selected = p.hotbar[p.hotbar_sel];
-        p.inv = legacy.counts;
-        p.tool_dur = legacy.tool_dur;
-        p.armor_dur = legacy.armor_dur;
-        p.item_dur = legacy.item_dur;
-        p.worn = legacy.worn;
-        p.offhand = legacy.offhand;
-        p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
-        p.spare = [0; ARMOR_KINDS as usize];
-        let mut i = 0usize;
-        while i < inventory::INV_SLOTS {
-            let st = inv.slots[i];
-            if inventory::is_armor_item(st.item) {
-                let idx = (st.item - crate::ARMOR0) as usize;
-                if idx < p.spare.len() {
-                    p.spare[idx] = st.durability;
-                }
-            }
-            i += 1;
-        }
+        p.stock = inv;
+        p.selected = p.stock.selected_stack().item;
     } else {
-        p.pick = buf[22];
-        p.selected = kind(buf[23]);
-        let armor_tier = buf[32];
-        p.axe = buf[38];
-        p.shovel = buf[39];
-        p.sword = buf[40];
+        let mut legacy = inventory::LegacyPlayer {
+            counts: [0; BLOCK_KINDS],
+            hotbar: [AIR; inventory::HOTBAR_SLOTS],
+            selected: (buf[OFF_HOTBAR_SEL] as usize % inventory::HOTBAR_SLOTS) as u8,
+            tool_tiers: [buf[22], buf[38], buf[39], buf[40]],
+            tool_dur: [0; 4],
+            worn: [AIR; inventory::ARMOR_SLOTS],
+            armor_dur: [0; inventory::ARMOR_SLOTS],
+            offhand: kind(buf[OFF_EQUIP + 4]),
+            item_dur: [0; 3],
+        };
         for k in 0..4 {
-            p.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
-            p.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
+            legacy.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
+            legacy.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
         }
         for k in 0..3 {
-            p.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
+            legacy.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
+        }
+        for k in 0..inventory::HOTBAR_SLOTS {
+            legacy.hotbar[k] = kind(buf[OFF_HOTBAR + k]);
+        }
+        for k in 0..BLOCK_KINDS {
+            legacy.counts[k] = get_u16(buf, OFF_INV + k * 2);
         }
         for k in 0..4 {
             let w = buf[OFF_EQUIP + k];
-            p.worn[k] = match crate::armor_piece(w) {
+            legacy.worn[k] = match crate::armor_piece(w) {
                 Some((_, slot)) if slot == k => w,
                 _ => AIR,
             };
-            if p.worn[k] == AIR || p.armor_dur[k] == 0 {
-                p.worn[k] = AIR;
-                p.armor_dur[k] = 0;
+            if legacy.worn[k] == AIR || legacy.armor_dur[k] == 0 {
+                legacy.worn[k] = AIR;
+                legacy.armor_dur[k] = 0;
             }
         }
-        p.offhand = kind(buf[OFF_EQUIP + 4]);
-        let w = buf[OFF_EQUIP + 5];
-        p.weapon = if crate::equip_weapon_valid(w) {
-            w
-        } else {
-            TOOL_NONE
-        };
-        for k in 0..p.spare.len() {
-            p.spare[k] = get_u16(buf, OFF_EQUIP + 8 + k * 2);
+        let (inv, _) = inventory::migrate_legacy(&legacy);
+        p.stock = inv;
+        // Restore old spare armor durability onto matching inventory stacks.
+        for si in 0..inventory::INV_SLOTS {
+            let st = p.stock.slots[si];
+            if let Some((tier, slot)) = crate::armor_piece(st.item) {
+                let idx = (st.item - crate::ARMOR0) as usize;
+                let sp = get_u16(buf, OFF_EQUIP + 8 + idx * 2);
+                if sp > 0 && sp < crate::ARMOR_DUR[tier][slot] {
+                    p.stock.slots[si].durability = sp;
+                }
+            }
         }
-        p.hotbar_sel = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
-        for h in 0..HOTBAR_VIS {
-            p.hotbar[h] = kind(buf[OFF_HOTBAR + h]);
-        }
-        for k in 0..BLOCK_KINDS {
-            p.inv[k] = get_u16(buf, OFF_INV + k * 2);
-        }
-        let _ = armor_tier;
+        p.selected = p.stock.selected_stack().item;
     }
 
     let dim = if l.dim && buf[6] <= 2 { buf[6] } else { 0 };
@@ -923,15 +894,15 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         c.z = get_i16(buf, off + 4) as i32;
         c.dim = if l.pos > 6 { buf[off + 6] } else { 0 };
         if l.slots {
-            let slots = inventory::read_chest_slots(
+            c.slots = inventory::read_chest_slots(
                 buf.get(off + l.pos..off + l.pos + CHEST_SLOTS_BYTES)?,
             )?;
-            c.inv = inventory::downgrade_chest_slots(&slots);
             off += l.pos + CHEST_SLOTS_BYTES;
         } else {
+            let mut counts = [0u16; BLOCK_KINDS];
             let mut held = off + l.pos + CHEST_BITS;
             for k in 0..BLOCK_KINDS {
-                c.inv[k] = if !l.packed {
+                counts[k] = if !l.packed {
                     get_u16(buf, off + l.pos + k * 2)
                 } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
                     let v = get_u16(buf, held);
@@ -941,6 +912,8 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
                     0
                 };
             }
+            let (slots, _) = inventory::migrate_legacy_chest(&counts);
+            c.slots = slots;
             off += if l.packed {
                 let held_n: usize = buf[off + l.pos..off + l.pos + CHEST_BITS]
                     .iter()
@@ -1224,37 +1197,40 @@ mod tests {
         p.health = 17;
         p.food = 15;
         p.xp = 77;
-        p.pick = 2;
-        p.axe = 1;
-        p.shovel = 3;
-        p.sword = 4;
         p.sharpness = 2;
         p.protection = 1;
         p.food_items = 3;
         p.saturation = 430;
         p.exhaustion = 12;
-        p.tool_dur = [120, 50, 200, 1500];
-        p.armor_dur = [160, 0, 220, 0];
-        p.item_dur = [10, 20, 30];
-        p.worn = [crate::armor_item(0, 0), AIR, crate::armor_item(1, 2), AIR];
-        p.offhand = crate::TORCH;
-        p.weapon = crate::TOOL_SWORD;
-        p.spare = [0; ARMOR_KINDS as usize];
-        p.spare[0] = 160;
-        p.inv[crate::DIRT as usize] = 12;
-        p.inv[crate::STONE as usize] = 345;
-        p.inv[crate::TORCH as usize] = 2;
-        p.inv[crate::BOW as usize] = 1;
-        p.inv[crate::FISHING_ROD as usize] = 1;
-        p.inv[crate::FLINT_STEEL as usize] = 1;
-        p.inv[crate::armor_item(0, 0) as usize] = 1;
-        p.hotbar[0] = crate::DIRT;
-        p.hotbar[3] = crate::TORCH;
-        p.hotbar_sel = 3;
-        p.selected = crate::TORCH;
-        p.armor_dur = [160, 0, 220, 0];
-        p.tool_dur = [120, 50, 200, 1500];
-        p.item_dur = [10, 20, 30];
+        use inventory::{ItemStack, ARMOR_SLOTS, INV_SLOTS};
+        p.stock = inventory::SlotInventory::new();
+        p.stock.slots[0] = ItemStack::new(crate::DIRT, 12);
+        p.stock.slots[1] = ItemStack::new(crate::STONE, 64);
+        p.stock.slots[2] = ItemStack::new(crate::STONE, 64);
+        p.stock.slots[3] = ItemStack::new(crate::TORCH, 2);
+        p.stock.slots[4] = ItemStack::new(crate::STONE, 64);
+        p.stock.slots[5] = ItemStack::new(crate::STONE, 64);
+        p.stock.slots[6] = ItemStack::new(crate::STONE, 64);
+        p.stock.slots[7] = ItemStack::new(crate::STONE, 25);
+        p.stock.slots[8] = ItemStack::with_durability(crate::BOW, 1, 300);
+        p.stock.slots[9] = ItemStack::with_durability(crate::FISHING_ROD, 1, 50);
+        p.stock.slots[10] = ItemStack::with_durability(crate::FLINT_STEEL, 1, 40);
+        p.stock.slots[11] = ItemStack::with_durability(crate::armor_item(0, 0), 1, 140);
+        p.stock.slots[12] = ItemStack::with_durability(
+            inventory::tool_item(crate::TOOL_PICK, 2), 1, 120);
+        p.stock.slots[13] = ItemStack::with_durability(
+            inventory::tool_item(crate::TOOL_AXE, 1), 1, 50);
+        p.stock.slots[14] = ItemStack::with_durability(
+            inventory::tool_item(crate::TOOL_SHOVEL, 3), 1, 200);
+        p.stock.slots[15] = ItemStack::with_durability(
+            inventory::tool_item(crate::TOOL_SWORD, 4), 1, 1500);
+        p.stock.slots[16] = ItemStack::new(crate::WOOD, 3);
+        assert!(ARMOR_SLOTS == 4 && INV_SLOTS == 36);
+        p.stock.armor[0] = ItemStack::with_durability(crate::armor_item(0, 0), 1, 160);
+        p.stock.armor[2] = ItemStack::with_durability(crate::armor_item(1, 2), 1, 220);
+        p.stock.offhand = ItemStack::new(crate::TORCH, 1);
+        p.stock.set_selected(3);
+        p.hotbar_sync();
         let mut ws = WorldSave::new(p, -1234567, 11, -9);
         ws.dim = 1;
         ws.dragon_slain = true;
@@ -1288,8 +1264,10 @@ mod tests {
         c.y = 44;
         c.z = -7;
         c.dim = 2;
-        c.inv[crate::DIRT as usize] = 7;
-        c.inv[crate::SIGN as usize] = 2;
+        c.slots[0] = ItemStack::new(crate::DIRT, 7);
+        c.slots[1] = ItemStack::new(crate::SIGN, 2);
+        c.slots[2] = ItemStack::with_durability(
+            inventory::tool_item(crate::TOOL_PICK, 4), 1, 900);
         ws.chests.push(c);
         let mut f = Furnace::blank();
         f.x = 1;
@@ -1336,6 +1314,9 @@ mod tests {
         assert_eq!(inv.slots[0].item, crate::DIRT);
         assert_eq!(inv.slots[0].count, 12);
         assert_eq!(inv.slots[3].item, crate::TORCH);
+        assert_eq!(inv.slots[3].count, 2);
+        assert_eq!(inv.slots[12].item, inventory::tool_item(crate::TOOL_PICK, 2));
+        assert_eq!(inv.slots[12].durability, 120);
         assert_eq!(inv.offhand.item, crate::TORCH);
         assert_eq!(inv.armor[0].item, crate::armor_item(0, 0));
         assert_eq!(inv.armor[0].durability, 160);
@@ -1382,14 +1363,23 @@ mod tests {
         let mut d = deserialize(&b).expect("decode");
         assert_eq!(d.save_seq, 42);
         assert_eq!(d.player.x, ws.player.x);
-        assert_eq!(d.player.inv[crate::DIRT as usize], 12);
-        assert_eq!(d.player.inv[crate::STONE as usize], 345);
-        assert_eq!(d.player.hotbar_sel, 3);
+        assert_eq!(d.player.stock.slots[0].item, crate::DIRT);
+        assert_eq!(d.player.stock.slots[0].count, 12);
+        assert_eq!(d.player.inv_count(crate::STONE), 345);
+        assert_eq!(d.player.inv_count(crate::TORCH), 2);
+        assert_eq!(d.player.stock.selected, 3);
         assert_eq!(d.player.selected, crate::TORCH);
-        assert_eq!(d.player.worn, ws.player.worn);
-        assert_eq!(d.player.offhand, crate::TORCH);
-        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
-        assert_eq!(d.player.spare, ws.player.spare);
+        assert_eq!(d.player.stock.armor, ws.player.stock.armor);
+        assert_eq!(d.player.stock.offhand.item, crate::TORCH);
+        assert_eq!(d.player.stock.offhand.count, 1);
+        assert_eq!(d.player.stock.slots[12].item, inventory::tool_item(crate::TOOL_PICK, 2));
+        assert_eq!(d.player.stock.slots[12].durability, 120);
+        assert_eq!(d.player.stock.slots[15].item, inventory::tool_item(crate::TOOL_SWORD, 4));
+        assert_eq!(d.player.stock.slots[15].durability, 1500);
+        assert_eq!(d.player.stock.slots[8].durability, 300);
+        assert_eq!(d.player.stock.slots[9].durability, 50);
+        assert_eq!(d.player.stock.slots[10].durability, 40);
+        assert_eq!(d.player.stock.slots[11].durability, 140);
         assert_eq!(d.seed, -1234567);
         assert_eq!(d.respawn_bx, 11);
         assert_eq!(d.respawn_bz, -9);
@@ -1402,8 +1392,12 @@ mod tests {
         assert_eq!(d.wolves[1].x, -300);
         assert_eq!(d.weather_flags, 3);
         assert_eq!(d.chests.len(), 1);
-        assert_eq!(d.chests[0].inv[crate::DIRT as usize], 7);
-        assert_eq!(d.chests[0].inv[crate::SIGN as usize], 2);
+        assert_eq!(d.chests[0].slots[0].item, crate::DIRT);
+        assert_eq!(d.chests[0].slots[0].count, 7);
+        assert_eq!(d.chests[0].slots[1].item, crate::SIGN);
+        assert_eq!(d.chests[0].slots[1].count, 2);
+        assert_eq!(d.chests[0].slots[2].item, inventory::tool_item(crate::TOOL_PICK, 4));
+        assert_eq!(d.chests[0].slots[2].durability, 900);
         assert_eq!(d.furnaces.len(), 1);
         assert_eq!(d.furnaces[0].input, crate::IRON_ORE);
         assert_eq!(d.furnaces[0].output, crate::IRON_INGOT);
@@ -1529,20 +1523,33 @@ mod tests {
         assert_eq!(d.player.yaw, 512);
         assert_eq!(d.player.health, 20);
         assert_eq!(d.player.food, 18);
-        assert_eq!(d.player.inv[crate::STONE as usize], 130);
-        assert_eq!(d.player.inv[crate::TORCH as usize], 65);
-        assert_eq!(d.player.inv[crate::DIRT as usize], 3);
-        assert_eq!(d.player.hotbar_sel, 2);
-        assert_eq!(d.player.hotbar[0], crate::STONE);
-        assert_eq!(d.player.hotbar[2], crate::TORCH);
+        assert_eq!(d.player.inv_count(crate::STONE), 130);
+        assert_eq!(d.player.inv_count(crate::TORCH), 65);
+        assert_eq!(d.player.inv_count(crate::STONE), 130);
+        assert_eq!(d.player.stock.offhand.item, crate::DIRT);
+        assert_eq!(d.player.stock.offhand.count, 3);
+        assert_eq!(d.player.stock.selected, 2);
+        assert_eq!(d.player.stock.slots[0].item, crate::STONE);
+        assert_eq!(d.player.stock.slots[2].item, crate::TORCH);
         assert_eq!(d.player.selected, crate::TORCH);
-        assert_eq!(d.player.offhand, crate::DIRT);
-        assert_eq!([d.player.pick, d.player.axe, d.player.shovel, d.player.sword], [2, 1, 3, 4]);
-        assert_eq!(d.player.tool_dur[0], 100);
-        assert_eq!(d.player.worn[0], crate::armor_item(0, 0));
-        assert_eq!(d.player.armor_dur[0], 160);
-        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
-        assert_eq!(d.player.health, 20);
+        for (k, (class, tier)) in [
+            (crate::TOOL_PICK, 2u8),
+            (crate::TOOL_AXE, 1),
+            (crate::TOOL_SHOVEL, 3),
+            (crate::TOOL_SWORD, 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let want = inventory::tool_item(class, tier);
+            let st = d.player.stock.slots.iter().find(|s| s.item == want).copied();
+            assert!(st.is_some(), "migrated tool {class}/{tier} missing");
+            if k == 0 {
+                assert_eq!(st.unwrap().durability, 100);
+            }
+        }
+        assert_eq!(d.player.stock.armor[0].item, crate::armor_item(0, 0));
+        assert_eq!(d.player.stock.armor[0].durability, 160);
         assert_eq!(d.flags, crate::mode::FLAG_CREATIVE);
         assert_eq!(d.dim, 0);
         assert_eq!(d.seed, 0);

@@ -103,7 +103,7 @@ pub fn needs_bench(i: usize) -> bool {
 pub fn can_craft(i: usize, p: &crate::save::Player) -> bool {
     let r = &RECIPES[i];
     for k in 0..r.n_in as usize {
-        if p.inv[r.in_item[k] as usize] < r.in_qty[k] {
+        if p.inv_count(r.in_item[k]) < r.in_qty[k] {
             return false;
         }
     }

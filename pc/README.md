@@ -49,8 +49,9 @@ made on either version can be copied to the other:
   `game/src/save.rs`. Versions 23, 24 and 25 are read (the rolling two-format
   window matches PS1; pre-v23 saves convert through 0.9.1 first, see
   `docs/SAVE-CONVERSION.md`). New saves write the v25 slot-inventory player
-  and 27-slot chest records via the shared `inventory.rs` model; the PC runtime
-  still bridges its count-pool inventory/UI until the full slot UI port lands.
+  and 27-slot chest records via the shared `inventory.rs` model, and the PC
+  runtime uses the same real 36-slot pack, armor slots, off-hand stack, held
+  tools with per-stack durability and 27-slot chests as PS1.
 
 Default card path, in order:
 
@@ -71,11 +72,19 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
 - `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item, `Shift+Q` drop the
   whole held stack, `R` sort the hotbar by name
-- `E` inventory and crafting, `Tab` switch pane in chests/furnaces;
-  `Shift+Enter` moves every stack in the active chest pane (or the whole
-  hotbar into the chest), and inserts a whole matching furnace stack
-- In the inventory: `G` wear best armor, `U` remove armor, `V` cycle weapon,
-  `H` swap off-hand, `R` sort hotbar
+- `E` opens the slot inventory: `Tab` / `Shift+Tab` cycle pages (storage,
+  player, recipe book, plus the sorted creative catalogue tabs in creative),
+  `WASD`/arrows move the slot cursor, `Enter`/`Space` takes/places/swaps a
+  stack, `X` takes half, `T` (or `Shift+Enter`) quick-moves a stack, `Q`
+  drops the carried stack (or closes when empty), `Esc` closes and returns the
+  carry. In chests and furnaces the cursor moves over the chest/furnace and
+  pack grids; `Tab` no longer switches panes.
+- In the inventory: `G` wear best armor, `U` remove armor, `V` select the next
+  tool in the hotbar, `H` swap main hand/off-hand, `R` sort the hotbar; the
+  off-hand torch lights the cave and a placeable off-hand block/torch falls
+  back into the main hand while holding a tool or empty hand.
+- The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
+  `Enter` craft, `Shift+Enter` craft max, `C` filter recipes.
 - `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay,
   `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
 - World list shows mode, world type, difficulty, day, edits, dimension, health
@@ -131,8 +140,9 @@ Implemented on the PC port:
 Not included on PC: the PS1 system-area logo/license screen, the PS1 boot
 intro (Purring Cat Studios logo/audio), the PS1 demo recording/playback and
 continuous attract mode, and optical-drive audio CD playback (the jukebox lists
-the built-in soundtrack only). The inventory screen uses a compact
-recipe-book layout rather than the PS1 controller UI.
+the built-in soundtrack only). The inventory/chest/furnace screens follow the
+PS1 slot layout and grammar, with keyboard controls laid over the same actions
+(a shared frozen layout revision and gamepad input are still pending).
 
 ## Music
 

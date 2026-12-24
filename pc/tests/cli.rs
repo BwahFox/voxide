@@ -45,9 +45,8 @@ fn card_commands_create_list_import_extract_and_validate() {
 
     // Build a valid world payload through the library.
     let mut p = voxide_pc::save::Player::new_at(5 * 64 + 32, 40 * 64, 7 * 64 + 32);
-    p.inv[2] = 33; // dirt
-    p.hotbar[0] = 2;
-    p.full_durability();
+    p.stock.slots[0] = voxide_pc::inventory::ItemStack::new(2, 33); // dirt
+    p.hotbar_sync();
     let mut ws = voxide_pc::save::WorldSave::new(p, 0, 8, 8);
     ws.name = *b"CLI TEST";
     ws.edits.record(0, 5, 39, 7, voxide_pc::STONE);
@@ -103,7 +102,8 @@ fn card_commands_create_list_import_extract_and_validate() {
     assert_eq!(loaded.name, *b"CLI TEST");
     assert_eq!(loaded.edits.len(), 1);
     assert_eq!(loaded.signs.get(2), Some(&b"HELLO CARD"[..]));
-    assert_eq!(loaded.player.inv[2], 33);
+    assert_eq!(loaded.player.stock.slots[0].item, 2);
+    assert_eq!(loaded.player.stock.slots[0].count, 33);
 
     // card import of a raw payload also works and rejects garbage.
     let card2 = dir.join("card2.mcd");

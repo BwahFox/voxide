@@ -50,6 +50,7 @@ pub struct Drop {
     pub vz: i32,
     pub item: u8,
     pub count: u16,
+    pub durability: u16,
     pub age: u16,
     pub delay: u16,
 }
@@ -1128,7 +1129,25 @@ impl Sim {
     }
 
     pub fn spawn_drop(&mut self, x: i32, y: i32, z: i32, item: u8, count: u16, seed: u32) {
-        if item == crate::AIR || self.drops.len() >= MAX_DROPS {
+        self.spawn_stack_drop(
+            x,
+            y,
+            z,
+            crate::inventory::ItemStack::new(item, count.min(255) as u8),
+            seed,
+        );
+    }
+
+    /// Spawn a dropped stack preserving its durability (tools/armor/bow).
+    pub fn spawn_stack_drop(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        st: crate::inventory::ItemStack,
+        seed: u32,
+    ) {
+        if st.is_empty() || self.drops.len() >= MAX_DROPS {
             return;
         }
         let h = seed.wrapping_mul(2_654_435_761);
@@ -1139,8 +1158,9 @@ impl Sim {
             vx: (((h & 255) as i32) - 128) * 12,
             vy: 1800 + ((h >> 8) & 255) as i32,
             vz: ((((h >> 16) & 255) as i32) - 128) * 12,
-            item,
-            count,
+            item: st.item,
+            count: st.count as u16,
+            durability: st.durability,
             age: 0,
             delay: 20,
         });
@@ -1197,8 +1217,8 @@ impl Sim {
                 d.y = ny;
                 d.z = nz;
             }
-            d.vx -= (d.vx >> 4);
-            d.vz -= (d.vz >> 4);
+            d.vx -= d.vx >> 4;
+            d.vz -= d.vz >> 4;
             // Pickup near the player.
             if d.delay == 0 {
                 let dx = (d.x >> 8) - player.x;
@@ -1207,9 +1227,27 @@ impl Sim {
                 if dx.abs() < 64 && dz.abs() < 64 && dy.abs() < 96 {
                     let item = d.item;
                     let count = d.count;
-                    player.inv_give(item, count);
+                    let durability = d.durability;
+                    let st = if durability > 0 {
+                        crate::inventory::ItemStack::with_durability(
+                            item,
+                            count.min(255) as u8,
+                            durability,
+                        )
+                    } else {
+                        crate::inventory::ItemStack::new(item, count.min(255) as u8)
+                    };
+                    let left = player.inv_give_stack(st);
                     player.hotbar_sync();
-                    self.drops.swap_remove(i);
+                    if left.is_empty() {
+                        self.drops.swap_remove(i);
+                        continue;
+                    }
+                    d.item = left.item;
+                    d.count = left.count as u16;
+                    d.durability = left.durability;
+                    d.delay = 20;
+                    i += 1;
                     continue;
                 }
             }

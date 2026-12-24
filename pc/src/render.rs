@@ -1115,6 +1115,7 @@ pub fn render_scene(
     rain: i32,
     thunder: i32,
     flash: i32,
+    held_torch: bool,
 ) {
     let fl = sky_light_weather(day, rain, thunder, flash);
     let dim = world.dim;
@@ -1158,7 +1159,10 @@ pub fn render_scene(
         }
     }
 
-    let lights = collect_lights(world, cam.x, cam.y, cam.z);
+    let mut lights = collect_lights(world, cam.x, cam.y, cam.z);
+    if held_torch && lights.len() < 64 {
+        lights.push((cam.x, cam.y, cam.z, 3));
+    }
     let pcx = floor_div((cam.x * BLOCK as f32) as i32, CW * BLOCK);
     let pcz = floor_div((cam.z * BLOCK as f32) as i32, CW * BLOCK);
     let mut parts = [shape::EMPTY; shape::MAX_PARTS];
