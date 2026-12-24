@@ -164,8 +164,9 @@ fn run_game(
         let mut intro = voxide_pc::intro::Intro::new(&mut game.audio, vol);
         loop {
             let events = sdl.poll_events();
+            let pad = sdl.poll_pad();
             let mut quit = false;
-            let mut skipped = false;
+            let mut skipped = intro.can_skip() && pad.any_pressed();
             for ev in &events {
                 match ev {
                     Event::Quit => quit = true,
@@ -201,7 +202,9 @@ fn run_game(
 
     while !game.quit && !game.exit_to_desktop {
         let events: Vec<Event> = sdl.poll_events();
+        let pad = sdl.poll_pad();
         game.handle_events(&events);
+        game.update_pad(pad);
         if game.quit || game.exit_to_desktop {
             break;
         }

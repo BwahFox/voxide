@@ -10,6 +10,7 @@ pub type SdlRenderer = c_void;
 pub type SdlTexture = c_void;
 pub type MixChunk = c_void;
 pub type MixMusic = c_void;
+pub type SdlGameController = c_void;
 
 #[repr(C)]
 pub struct Rect {
@@ -83,6 +84,55 @@ extern "C" {
     fn SDL_GetTicks() -> u32;
     fn SDL_SetRelativeMouseMode(enabled: i32) -> c_int;
     fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int) -> u32;
+    fn SDL_NumJoysticks() -> c_int;
+    fn SDL_IsGameController(joystick_index: c_int) -> c_int;
+    fn SDL_GameControllerOpen(joystick_index: c_int) -> *mut SdlGameController;
+    fn SDL_GameControllerClose(controller: *mut SdlGameController);
+    fn SDL_GameControllerGetAttached(controller: *mut SdlGameController) -> c_int;
+    fn SDL_GameControllerGetAxis(controller: *mut SdlGameController, axis: c_int) -> i16;
+    fn SDL_GameControllerGetButton(controller: *mut SdlGameController, button: c_int) -> u8;
+}
+
+// SDL_GameController axes/buttons (SDL2 values).
+pub const PAD_AXIS_LEFTX: usize = 0;
+pub const PAD_AXIS_LEFTY: usize = 1;
+pub const PAD_AXIS_RIGHTX: usize = 2;
+pub const PAD_AXIS_RIGHTY: usize = 3;
+pub const PAD_AXIS_TRIGGERLEFT: usize = 4;
+pub const PAD_AXIS_TRIGGERRIGHT: usize = 5;
+pub const PAD_BUTTON_A: usize = 0;
+pub const PAD_BUTTON_B: usize = 1;
+pub const PAD_BUTTON_X: usize = 2;
+pub const PAD_BUTTON_Y: usize = 3;
+pub const PAD_BUTTON_BACK: usize = 4;
+pub const PAD_BUTTON_START: usize = 6;
+pub const PAD_BUTTON_LEFTSTICK: usize = 7;
+pub const PAD_BUTTON_RIGHTSTICK: usize = 8;
+pub const PAD_BUTTON_LEFTSHOULDER: usize = 9;
+pub const PAD_BUTTON_RIGHTSHOULDER: usize = 10;
+pub const PAD_BUTTON_DPAD_UP: usize = 11;
+pub const PAD_BUTTON_DPAD_DOWN: usize = 12;
+pub const PAD_BUTTON_DPAD_LEFT: usize = 13;
+pub const PAD_BUTTON_DPAD_RIGHT: usize = 14;
+
+/// Raw gamepad snapshot polled once per frame.
+#[derive(Copy, Clone, Default)]
+pub struct PadRaw {
+    pub connected: bool,
+    pub axes: [i16; 6],
+    pub buttons: u32,
+}
+
+impl PadRaw {
+    #[inline]
+    pub fn button(&self, b: usize) -> bool {
+        b < 32 && (self.buttons & (1 << b)) != 0
+    }
+    pub fn any_pressed(&self) -> bool {
+        self.buttons != 0
+            || self.axes[PAD_AXIS_TRIGGERLEFT] > 8000
+            || self.axes[PAD_AXIS_TRIGGERRIGHT] > 8000
+    }
 }
 
 #[link(name = "SDL2_mixer")]
@@ -191,6 +241,7 @@ pub struct Sdl {
     pub w: usize,
     pub h: usize,
     pub headless: bool,
+    ctrl: *mut SdlGameController,
 }
 
 unsafe impl Send for Sdl {}
@@ -256,6 +307,16 @@ impl Sdl {
             } else {
                 std::ptr::null_mut()
             };
+            let mut ctrl: *mut SdlGameController = std::ptr::null_mut();
+            let n = SDL_NumJoysticks();
+            for i in 0..n {
+                if SDL_IsGameController(i) != 0 {
+                    ctrl = SDL_GameControllerOpen(i);
+                    if !ctrl.is_null() {
+                        break;
+                    }
+                }
+            }
             Ok(Self {
                 window,
                 renderer,
@@ -263,6 +324,7 @@ impl Sdl {
                 w,
                 h,
                 headless: headless || window.is_null() || renderer.is_null(),
+                ctrl,
             })
         }
     }
@@ -371,11 +433,55 @@ impl Sdl {
     pub fn stop_text_input(&self) {
         unsafe { SDL_StopTextInput() };
     }
+
+    /// Poll the first SDL game controller (hot-plugging one if it appears).
+    pub fn poll_pad(&mut self) -> PadRaw {
+        unsafe {
+            if !self.ctrl.is_null() && SDL_GameControllerGetAttached(self.ctrl) == 0 {
+                SDL_GameControllerClose(self.ctrl);
+                self.ctrl = std::ptr::null_mut();
+            }
+            if self.ctrl.is_null() {
+                let n = SDL_NumJoysticks();
+                for i in 0..n {
+                    if SDL_IsGameController(i) != 0 {
+                        let c = SDL_GameControllerOpen(i);
+                        if !c.is_null() {
+                            self.ctrl = c;
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.ctrl.is_null() {
+                return PadRaw::default();
+            }
+            let mut axes = [0i16; 6];
+            for (i, a) in axes.iter_mut().enumerate() {
+                *a = SDL_GameControllerGetAxis(self.ctrl, i as c_int);
+            }
+            let mut buttons = 0u32;
+            for b in 0..15usize {
+                if SDL_GameControllerGetButton(self.ctrl, b as c_int) != 0 {
+                    buttons |= 1 << b;
+                }
+            }
+            PadRaw {
+                connected: true,
+                axes,
+                buttons,
+            }
+        }
+    }
 }
 
 impl Drop for Sdl {
     fn drop(&mut self) {
         unsafe {
+            if !self.ctrl.is_null() {
+                SDL_GameControllerClose(self.ctrl);
+                self.ctrl = std::ptr::null_mut();
+            }
             if !self.texture.is_null() {
                 SDL_DestroyTexture(self.texture);
             }

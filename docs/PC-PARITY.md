@@ -42,8 +42,9 @@ reimplementation rather than a port:
   continuous attract mode, title attract behavior, some demo/layout
   compatibility rules, optical CD audio. (The Purring Cat boot intro now
   matches PS1.)
-- **Input**: keyboard/mouse only in the README; no PS1-style gamepad path or
-  general stick calibration/parity behavior.
+- **Input**: keyboard/mouse plus an SDL gamepad path with PS1-style semantics,
+  deadzone settings and resting-centre calibration; remaining work is parity
+  polish/remapping rather than a missing path.
 - **Testing**: shared modules are tested, but there is no systematic
   cross-platform replay/state comparison for world/player/mob/inventory state.
 - **Inventory model**: shared `inventory.rs` and the real slot runtime/UI are
@@ -133,8 +134,8 @@ Those must not leak into shared gameplay code.
       title-song-end attract, ATTRACT MODE continuous chain, demo guards and
       disc-removal equivalent (asset/missing-file failure).
 - [ ] `LAYOUT<n>.DAT` frozen revisions loaded by PC for demos exactly as PS1.
-- [ ] Gamepad support with PS1-compatible button semantics, deadzones and
-      DualShock resting-centre calibration.
+- [x] Gamepad support with PS1-compatible button semantics, deadzones and
+      resting-centre calibration (SDL controller polled in `pc/src/sdl.rs`).
 - [ ] Any PS1 feature that is intentionally not portable is listed in the
       documented exceptions section.
 
@@ -168,7 +169,7 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 | Audio/music/jukebox | disc/XA + CD | decoded XA + mixer | shared plan/data | no audio-CD swap |
 | Boot intro | Purring Cat | missing | shared intro assets | add |
 | Demos/attract | VXDM + CD/card | missing | demo format + layout revisions | add + cross-play |
-| Input | DualShock | keyboard/mouse | shared actions | add gamepad |
+| Input | DualShock | keyboard/mouse + SDL gamepad | shared actions | gamepad semantics + resting calibration live |
 | Map editor/CLI | n/a | extra | PC tools | keep compatible |
 
 ## Definition of done for PC

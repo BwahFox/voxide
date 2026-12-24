@@ -196,6 +196,23 @@ pub struct Game {
     pub mouse: [bool; 5],
     pub mouse_dx: i32,
     pub mouse_dy: i32,
+    // gamepad runtime (raw SDL controller -> deadzoned axes + edges)
+    pub pad_connected: bool,
+    pad_cal: Option<[i16; 4]>,
+    pad_move: [f32; 2],
+    pad_look: [f32; 2],
+    pad_attack: bool,
+    pad_attack_prev: bool,
+    pad_use: bool,
+    pad_use_prev: bool,
+    pad_jump: bool,
+    pad_sneak: bool,
+    pad_sprint: bool,
+    pad_pick: bool,
+    pad_pick_prev: bool,
+    pad_buttons: u32,
+    pad_prev_buttons: u32,
+    pad_both_prev: bool,
     // simulation state
     pub xf: f32,
     pub yf: f32,
@@ -307,6 +324,22 @@ impl Game {
             mouse: [false; 5],
             mouse_dx: 0,
             mouse_dy: 0,
+            pad_connected: false,
+            pad_cal: None,
+            pad_move: [0.0; 2],
+            pad_look: [0.0; 2],
+            pad_attack: false,
+            pad_attack_prev: false,
+            pad_use: false,
+            pad_use_prev: false,
+            pad_jump: false,
+            pad_sneak: false,
+            pad_sprint: false,
+            pad_pick: false,
+            pad_pick_prev: false,
+            pad_buttons: 0,
+            pad_prev_buttons: 0,
+            pad_both_prev: false,
             xf: 0.0,
             yf: 0.0,
             zf: 0.0,
@@ -432,6 +465,153 @@ impl Game {
                         self.select_hotbar(ns);
                     }
                 }
+            }
+        }
+    }
+
+    /// Consume one SDL gamepad snapshot: calibrate resting centres, apply the
+    /// settings deadzones and turn button edges into the same semantic actions
+    /// the keyboard/mouse screens already understand.
+    pub fn update_pad(&mut self, raw: crate::sdl::PadRaw) {
+        use crate::sdl::*;
+        if !raw.connected {
+            self.pad_connected = false;
+            self.pad_move = [0.0; 2];
+            self.pad_look = [0.0; 2];
+            self.pad_attack = false;
+            self.pad_use = false;
+            self.pad_jump = false;
+            self.pad_sneak = false;
+            self.pad_sprint = false;
+            self.pad_pick = false;
+            self.pad_buttons = 0;
+            self.pad_prev_buttons = 0;
+            self.pad_both_prev = false;
+            return;
+        }
+        self.pad_connected = true;
+        if self.pad_cal.is_none() {
+            // A worn pad may rest off-centre; capture the first near-rest
+            // sample (within half scale) as its centre, like PS1 demo cancel.
+            let m = raw.axes[..4]
+                .iter()
+                .map(|a| (*a as i32).abs())
+                .max()
+                .unwrap_or(0);
+            if m < 16000 {
+                self.pad_cal = Some([raw.axes[0], raw.axes[1], raw.axes[2], raw.axes[3]]);
+            }
+        }
+        let cal = self.pad_cal.unwrap_or([0; 4]);
+        fn axis_pair(a: i16, b: i16, ca: i16, cb: i16, dz: u8) -> [f32; 2] {
+            let x = ((a as i32 - ca as i32) as f32) * 127.0 / 32768.0;
+            let y = ((b as i32 - cb as i32) as f32) * 127.0 / 32768.0;
+            let mag = (x * x + y * y).sqrt();
+            let d = dz.min(64) as f32;
+            if mag <= d || mag <= 0.001 {
+                return [0.0, 0.0];
+            }
+            let k = ((mag - d) / (127.0 - d).max(1.0)) / mag;
+            [(x * k).clamp(-1.0, 1.0), (y * k).clamp(-1.0, 1.0)]
+        }
+        self.pad_move = axis_pair(
+            raw.axes[PAD_AXIS_LEFTX],
+            raw.axes[PAD_AXIS_LEFTY],
+            cal[0],
+            cal[1],
+            self.settings.move_deadzone,
+        );
+        self.pad_look = axis_pair(
+            raw.axes[PAD_AXIS_RIGHTX],
+            raw.axes[PAD_AXIS_RIGHTY],
+            cal[2],
+            cal[3],
+            self.settings.look_deadzone,
+        );
+        self.pad_attack = raw.axes[PAD_AXIS_TRIGGERRIGHT] > 12000;
+        self.pad_use = raw.axes[PAD_AXIS_TRIGGERLEFT] > 12000;
+        let b = raw.buttons;
+        let pressed = b & !self.pad_prev_buttons;
+        self.pad_prev_buttons = b;
+        self.pad_buttons = b;
+        self.pad_jump = raw.button(PAD_BUTTON_A);
+        self.pad_sneak = raw.button(PAD_BUTTON_B);
+        self.pad_sprint = raw.button(PAD_BUTTON_LEFTSTICK);
+        self.pad_pick = raw.button(PAD_BUTTON_X) || raw.button(PAD_BUTTON_RIGHTSTICK);
+
+        if self.screen == Screen::World {
+            if pressed & (1 << PAD_BUTTON_Y) != 0 {
+                self.on_key(SC_E, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_START) != 0 {
+                self.on_key(SC_ESCAPE, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_BACK) != 0 {
+                self.on_key(SC_Q, false, false);
+            }
+            let l1 = b & (1 << PAD_BUTTON_LEFTSHOULDER) != 0;
+            let r1 = b & (1 << PAD_BUTTON_RIGHTSHOULDER) != 0;
+            let both = l1 && r1;
+            if both && !self.pad_both_prev {
+                self.swap_offhand();
+            } else if pressed & (1 << PAD_BUTTON_LEFTSHOULDER) != 0 {
+                let cur = self.save.player.stock.selected as usize;
+                self.select_hotbar((cur + inventory::HOTBAR_SLOTS - 1) % inventory::HOTBAR_SLOTS);
+            } else if pressed & (1 << PAD_BUTTON_RIGHTSHOULDER) != 0 {
+                let cur = self.save.player.stock.selected as usize;
+                self.select_hotbar((cur + 1) % inventory::HOTBAR_SLOTS);
+            }
+            self.pad_both_prev = both;
+            if pressed & (1 << PAD_BUTTON_LEFTSTICK) != 0
+                && self.settings.game_flags() & (1 << 5) != 0
+            {
+                self.sprint_latched = !self.sprint_latched;
+            }
+        } else {
+            self.pad_both_prev = false;
+            if pressed & (1 << PAD_BUTTON_DPAD_UP) != 0 {
+                self.on_key(SC_UP, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_DPAD_DOWN) != 0 {
+                self.on_key(SC_DOWN, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_DPAD_LEFT) != 0 {
+                self.on_key(SC_LEFT, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_DPAD_RIGHT) != 0 {
+                self.on_key(SC_RIGHT, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_A) != 0 {
+                self.on_key(SC_RETURN, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_B) != 0 {
+                if matches!(
+                    self.screen,
+                    Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
+                ) {
+                    self.on_key(SC_Q, false, false);
+                } else {
+                    self.on_key(SC_ESCAPE, false, false);
+                }
+            }
+            if pressed & (1 << PAD_BUTTON_X) != 0 {
+                self.on_key(SC_X, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_Y) != 0 {
+                self.on_key(SC_T, false, false);
+            }
+            if pressed & (1 << PAD_BUTTON_START) != 0 {
+                if self.screen == Screen::Dead {
+                    self.on_key(SC_RETURN, false, false);
+                } else {
+                    self.on_key(SC_ESCAPE, false, false);
+                }
+            }
+            if pressed & (1 << PAD_BUTTON_LEFTSHOULDER) != 0 {
+                self.on_key(SC_TAB, true, false);
+            }
+            if pressed & (1 << PAD_BUTTON_RIGHTSHOULDER) != 0 {
+                self.on_key(SC_TAB, false, false);
             }
         }
     }
@@ -2561,6 +2741,20 @@ impl Game {
 
     fn tick_world(&mut self) {
         self.game_tick += 1;
+        if self.pad_look[0] != 0.0 || self.pad_look[1] != 0.0 {
+            let pct = self.settings.look_speed_percent as f32 / 100.0;
+            let pct_y = if self.settings.game_bytes[1] == 0 {
+                1.0
+            } else {
+                self.settings.game_bytes[1] as f32 / 100.0
+            };
+            let inv = self.settings.invert_y();
+            let yaw_d = self.pad_look[0] * 16.0 * pct;
+            let pitch_d = self.pad_look[1] * 12.0 * pct_y * if inv { 1.0 } else { -1.0 };
+            let p = &mut self.save.player;
+            p.yaw = (((p.yaw as f32 + yaw_d).rem_euclid(4096.0)) as u16) & 0x0FFF;
+            p.pitch = ((p.pitch as f32 + pitch_d).clamp(-1024.0, 1024.0)) as i16;
+        }
         if !mode::time_locked() {
             self.save.day = self.save.day.wrapping_add(1);
             if self.save.day >= DAY_LEN {
@@ -2576,10 +2770,16 @@ impl Game {
         // --- movement ---
         let yaw_rad = self.save.player.yaw as f32 * std::f32::consts::TAU / 4096.0;
         let (sy, cy) = yaw_rad.sin_cos();
-        let fwd = (self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32;
-        let strafe = (self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32;
+        let fwd = ((self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32
+            - self.pad_move[1])
+            .clamp(-1.0, 1.0);
+        let strafe = ((self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32
+            + self.pad_move[0])
+            .clamp(-1.0, 1.0);
         let flags = self.settings.game_flags();
-        let sneak_held = self.key_held(sdl::SC_LSHIFT) || self.key_held(sdl::SC_RSHIFT);
+        let sneak_held = self.key_held(sdl::SC_LSHIFT)
+            || self.key_held(sdl::SC_RSHIFT)
+            || self.pad_sneak;
         let sneak = if flags & (1 << 6) != 0 {
             self.sneak_latched
         } else {
@@ -2587,7 +2787,9 @@ impl Game {
             sneak_held
         };
         self.save.player.sneaking = sneak && !self.save.player.fly;
-        let ctrl_sprint = self.key_held(sdl::SC_LCTRL) || self.key_held(sdl::SC_RCTRL);
+        let ctrl_sprint = self.key_held(sdl::SC_LCTRL)
+            || self.key_held(sdl::SC_RCTRL)
+            || self.pad_sprint;
         if flags & (1 << 5) == 0 {
             self.sprint_latched = false;
         }
@@ -2704,7 +2906,7 @@ impl Game {
         }
 
         // Vertical movement.
-        let space = self.key_held(SC_SPACE);
+        let space = self.key_held(SC_SPACE) || self.pad_jump;
         let space_press = space && !self.jump_was_down;
         // Creative fly: double-tap jump, like the PS1 game's double-tap Cross.
         if mode::creative() && space_press {
@@ -2778,7 +2980,8 @@ impl Game {
                 4.5 * BLOCK as f32,
             )
             .unwrap_or(Pick::NONE);
-        let middle_pressed = self.mouse[2] && !self.mouse_prev[2];
+        let middle_pressed =
+            (self.mouse[2] && !self.mouse_prev[2]) || (self.pad_pick && !self.pad_pick_prev);
         if middle_pressed {
             self.pick_block();
         }
@@ -2800,9 +3003,13 @@ impl Game {
             dzq,
             (4.5 * BLOCK as f32) as i32,
         );
-        let left_pressed = self.mouse[1] && !self.mouse_prev[1];
-        let right_pressed = self.mouse[3] && !self.mouse_prev[3];
-        let right_down = self.mouse[3];
+        let attack_down = self.mouse[1] || self.pad_attack;
+        let left_pressed =
+            (self.mouse[1] && !self.mouse_prev[1]) || (self.pad_attack && !self.pad_attack_prev);
+        let use_down = self.mouse[3] || self.pad_use;
+        let right_pressed =
+            (self.mouse[3] && !self.mouse_prev[3]) || (self.pad_use && !self.pad_use_prev);
+        let right_down = use_down;
         self.save.player.attack_t = self.save.player.attack_t.saturating_add(1);
         if self.bow_kick > 0 {
             self.bow_kick -= 1;
@@ -2867,7 +3074,7 @@ impl Game {
         if self.place_cool > 0 {
             self.place_cool -= 1;
         }
-        if self.mouse[1] && mob_target.is_none() && self.pick.hit && self.mine_cool == 0 {
+        if attack_down && mob_target.is_none() && self.pick.hit && self.mine_cool == 0 {
             self.tick_mining();
         } else {
             self.mine_progress = 0;
@@ -2949,6 +3156,9 @@ impl Game {
         }
         self.drain_sounds();
         self.mouse_prev = self.mouse;
+        self.pad_attack_prev = self.pad_attack;
+        self.pad_use_prev = self.pad_use;
+        self.pad_pick_prev = self.pad_pick;
     }
 
     fn apply_vertical(&mut self) {
@@ -3352,7 +3562,7 @@ impl Game {
             dzq,
             (4.5 * BLOCK as f32) as i32,
         );
-        if self.mouse[3] && !self.mouse_prev[3] {
+        if (self.mouse[3] && !self.mouse_prev[3]) || (self.pad_use && !self.pad_use_prev) {
             if let Some(t) = mob_target {
                 let item = self.held_item();
                 let wheat = self.inv_count(crate::WHEAT_ITEM);
@@ -6459,6 +6669,54 @@ mod tests {
         assert!(g.world.aabb_collides(x, base, z));
         assert!(g.world.aabb_collides(x, base + 100, z));
         assert!(!g.world.aabb_collides(x, base + 2 * BLOCK + 1, z));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_gamepad_calibrates_resting_centre_and_maps_buttons() {
+        use crate::sdl::{PadRaw, PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_DPAD_DOWN};
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("pad");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.settings.move_deadzone = 60;
+        g.settings.look_deadzone = 60;
+        // Rest 52 counts off-centre on the left stick: first near-rest sample
+        // becomes the calibrated centre, so it reads as no movement.
+        let rest = 52i16 * 258;
+        let raw = PadRaw {
+            connected: true,
+            axes: [rest, 0, 0, 0, 0, 0],
+            buttons: 0,
+        };
+        g.update_pad(raw);
+        assert!(g.pad_connected);
+        assert_eq!(g.pad_move, [0.0, 0.0]);
+        // Still inside the 60-count deadzone after calibration.
+        let raw_in = PadRaw {
+            axes: [rest + 50 * 258, 0, 0, 0, 0, 0],
+            ..raw
+        };
+        g.update_pad(raw_in);
+        assert_eq!(g.pad_move, [0.0, 0.0]);
+        // Above the deadzone produces movement.
+        let raw_push = PadRaw {
+            axes: [rest + 70 * 258, 0, 0, 0, 0, 0],
+            ..raw
+        };
+        g.update_pad(raw_push);
+        assert!(g.pad_move[0] > 0.05);
+        // A button maps to Cross/Enter in the title menu (opens PLAY GAME's
+        // new-world screen); B backs out.
+        g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_A, ..raw });
+        assert_eq!(g.screen, Screen::NewWorld);
+        g.update_pad(PadRaw { buttons: 0, ..raw });
+        g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_B, ..raw });
+        assert_eq!(g.screen, Screen::Title);
+        // D-pad down moves the title cursor.
+        g.update_pad(PadRaw { buttons: 0, ..raw });
+        let before = g.menu_sel;
+        g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_DPAD_DOWN, ..raw });
+        assert_eq!(g.menu_sel, (before + 1) % 6);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
