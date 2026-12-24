@@ -59,6 +59,7 @@ mod intro;
 )))]
 mod introdata;
 mod layout;
+mod legacy;
 mod layoutfile;
 mod light;
 mod loading;
@@ -830,6 +831,10 @@ fn wear_tool(_p: &mut Player, class: u8, uses: u16) {
     if crate::mode::creative() || class == TOOL_NONE {
         return;
     }
+    if legacy::active() {
+        legacy::wear_tool(class, uses);
+        return;
+    }
     let item = held_item();
     let Some((c, _tier)) = inventory::tool_item_info(item) else {
         return;
@@ -1078,8 +1083,8 @@ const PICK_RANGE: i32 = BLOCK * 9 / 2; // 4.5-block block reach (Java survival)
 /// Melee and feeding reach: 3 blocks, Java's entity_interaction_range
 /// (minecraft.wiki/w/Attribute).
 const ENTITY_REACH: i32 = 3 * BLOCK;
-const MOVE_DEADZONE: i16 = 18;
-const LOOK_DEADZONE: i16 = 12;
+const MOVE_DEADZONE: i16 = 60;
+const LOOK_DEADZONE: i16 = 60;
 // Live settings, tweakable from either SETTINGS card and persisted in their
 // own normal memory-card file (separate from the world save).
 static mut SET_MOVE_DZ: i16 = MOVE_DEADZONE;
@@ -3582,15 +3587,27 @@ fn main() {
                     player.attack_t = 0; // switching items restarts the attack cooldown
                 }
                 if pad.pressed_since(previous, button::R1) {
-                    let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
-                    unsafe { STOCK.set_selected(next) };
-                    player.selected = held_item();
+                    if legacy::active() {
+                        legacy::step_hotbar(1);
+                        legacy::sync_stock();
+                        legacy::sync_player(&mut player);
+                    } else {
+                        let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
+                        unsafe { STOCK.set_selected(next) };
+                        player.selected = held_item();
+                    }
                     sfx::blip();
                 }
                 if pad.pressed_since(previous, button::L1) {
-                    let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
-                    unsafe { STOCK.set_selected(prev) };
-                    player.selected = held_item();
+                    if legacy::active() {
+                        legacy::step_hotbar(-1);
+                        legacy::sync_stock();
+                        legacy::sync_player(&mut player);
+                    } else {
+                        let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
+                        unsafe { STOCK.set_selected(prev) };
+                        player.selected = held_item();
+                    }
                     sfx::blip();
                 }
                 // L1 and R1 together (one pressed with the other held) swap the
@@ -3600,7 +3617,11 @@ fn main() {
                 if (pad.pressed_since(previous, l) && pad.is_held(r))
                     || (pad.pressed_since(previous, r) && pad.is_held(l))
                 {
-                    equip::swap_hands(&mut player);
+                    if legacy::active() {
+                        legacy::swap_hands(&mut player);
+                    } else {
+                        equip::swap_hands(&mut player);
+                    }
                 }
             }
             // Java pauses a single-player world only for the pause menu (OPTIONS
@@ -4686,6 +4707,7 @@ fn reset_session() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_runtime_state() {
+    legacy::reset();
     unsafe {
         WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
@@ -5234,6 +5256,8 @@ fn load_shared_settings() {
         unsafe {
             SETTINGS_PROFILE.game_bytes[0] = UI_SAFE_DEFAULT;
             SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, true);
+            SETTINGS_PROFILE.move_deadzone = MOVE_DEADZONE as u8;
+            SETTINGS_PROFILE.look_deadzone = LOOK_DEADZONE as u8;
         }
     }
     unsafe {
@@ -6534,6 +6558,9 @@ fn restore_world_state(
     dim: u8,
     meta: &save::WorldMeta,
 ) {
+    if !legacy::loading() {
+        legacy::reset();
+    }
     mode::apply_flags(meta.flags);
     player.fly = false;
     player.fly_tap = 0;
@@ -15352,6 +15379,9 @@ pub(crate) fn held_stack() -> inventory::ItemStack {
 }
 
 pub(crate) fn held_item() -> u8 {
+    if legacy::active() {
+        return legacy::held_item();
+    }
     held_stack().item
 }
 
@@ -15360,6 +15390,9 @@ pub(crate) fn held_tool() -> (u8, u8) {
 }
 
 pub(crate) fn inv_count(item: u8) -> u16 {
+    if legacy::active() {
+        return legacy::inv_count(item);
+    }
     unsafe { STOCK.count_item(item) }
 }
 
@@ -15382,6 +15415,10 @@ pub(crate) fn has_tool(class: u8) -> bool {
 /// matching stacks then empty hotbar/storage slots. Anything that does not fit
 /// in a full pack is dropped on the ground at the player instead of vanishing.
 fn inv_give(item: u8, n: u16) {
+    if legacy::active() {
+        legacy::inv_give(item, n);
+        return;
+    }
     if n == 0 {
         return;
     }
@@ -15412,6 +15449,10 @@ fn inv_give(item: u8, n: u16) {
 
 /// Add a dropped stack (with durability) to the inventory; returns leftover.
 fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
+    if legacy::active() {
+        legacy::inv_give(item, n);
+        return 0;
+    }
     let item = normalize_item(item);
     if item == AIR || !inventory::is_valid_item(item) {
         return n;
@@ -15462,12 +15503,20 @@ fn hotbar_add(_item: u8) {}
 /// Once per frame: keep the cached selected item kind in sync with the real
 /// selected hotbar stack.
 fn hotbar_sync(player: &mut Player) {
+    if legacy::active() {
+        legacy::sync_stock();
+        legacy::sync_player(player);
+        return;
+    }
     player.selected = held_item();
 }
 
 fn hotbar_sync_sync_kind() {}
 
 fn inv_take(block: u8) -> bool {
+    if legacy::active() {
+        return legacy::inv_take(block);
+    }
     if crate::mode::creative() {
         return true;
     }
@@ -15772,6 +15821,9 @@ const TOOL_SPEED: [i32; 5] = [1, 2, 4, 6, 8];
 /// obsidian diamond); a snow block needs a shovel. Everything else harvests
 /// by hand.
 fn can_harvest(_p: &Player, block: u8) -> bool {
+    if legacy::active() {
+        return legacy::can_harvest(block);
+    }
     let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
@@ -15886,6 +15938,9 @@ fn tool_for(block: u8) -> u8 {
 
 /// The player's tier in one tool class.
 fn tool_tier(_p: &Player, class: u8) -> u8 {
+    if legacy::active() {
+        return legacy::tool_tier(class);
+    }
     let (c, tier) = held_tool();
     if c == class {
         tier

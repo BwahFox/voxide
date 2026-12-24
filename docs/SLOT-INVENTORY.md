@@ -327,11 +327,12 @@ tables, not the underlying inventory mechanics. Before changing playback:
       old hotbar and up-to-36-slot storage; overflow is dropped because the old
       count pool could hold every kind at once. Survival count pools migrate to
       36 slots deterministically (hotbar first, then ascending item id).
-- [ ] A full legacy count-based inventory-screen playback path for pre-v25
-      demos is intentionally not carried (RAM/code budget); old demos that
-      opened that screen may replay differently. Re-record/refresh the attract
-      pack on the slot UI in 0.13, and document this limitation for card demos
-      in release/README notes.
+- [x] Legacy pre-v25 demo playback path: `game/src/legacy.rs` is activated
+      only while loading a v23/v24 demo snapshot. It restores the old
+      count-per-kind inventory, global tool tiers, armor/off-hand/weapon stats
+      and the old tabbed inventory screen input/draw rules, so old attract/card
+      demos (including Sun Pyramid) replay their recorded actions while normal
+      play and new recordings use the real slot model.
 - [ ] Demo snapshots are VOXS payloads; old snapshots load via migration. Check
       whether migrating a demo's starting snapshot changes any replay-relevant
       state (item counts/tools/durability must match). Creative hotbar/selected

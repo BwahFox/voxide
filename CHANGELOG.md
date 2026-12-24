@@ -4,7 +4,8 @@
 
 - Slot inventory overhaul on `exp/slot-inventory`: 36 real stacks (+ hotbar), 4 armor slots, real off-hand stack with torch light and L2 fallback placement, per-stack tool/armor durability, held-item tools, 27-slot chests, slot UI, VOXS v25 with v23/v24 migration, and shared `inventory.rs` model. Old creative demo snapshots migrate to the virtual catalogue with their hotbar/stacks preserved up to the 36-slot cap.
 - Foliage on top of a broken block (tall grass, flowers, saplings) now pops off automatically; tall grass still rolls its 1-in-8 seed drop. Generated meadow foliage density was reduced from 32% to about 12% of grass columns so clearing land leaves fewer AIR edits.
-- PC save format follows VOXS v25 (byte-compatible layout, v24/v23 migration, shared slot records) and PC matches the lighter meadow foliage and foliage pop-off behavior; the PC slot UI/runtime is still being ported.
+- Old pre-v25 demos replay through the `legacy.rs` compatibility path (old count inventory, global tools and old tabbed inventory screen) so the 0.9.x attract/card demos stay in sync; new recordings use the slot inventory. Circle drops the carried stack in the inventory, death unequips armor with overflow dropped, and any full-inventory overflow drops on the ground instead of vanishing. Default stick deadzones are now 60 for both move and look.
+- PC save format follows VOXS v25 (byte-compatible layout, v24/v23 migration, shared slot records) and PC matches the lighter meadow foliage, foliage pop-off behavior and default deadzones; the PC slot UI/runtime is still being ported.
 
 ## 0.9.1 | 2026-12-23
 

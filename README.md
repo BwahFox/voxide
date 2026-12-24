@@ -561,6 +561,6 @@ disc-aware jukebox; saves now use format v20 (older saves still load).
 title splashes with a travelling wave; title music starts immediately; the
 first world piece waits the standard 10–20 minutes; saved edits that match
 regenerated terrain are pruned when chunks reload; fluids no longer overwrite
-solid blocks sideways; stick deadzones can reach 60 for older controllers.
+solid blocks sideways; both stick deadzones default to 60 for older controllers.
 
 See the [changelog](CHANGELOG.md) for the full history.

@@ -16,7 +16,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 18
+value = 60
 
 # PLAY -> CREDIT -> SETTINGS by wrapping upward twice: the OPTIONS page. STICK
 # SETTINGS is two rows down; MOVE DEADZONE is three below its first row.
@@ -59,7 +59,7 @@ press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["right"]
+press = ["left"]
 hold = 4
 wait = 12
 [[step]]
@@ -70,7 +70,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 20
+value = 58
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
@@ -327,7 +327,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 20
+value = 58
 [[step]]
 card = { action = "snapshot" }
 # Compare this receipt with the pre-reboot Save receipt. The gate's
@@ -371,7 +371,7 @@ press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["right"]
+press = ["left"]
 hold = 4
 wait = 12
 [[step.assert]]
@@ -379,7 +379,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 22
+value = 56
 [[step]]
 press = ["circle"]
 hold = 4
@@ -440,6 +440,6 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 22
+value = 56
 [[step]]
 card = { action = "snapshot" }

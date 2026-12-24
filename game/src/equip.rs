@@ -53,6 +53,9 @@ fn weapon_index(class: u8) -> usize {
 /// else the bare fist.
 #[optimize(size)]
 pub fn weapon_of(_p: &Player) -> (u8, u8) {
+    if crate::legacy::active() {
+        return crate::legacy::weapon_of();
+    }
     let (class, tier) = held_tool();
     if class == TOOL_SWORD || class == TOOL_AXE || class == TOOL_PICK || class == TOOL_SHOVEL {
         (class, tier)

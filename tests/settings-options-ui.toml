@@ -16,7 +16,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 18
+value = 60
 
 # PLAY -> CREDIT -> SETTINGS by wrapping upward twice; STICK SETTINGS, MOVE DEADZONE.
 [[step]]
@@ -58,7 +58,7 @@ press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["right"]
+press = ["left"]
 hold = 4
 wait = 12
 [[step]]
@@ -69,7 +69,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 20
+value = 58
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"

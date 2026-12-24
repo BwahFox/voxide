@@ -645,6 +645,7 @@ pub(crate) fn apply_audio_at(frame: u32) {
 // ---- Shared snapshot restore ----------------------------------------------
 
 fn reset_transient() {
+    crate::legacy::reset();
     mob::reset_session();
     tnt::reset_session();
     world::reset_session();
@@ -1222,7 +1223,10 @@ fn finish_demo_load(
             return Err(LoadFailure::BadDemo);
         }
     }
-    if restore_snapshot(player, day, fb, font, &buf[snap_at..snap_end], kind).is_err() {
+    crate::legacy::begin_load();
+    let restored = restore_snapshot(player, day, fb, font, &buf[snap_at..snap_end], kind);
+    crate::legacy::end_load();
+    if restored.is_err() {
         crate::layout::reset();
         return Err(LoadFailure::BadDemo);
     }

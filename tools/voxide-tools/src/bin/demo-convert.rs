@@ -375,8 +375,8 @@ fn convert_card(path: &std::path::Path, move_dz: i16, look_dz: i16) -> Result<()
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let mut move_dz: i16 = 18;
-    let mut look_dz: i16 = 12;
+    let mut move_dz: i16 = 60;
+    let mut look_dz: i16 = 60;
     let mut files = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
