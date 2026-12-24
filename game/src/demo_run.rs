@@ -1098,6 +1098,13 @@ pub(crate) enum AttractDemo {
 /// song cannot pick the very same demo). Card slots use ids 0x100.. and CD
 /// indices 0.. so the two pools cannot collide; 0xFFFF_FFFF means none yet.
 static mut LAST_ATTRACT: u32 = 0xFFFF_FFFF;
+/// Persistent xorshift state for the attract picker. The old seed was
+/// `frame * odd ^ vblank_count`, but frame and the 60 Hz vblank counter are
+/// both clock-derived, so on real hardware the modulo landed in a short cycle
+/// (playing the CD demos in order and then alternating between two forever).
+/// Keep a real PRNG state instead; seed it once from the caller's entropy and
+/// advance it once per pick so picks do not depend on frame pacing.
+static mut ATTRACT_RNG: u32 = 0;
 
 fn attract_id(d: AttractDemo) -> u32 {
     match d {
@@ -1117,6 +1124,28 @@ fn note_attract(d: AttractDemo) {
 /// `DEMO<n>.VXD` files when the game disc is in the drive. The demo played
 /// last is excluded when another choice exists. Returns None when there is no
 /// playable demo.
+#[inline(never)]
+#[optimize(size)]
+fn attract_rand(seed: u32) -> u32 {
+    unsafe {
+        let mut s = ATTRACT_RNG;
+        if s == 0 {
+            s = seed ^ 0x9E37_79B9;
+            if s == 0 {
+                s = 0x1234_5678;
+            }
+        }
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        if s == 0 {
+            s = 0x1234_5678;
+        }
+        ATTRACT_RNG = s;
+        s
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
@@ -1168,7 +1197,7 @@ pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
         }
     }
     let pool = if skip != usize::MAX { total - 1 } else { total };
-    let mut pick = (seed as usize) % pool;
+    let mut pick = (attract_rand(seed) as usize) % pool;
     if skip != usize::MAX && pick >= skip {
         pick += 1;
     }
