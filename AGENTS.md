@@ -56,9 +56,15 @@ changes, then read the document that owns the area you are changing.
      not add it.
 
 3. **Keep save format compatibility.**
-   - Current world format is VOXS **v24** (`game/src/save.rs` and
-     `pc/src/save.rs` must stay byte-compatible). Older versions 1..=23 (except
-     the unreleased 14/15) must still load.
+   - Current world format on `main` is VOXS **v24** (`game/src/save.rs` and
+     `pc/src/save.rs` must stay byte-compatible); 0.9.x still reads 1..=24
+     except unreleased 14/15.
+   - From **v25** onward (slot inventory), keep a rolling window of the current
+     format plus the **previous two formats** only (v25 reads v24 and v23) and
+     convert them on load; older saves go through `docs/SAVE-CONVERSION.md`
+     (convert in an older build first). Old builds do not need to read newer
+     saves. Drop pre-v23 reader code when v25 lands to save code/RAM rather
+     than carrying every historical reader forever.
    - World files: `BESLES-00000VOXIDE01..99`, title `VOXIDE DELUXE`.
      Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`. Card image:
      raw 128 KiB `.mcd`/`.mcr` using the standard PS1 filesystem.
@@ -302,11 +308,11 @@ logo and the PS1 boot intro are intentionally absent on PC.
 ### Save-format changes
 
 - Change PS1 (`game/src/save.rs`) and PC (`pc/src/save.rs`) serializers
-  together; bump `VERSION` only when the layout changes and keep old versions
-  readable.
+  together; bump `VERSION` only when the layout changes and keep the rolling
+  previous-two-formats window readable (from v25 onward; see `docs/SAVE-CONVERSION.md`).
 - Add/extend host tests (`tools/host-tests/tests/...`) and PC tests
-  (`pc/src/save.rs`), including round-trips and old-version fixtures where
-  relevant.
+  (`pc/src/save.rs`), including round-trips and fixtures for every format in
+  the supported window.
 - Remember card-space preflight and chunk protection flags.
 
 ### PC port feature work

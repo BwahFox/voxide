@@ -220,12 +220,16 @@ Minecraft-like fallback behavior:
 
 ## Save format v25 and migration
 
-Bump `VOXS` layout to v25; keep all old versions 1..24 readable (except
-unreleased 14/15 as before) and convert them into the v25 model on load. New
-builds must read and migrate old saves; old builds do **not** need to read new
-v25 saves (one-version-apart forward incompatibility is expected and fine).
-Change `game/src/save.rs` and `pc/src/save.rs` together; card filenames/titles/
-settings stay compatible.
+Bump `VOXS` layout to v25. From v25 onward use a **rolling compatibility
+window of the previous two formats**: the v25 build reads and converts v24 and
+v23 (plus v25 itself) into the new model, and drops the old v1..v22 readers to
+save code/RAM. Older saves are converted by loading and re-saving them in an
+older compatible build first (for example 0.9.1 reads v1..v24 and writes v24);
+see the conversion guide (`docs/SAVE-CONVERSION.md`). Old builds do **not**
+need to read new v25 saves (one-version-apart forward incompatibility is
+expected and fine). Change `game/src/save.rs` and `pc/src/save.rs` together;
+card filenames/titles/settings stay compatible. The 0.9.x demo files embed v24
+snapshots, so they stay inside the rolling two-format window.
 
 v25 payload:
 
@@ -247,7 +251,8 @@ v25 payload:
   kind-count table. Exact constants and payload bounds are finalized when
   `save.rs` changes.
 
-Migration v1..v24 -> in-memory v25 model:
+Migration v23/v24 -> in-memory v25 model (v1..v22 go through the older-build
+conversion guide first):
 
 1. Expand old count-per-kind inventory into 36 slots (stack sizes up to 64;
    keep selected/hotbar order first, then remaining kinds into main storage).
@@ -304,7 +309,8 @@ tables, not the underlying inventory mechanics. Before changing playback:
    stack/durability/merge/sort helpers; host tests in `tools/host-tests` and PC
    tests.
 2. **Save v25 + migration**: PS1 and PC serializers/readers together; fixtures
-   for old versions and round-trip; save-inspect/vacuum updates.
+   for v23/v24 migration and v25 round-trip; drop pre-v23 reader code to
+   reclaim RAM; create `docs/SAVE-CONVERSION.md` and update save-inspect/vacuum.
 3. **Core gameplay**: held tool mining/combat, armor slots, durability on
    stacks, drops/pickup, crafting outputs into slots, off-hand fallback/light.
 4. **UI**: 36-slot grid/hotbar, armor/off-hand/2x2 craft page, chest 27-slot
