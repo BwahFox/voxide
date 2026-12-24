@@ -3163,8 +3163,9 @@ fn main() {
             let state = poll_pad();
             telemetry::stage_end(49);
             let mut pad = state.buttons;
-            let mut lstick = state.sticks.left_centered();
-            let mut rstick = state.sticks.right_centered();
+            let (live_l, live_r) = live_sticks(&state);
+            let mut lstick = live_l;
+            let mut rstick = live_r;
             let mut rec_state: Option<demo::FrameState> = None;
             if demo_run::playing() {
                 // Any real pad input instantly cancels playback; gameplay
@@ -3192,8 +3193,8 @@ fn main() {
                 // Map live sticks through the deadzones into the canonical
                 // direction/speed codec, then feed gameplay the decoded
                 // result so recording and playback see identical input.
-                let l = state.sticks.left_centered();
-                let r = state.sticks.right_centered();
+                let l = lstick;
+                let r = rstick;
                 let st = demo::FrameState::from_raw_sticks(
                     pad.bits(),
                     l.0,
@@ -4688,6 +4689,10 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
+    unsafe {
+        LIVE_STICK_CENTER = [128; 4];
+        LIVE_STICK_CENTER_VALID = false;
+    }
     demo_run::reset_session();
     save::set_world(newworld::DEFAULT_REGIONS);
     mode::reset();
@@ -5669,6 +5674,46 @@ static mut PADS: Controllers = Controllers::new();
 
 /// Poll port 1 once. The first poll of a pad runs the analog handshake, so the boot
 /// calls it once before interrupts are on.
+/// Live gameplay resting-stick centre, captured once per session from the
+/// first near-centre DualShock poll. A worn pad that rests off-centre then
+/// reads as neutral before the deadzone, without changing old demo playback.
+static mut LIVE_STICK_CENTER: [u8; 4] = [128; 4];
+static mut LIVE_STICK_CENTER_VALID: bool = false;
+
+/// Left/right stick as signed counts from the session's captured rest centre.
+#[inline(never)]
+#[optimize(size)]
+fn live_sticks(state: &PadState) -> ((i16, i16), (i16, i16)) {
+    if !state.mode.has_sticks() {
+        return ((0, 0), (0, 0));
+    }
+    let s = state.sticks;
+    unsafe {
+        if !LIVE_STICK_CENTER_VALID {
+            // Wait for a near-rest sample so a stick held at boot is not
+            // baked in as the centre; 96 counts covers worn pads.
+            let rest = |v: u8| (v as i32 - 128).abs() <= 96;
+            if rest(s.left_x) && rest(s.left_y) && rest(s.right_x) && rest(s.right_y) {
+                LIVE_STICK_CENTER = [s.left_x, s.left_y, s.right_x, s.right_y];
+                LIVE_STICK_CENTER_VALID = true;
+            } else {
+                return ((0, 0), (0, 0));
+            }
+        }
+        let c = LIVE_STICK_CENTER;
+        (
+            (
+                s.left_x as i16 - c[0] as i16,
+                s.left_y as i16 - c[1] as i16,
+            ),
+            (
+                s.right_x as i16 - c[2] as i16,
+                s.right_y as i16 - c[3] as i16,
+            ),
+        )
+    }
+}
+
 fn read_pad() -> PadState {
     // SAFETY: the one reader of the controller port, as the one GPU owner below.
     let mut port = unsafe { ControllerPort::steal() };
