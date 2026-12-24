@@ -115,6 +115,33 @@ fn encode_decode_held_changed_and_tail_frames() {
 }
 
 #[test]
+fn raw_axis_profile_round_trips_exact_signed_vectors() {
+    // PROFILE_RAW_AXES carries signed deadzone-scaled axes in the same four
+    // stick bytes as the semantic codec; exact values survive the event codec.
+    let states = [
+        FrameState::NEUTRAL,
+        FrameState::from_scaled_axes(0, -127, 127, 0, -3, 1),
+        FrameState::from_scaled_axes(0, -127, 127, 0, -3, 1),
+        FrameState::from_scaled_axes(0x0100, 1, -81, 99, 127, 2),
+        FrameState::from_scaled_axes(0, 0, 0, 0, 0, 1),
+    ];
+    let (events, sim) = encode_frames(&states);
+    let ticks: u32 = states.iter().map(|s| s.sim_n as u32).sum();
+    // Semantic validation rejects negative speed bytes; raw mode accepts them.
+    assert!(!validate_stream(&events, &sim, states.len() as u32, ticks));
+    assert!(validate_stream_mode(&events, &sim, states.len() as u32, ticks, true));
+    let mut dec = Decoder::new_mode(states.len() as u32, ticks, true);
+    let mut out = Vec::new();
+    while let DecodeStep::Frame(st) = dec.next_frame(&events, &sim) {
+        out.push(st);
+    }
+    assert_eq!(dec.next_frame(&events, &sim), DecodeStep::End);
+    assert_eq!(out, states);
+    assert_eq!(out[1].raw_axis_vectors(), ((-127, 127), (0, -3)));
+    assert_eq!(out[3].raw_axis_vectors(), ((1, -81), (99, 127)));
+}
+
+#[test]
 fn encoder_rejects_without_partial_write_when_full() {
     let mut out = [0u8; 4];
     let mut enc = Encoder::new();

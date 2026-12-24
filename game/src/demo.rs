@@ -35,9 +35,17 @@ pub const PROFILE_SPRINT_TOGGLE: u8 = 1 << 1;
 pub const PROFILE_SNEAK_TOGGLE: u8 = 1 << 2;
 /// Profile flag: walk view bobbing is enabled.
 pub const PROFILE_BOBBING: u8 = 1 << 3;
+/// Profile flag: the four stick bytes are already deadzone-scaled signed axes
+/// (`left_x, left_y, right_x, right_y` as i8), not semantic dir/speed pairs.
+/// Used by `demo-convert` for legacy v1 recordings so their exact integer
+/// stick vectors replay with no semantic rounding drift.
+pub const PROFILE_RAW_AXES: u8 = 1 << 4;
 /// All profile flag bits this format knows.
-pub const PROFILE_FLAGS_KNOWN: u8 =
-    PROFILE_INVERT_Y | PROFILE_SPRINT_TOGGLE | PROFILE_SNEAK_TOGGLE | PROFILE_BOBBING;
+pub const PROFILE_FLAGS_KNOWN: u8 = PROFILE_INVERT_Y
+    | PROFILE_SPRINT_TOGGLE
+    | PROFILE_SNEAK_TOGGLE
+    | PROFILE_BOBBING
+    | PROFILE_RAW_AXES;
 /// Fixed reserve for the jukebox command table.
 pub const AUDIO_CAP: usize = 256;
 /// One jukebox command record.
@@ -297,7 +305,13 @@ pub fn parse_file(buf: &[u8]) -> Option<Header> {
     let events = &body[..input_end];
     let sim = &body[input_end..sim_end];
     let audio = &body[sim_end..audio_end];
-    if !validate_stream(events, sim, h.frame_count, h.sim_ticks) {
+    if !validate_stream_mode(
+        events,
+        sim,
+        h.frame_count,
+        h.sim_ticks,
+        h.profile_flags & PROFILE_RAW_AXES != 0,
+    ) {
         return None;
     }
     if !validate_audio(audio, h.frame_count) {
@@ -382,6 +396,32 @@ impl FrameState {
         (
             decode_stick(self.sticks[0], self.sticks[1]),
             decode_stick(self.sticks[2], self.sticks[3]),
+        )
+    }
+
+    /// Build a frame for `PROFILE_RAW_AXES`: the four bytes are already
+    /// deadzone-scaled signed axes, clamped to -127..=127.
+    pub fn from_scaled_axes(
+        buttons: u16,
+        left_x: i16,
+        left_y: i16,
+        right_x: i16,
+        right_y: i16,
+        sim_n: u32,
+    ) -> FrameState {
+        let b = |v: i16| if v < -127 { -127i8 } else if v > 127 { 127i8 } else { v as i8 };
+        FrameState {
+            buttons,
+            sticks: [b(left_x) as u8, b(left_y) as u8, b(right_x) as u8, b(right_y) as u8],
+            sim_n: if sim_n > u8::MAX as u32 { u8::MAX } else { sim_n as u8 },
+        }
+    }
+
+    /// Exact signed axes for a `PROFILE_RAW_AXES` frame.
+    pub fn raw_axis_vectors(&self) -> ((i16, i16), (i16, i16)) {
+        (
+            (self.sticks[0] as i8 as i16, self.sticks[1] as i8 as i16),
+            (self.sticks[2] as i8 as i16, self.sticks[3] as i8 as i16),
         )
     }
 }
@@ -749,11 +789,16 @@ pub struct Decoder {
     pub ticks_done: u32,
     pub frame_count: u32,
     pub sim_ticks_total: u32,
+    pub raw_axes: bool,
     pub failed: bool,
 }
 
 impl Decoder {
     pub const fn new(frame_count: u32, sim_ticks_total: u32) -> Self {
+        Self::new_mode(frame_count, sim_ticks_total, false)
+    }
+
+    pub const fn new_mode(frame_count: u32, sim_ticks_total: u32, raw_axes: bool) -> Self {
         Decoder {
             at: 0,
             prev: FrameState::NEUTRAL,
@@ -766,6 +811,7 @@ impl Decoder {
             ticks_done: 0,
             frame_count,
             sim_ticks_total,
+            raw_axes,
             failed: false,
         }
     }
@@ -898,10 +944,19 @@ impl Decoder {
                 }
                 i += 1;
             }
-            if st.sticks[1] > 127
-                || st.sticks[3] > 127
-                || (st.sticks[1] == 0 && st.sticks[0] != 0)
-                || (st.sticks[3] == 0 && st.sticks[2] != 0)
+            let bad_sticks = if self.raw_axes {
+                // Signed i8 axes; -128 is not a deadzone-scaled output.
+                st.sticks[0] == 128
+                    || st.sticks[1] == 128
+                    || st.sticks[2] == 128
+                    || st.sticks[3] == 128
+            } else {
+                st.sticks[1] > 127
+                    || st.sticks[3] > 127
+                    || (st.sticks[1] == 0 && st.sticks[0] != 0)
+                    || (st.sticks[3] == 0 && st.sticks[2] != 0)
+            };
+            if bad_sticks
                 || (st.buttons == self.prev.buttons && st.sticks == self.prev.sticks)
             {
                 return self.fail();
@@ -925,7 +980,19 @@ impl Decoder {
 /// Fully validate the event and sim-tick streams against the header counts.
 #[inline(always)]
 pub fn validate_stream(events: &[u8], sim: &[u8], frame_count: u32, sim_ticks: u32) -> bool {
-    let mut d = Decoder::new(frame_count, sim_ticks);
+    validate_stream_mode(events, sim, frame_count, sim_ticks, false)
+}
+
+/// `validate_stream` with the header's raw-axes stick mode.
+#[inline(always)]
+pub fn validate_stream_mode(
+    events: &[u8],
+    sim: &[u8],
+    frame_count: u32,
+    sim_ticks: u32,
+    raw_axes: bool,
+) -> bool {
+    let mut d = Decoder::new_mode(frame_count, sim_ticks, raw_axes);
     let mut n = 0u32;
     loop {
         match d.next_frame(events, sim) {

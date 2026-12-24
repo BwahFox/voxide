@@ -3592,7 +3592,11 @@ fn main() {
                 }
                 if let Some(st) = play_frame {
                     pad = ButtonState::from_bits(st.buttons);
-                    let (lv, rv) = st.stick_vectors();
+                    let (lv, rv) = if demo_run::raw_axes() {
+                        st.raw_axis_vectors()
+                    } else {
+                        st.stick_vectors()
+                    };
                     lstick = lv;
                     rstick = rv;
                     demo_run::apply_audio_at(frame);

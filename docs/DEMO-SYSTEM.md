@@ -22,7 +22,9 @@ Implementation notes (0.9.0):
   container paths keep stacks unlimited, and old creative snapshots stock once
   on load. The CHEATS page (including GAME MODE) is locked while recording so
   the saved creative-inventory layout cannot change mid-take. `demo-convert`
-  converts legacy VXDM v1 files or every demo on a card to v2.
+  converts legacy VXDM v1 files or every demo on a card to v2 using exact
+  signed deadzone-scaled axes (`PROFILE_RAW_AXES`), avoiding semantic-codec
+  rounding drift on long v1 takes.
 - `game/src/demo_run.rs` holds the PS1 glue (record/play state, snapshot
   restore over the shared loader, stop/block-budget screens, card/CD loaders,
   overlay). `game/src/save.rs` has the hidden demo names, `save::demos`,
@@ -46,7 +48,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 18,632 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 17,576 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
@@ -223,10 +225,15 @@ toggle sprint, toggle sneak and view bobbing) carry the remaining
 input-affecting settings; setting and difficulty rows are locked while
 recording (`LOCKED WHILE RECORDING`) and playback uses the header profile.
 
-Direction resolution is ~1.4 degrees and speed has 127 levels, so a converted
-v1 recording keeps near-identical movement and camera paths without making
-live recording feel stepped. The v1 `& 0xFC` raw quantization is gone; modal
-frames record neutral sticks and `sim_n = 0`.
+Direction resolution is ~1.4 degrees and speed has 127 levels, so live
+recordings have compact sticks without making the controls feel stepped. The
+v1 `& 0xFC` raw quantization is gone; modal frames record neutral sticks and
+`sim_n = 0`. Converted legacy v1 demos set profile flag bit 4
+(`PROFILE_RAW_AXES`): their four stick bytes are exact signed deadzone-scaled
+axes (`left_x, left_y, right_x, right_y` as i8) instead of `(dir, speed)`
+pairs. `demo-convert` applies the deadzone once and stores those exact axes so
+old long recordings do not accumulate semantic-rounding drift (Sun Pyramid
+demo 2).
 
 Buttons and sticks are recorded from the polled pad only for frames that are
 part of the demo. Pause/recording-pause frames are not captured and must not
@@ -322,7 +329,7 @@ All integers little-endian. Header, 44 bytes:
 | 36 | 1 | demo slot (`0..98`, also in the file name) |
 | 37 | 1 | `look_speed_x` percent (25..=200) |
 | 38 | 1 | `look_speed_y` percent (25..=200) |
-| 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing |
+| 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing, bit 4 raw signed axes (`PROFILE_RAW_AXES`, converted v1 demos) |
 | 40 | 2 | `sim_len` (sim-tick RLE bytes) |
 | 42 | 2 | reserved (0) |
 
@@ -351,7 +358,9 @@ Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
 the event stream, reserved bytes 37..39) is not read by the game; use
 `demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
 v2. The converter uses deadzones 18 (move) and 12 (look), the game defaults;
-`--move-dz`/`--look-dz` override them for a recording made with other settings.
+`--move-dz`/`--look-dz` override them for a recording made with other settings,
+and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
+converted replay matches the v1 recording's integer gameplay input exactly.
 
 ### Snapshot handling (loaded like a normal world, pruned to visited chunks)
 
@@ -715,8 +724,7 @@ naturally (`picked == 1`, `Event::Finished` or elapsed ≥ piece length in
 `poll`), not when the title is left or a jukebox stop occurs. `main_menu` checks
 it while at the title root with no card open and no player input that frame:
 
-- check the memory card for valid recorded demos at choice time and include them in the pool with the cached CD demos (when the drive reports the game disc); pick one entry at random
-  and start CD demo loading;
+- check the memory card for valid recorded demos at choice time and include them in the pool with the cached CD demos (when the drive reports the game disc); pick one entry at random, excluding the demo that played last while another choice exists (last is remembered across quit-to-title and updated by manual plays too), and start CD demo loading;
 - if none are available, do nothing;
 - if the player is in SETTINGS/CONTROLS/CREDITS or pressing input, clear/ignore
   the event so the game does not hijack a menu.

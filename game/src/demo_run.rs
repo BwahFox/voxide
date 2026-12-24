@@ -85,6 +85,12 @@ pub(crate) fn bobbing() -> bool {
     unsafe { PROFILE_FLAGS & demo::PROFILE_BOBBING != 0 }
 }
 
+/// True while a demo's stick bytes are exact signed deadzone-scaled axes
+/// (`PROFILE_RAW_AXES`, converted legacy demos) instead of semantic pairs.
+pub(crate) fn raw_axes() -> bool {
+    unsafe { PROFILE_FLAGS & demo::PROFILE_RAW_AXES != 0 }
+}
+
 pub(crate) fn input_used() -> usize {
     unsafe { INPUT_LEN }
 }
@@ -506,7 +512,11 @@ fn start_playback(h: Header, source_cd: bool) {
     let input_len = h.input_len as usize;
     let sim_len = h.sim_len as usize;
     unsafe {
-        DEC = Decoder::new(h.frame_count, h.sim_ticks);
+        DEC = Decoder::new_mode(
+            h.frame_count,
+            h.sim_ticks,
+            h.profile_flags & demo::PROFILE_RAW_AXES != 0,
+        );
         PLAY_INPUT_LEN = input_len;
         PLAY_SIM_OFF = HEADER_LEN + input_len;
         PLAY_SIM_LEN = sim_len;
@@ -989,10 +999,29 @@ pub(crate) enum AttractDemo {
     Cd(usize),
 }
 
+/// Last attract demo loaded (persists across quit-to-title so the next title
+/// song cannot pick the very same demo). Card slots use ids 0x100.. and CD
+/// indices 0.. so the two pools cannot collide; 0xFFFF_FFFF means none yet.
+static mut LAST_ATTRACT: u32 = 0xFFFF_FFFF;
+
+fn attract_id(d: AttractDemo) -> u32 {
+    match d {
+        AttractDemo::Cd(i) => i as u32,
+        AttractDemo::Card(slot) => 0x100 + slot as u32,
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn note_attract(d: AttractDemo) {
+    unsafe { LAST_ATTRACT = attract_id(d) };
+}
+
 /// Pick one demo at random when the title song ends: the pool is every valid
 /// recorded demo on the memory card (checked now, not at boot) plus the CD
-/// `DEMO<n>.VXD` files when the game disc is in the drive. Returns None when
-/// there is no playable demo.
+/// `DEMO<n>.VXD` files when the game disc is in the drive. The demo played
+/// last is excluded when another choice exists. Returns None when there is no
+/// playable demo.
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
@@ -1015,7 +1044,35 @@ pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
     if total == 0 {
         return None;
     }
-    let mut pick = (seed as usize) % total;
+    let last = unsafe { LAST_ATTRACT };
+    // Find the last demo's index in the current pool, if still present.
+    let mut skip = usize::MAX;
+    if total > 1 {
+        let mut idx = 0usize;
+        let mut c = 0usize;
+        while c < cd_count {
+            if c as u32 == last {
+                skip = idx;
+            }
+            idx += 1;
+            c += 1;
+        }
+        i = 0;
+        while i < card.count {
+            if card.entries[i].valid {
+                if 0x100 + card.entries[i].slot as u32 == last {
+                    skip = idx;
+                }
+                idx += 1;
+            }
+            i += 1;
+        }
+    }
+    let pool = if skip != usize::MAX { total - 1 } else { total };
+    let mut pick = (seed as usize) % pool;
+    if skip != usize::MAX && pick >= skip {
+        pick += 1;
+    }
     if pick < cd_count {
         return Some(AttractDemo::Cd(pick));
     }
@@ -1099,7 +1156,11 @@ pub(crate) fn load_card_demo(
         Err(psx_mc::Error::NoCard) => return Err(LoadFailure::NoCard),
         Err(_) => return Err(LoadFailure::BadDemo),
     };
-    finish_demo_load(len, loading::Kind::Load, false, Some(slot), player, day, fb, font)
+    let r = finish_demo_load(len, loading::Kind::Load, false, Some(slot), player, day, fb, font);
+    if r.is_ok() {
+        note_attract(AttractDemo::Card(slot));
+    }
+    r
 }
 
 #[inline(never)]
@@ -1143,7 +1204,11 @@ pub(crate) fn load_cd_demo(
         s += 1;
     }
     let _ = reader.stop_proved();
-    finish_demo_load(size, loading::Kind::DemoCD, true, None, player, day, fb, font)
+    let r = finish_demo_load(size, loading::Kind::DemoCD, true, None, player, day, fb, font);
+    if r.is_ok() {
+        note_attract(AttractDemo::Cd(index));
+    }
+    r
 }
 
 /// Draw the small in-world REC / DEMO label through the normal UI display

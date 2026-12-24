@@ -1,4 +1,10 @@
-//! Convert legacy VXDM v1 demos to the current v2 semantic-input format.
+//! Convert legacy VXDM v1 demos to the current v2 format.
+//!
+//! Converted sticks use `PROFILE_RAW_AXES`: the v1 raw quantised axes are
+//! passed through the chosen deadzones once and stored as exact signed
+//! deadzone-scaled vectors (`left_x, left_y, right_x, right_y` as i8), which
+//! playback feeds straight to gameplay. This avoids the semantic direction/
+//! speed codec's rounding, which accumulated drift on long v1 recordings.
 //!
 //! Usage: `demo-convert [--move-dz N] [--look-dz N] <demo.vxd | card.mcd>...`
 //! `--card` style `.mcd`/`.mcr` images convert every hidden `VXDEMO` file in
@@ -6,7 +12,7 @@
 //! untouched.
 
 use psx_mc::{Card, RamCard, CARD_SIZE};
-use voxide_tools::demo::{self, encode_sim_run, FrameState, SimEncoder};
+use voxide_tools::demo::{self, encode_sim_run, scale_stick, FrameState, SimEncoder};
 
 const V1_HEADER: usize = 40;
 const DEMO_TITLE: &str = "VOXIDE DEMO";
@@ -214,14 +220,18 @@ fn convert_v1(data: &[u8], move_dz: i16, look_dz: i16) -> Result<(Vec<u8>, V1Hea
     let mut sim = Vec::new();
     let mut run_buf = [0u8; 6];
     for &(buttons, sticks, sim_n) in &frames {
-        let st = FrameState::from_raw_sticks(
+        // v1 recordings fed the quantised centred raw stick through the
+        // deadzone at gameplay time. Apply that deadzone here and store the
+        // exact signed scaled axes (PROFILE_RAW_AXES), so converted playback
+        // reproduces the same integer vectors with no semantic rounding drift.
+        let left = scale_stick(sticks[0] as i16 - 128, sticks[1] as i16 - 128, move_dz);
+        let right = scale_stick(sticks[2] as i16 - 128, sticks[3] as i16 - 128, look_dz);
+        let st = FrameState::from_scaled_axes(
             buttons,
-            sticks[0] as i16 - 128,
-            sticks[1] as i16 - 128,
-            sticks[2] as i16 - 128,
-            sticks[3] as i16 - 128,
-            move_dz,
-            look_dz,
+            left.0,
+            left.1,
+            right.0,
+            right.1,
             sim_n as u32,
         );
         if !enc.push(&mut events, st) {
@@ -255,7 +265,7 @@ fn convert_v1(data: &[u8], move_dz: i16, look_dz: i16) -> Result<(Vec<u8>, V1Hea
         slot: h.slot,
         look_speed_x: 100,
         look_speed_y: 100,
-        profile_flags: 0,
+        profile_flags: demo::PROFILE_RAW_AXES,
     };
     let mut hdr = [0u8; demo::HEADER_LEN];
     demo::write_header(&mut hdr, &nh);

@@ -31,7 +31,8 @@ New in v0.9.0:
 - Looking straight up keeps a clean sky dome (no horizon/ground haze across
   the lower screen and no clipped sun/moon).
 - Wheat/crop fields render completely (larger per-frame plant quad pool and per-chunk plant/shape list).
-- PS1 size pass: release opt-level 2; shipping link has 18,632 B free RAM.
+- Legacy v1 demo conversion now uses exact signed stick axes, fixing drift/desync on long converted takes (Sun Pyramid demo 2 reconverted); title attract avoids repeating the last demo when another is available.
+- PS1 size pass: release opt-level 2; shipping link has 17,576 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

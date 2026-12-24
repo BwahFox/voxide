@@ -409,13 +409,15 @@ world (`DEMO1..DEMO8`). Mobs, arrows, drops, particles, TNT, lightning and fire 
 deterministically from the same cold start (mob fights and explosions stay in
 sync with the recording), dense wheat/crop fields render completely again (the
 per-frame plant quad pool and per-chunk plant/shape list were raised for the
-Greenvale farm), and locked setting rows only beep on an attempted change, not
-on highlight. Snow now spreads to open dirt like grass; closing a
+Greenvale farm), legacy v1 demos convert with exact signed axes so long takes
+do not drift (Sun Pyramid demo 2 fixed), title attract avoids repeating the
+last demo when another exists, and locked setting rows only beep on an attempted
+change, not on highlight. Snow now spreads to open dirt like grass; closing a
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **18,632 B free RAM** (updated after the entity-sync,
-menu and plant-render fixes; see the changelog for details).
+`opt-level = 2`; shipping link: **17,576 B free RAM** (updated after the entity-sync,
+menu, plant-render and demo-fix changes; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,
