@@ -1,22 +1,18 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 24, then the player, inventory, hotbar,
-//! containers, packed world-box/line/ribbon edits and signs. Older versions
-//! 1..=23 (except the unreleased 14/15) are read with the same layout rules
-//! as the PS1 build, so saves made by either version load on the other.
-//! Version 20's protected-chunk flag rides in the top bit of a packed chunk's
-//! record count; version 21 packs chunk-local edit boxes; version 22 adds
-//! world-coordinate boxes; version 23 adds diagonal line records; version 24
-//! adds thickness-2..16 diagonal ribbon records in that same 6-byte record.
+//! Payload: `VOXS` + u16 version 25, then the player, 36 slot stacks + armor
+//! + off-hand, containers, packed world-box/line/ribbon edits and signs.
+//! Versions 23..=25 are read; v23/v24 migrate the old count-per-kind inventory
+//! and chest tables into v25 slots exactly like the PS1 build.
 
 use crate::card::CardFile;
+use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
 use crate::signs::Signs;
 use crate::{bstate, edits::Edits, mode, AIR, ARMOR_KINDS, ARMOR_DUR, BLOCK_KINDS, HOTBAR_VIS,
             MAX_CHESTS, MAX_FURNACES, TAMED_CAP, TOOL_DUR, TOOL_NONE, TOOL_SWORD};
 
-pub const MAGIC_V1: [u8; 4] = *b"MCPX";
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 24;
+pub const VERSION: u16 = 25;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const FILE_TITLE: &str = "VOXIDE DELUXE";
@@ -419,9 +415,6 @@ const FILES: usize = 6;
 const REGIONS_MAX: usize = 4;
 const FLAT_MAX_EDITS: usize = 1024;
 const EDIT_STRIDE: usize = 8;
-const V1_EDIT_COUNT: usize = 28 + BLOCK_KINDS;
-const V1_PROGRESS: usize = 30 + BLOCK_KINDS;
-const V1_HDR: usize = V1_PROGRESS + 9;
 const MAX_PAYLOAD: usize = 32768;
 
 #[derive(Copy, Clone)]
@@ -441,6 +434,7 @@ struct Layout {
     grouped: bool,
     packed: bool,
     signs: bool,
+    slots: bool,
 }
 
 const fn layout(version: u16) -> Layout {
@@ -477,6 +471,7 @@ const fn layout(version: u16) -> Layout {
         grouped,
         packed: version >= 15,
         signs: version >= 19,
+        slots: version >= 25,
     }
 }
 
@@ -533,7 +528,13 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     }
     let mut at = l.hdr;
     for _ in 0..chests {
-        if l.packed {
+        if l.slots {
+            let len = l.pos + CHEST_SLOTS_BYTES;
+            if at + len > buf.len() {
+                return false;
+            }
+            at += len;
+        } else if l.packed {
             if at + l.pos + CHEST_BITS > buf.len() {
                 return false;
             }
@@ -583,7 +584,48 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 24), max capacity 32 KiB.
+/// Convert the PC port's count-based runtime player into the shared v25 slot
+/// inventory for writing. Spare armor durability is restored onto matching
+/// inventory stacks so taken-off pieces keep their wear.
+fn player_to_slots(p: &Player) -> inventory::SlotInventory {
+    let mut counts = p.inv;
+    if p.offhand != AIR
+        && (p.offhand as usize) < BLOCK_KINDS
+        && counts[p.offhand as usize] == 0
+    {
+        counts[p.offhand as usize] = 1;
+    }
+    let legacy = inventory::LegacyPlayer {
+        counts,
+        hotbar: p.hotbar,
+        selected: p.hotbar_sel as u8,
+        tool_tiers: [p.pick, p.axe, p.shovel, p.sword],
+        tool_dur: p.tool_dur,
+        worn: p.worn,
+        armor_dur: p.armor_dur,
+        offhand: p.offhand,
+        item_dur: p.item_dur,
+    };
+    let (mut inv, _) = inventory::migrate_legacy(&legacy);
+    let mut i = 0usize;
+    while i < inventory::INV_SLOTS {
+        let st = inv.slots[i];
+        if inventory::is_armor_item(st.item) {
+            let idx = (st.item - crate::ARMOR0) as usize;
+            if idx < p.spare.len() {
+                let sp = p.spare[idx];
+                let max = inventory::item_max_durability(st.item);
+                if sp > 0 && sp < max {
+                    inv.slots[i].durability = sp;
+                }
+            }
+        }
+        i += 1;
+    }
+    inv
+}
+
+/// Encode a save payload in the current format (version 25), max capacity 32 KiB.
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
     let mut buf = vec![0u8; MAX_PAYLOAD];
@@ -595,25 +637,24 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     put_i32(&mut buf, 12, p.y);
     put_i32(&mut buf, 16, p.z);
     put_u16(&mut buf, 20, p.yaw);
-    buf[22] = p.pick;
-    buf[23] = p.selected;
+    buf[22] = 0;
+    buf[23] = 0;
     put_i32(&mut buf, 24, p.health);
     put_i32(&mut buf, 28, p.food);
     buf[32] = 0;
     buf[33] = p.efficiency;
     put_i32(&mut buf, 34, p.xp);
-    buf[38] = p.axe;
-    buf[39] = p.shovel;
-    buf[40] = p.sword;
-    buf[OFF_HOTBAR_SEL] = p.hotbar_sel as u8;
-    for h in 0..HOTBAR_VIS {
-        buf[OFF_HOTBAR + h] = p.hotbar[h];
-    }
-    for b in &mut buf[OFF_HOTBAR + HOTBAR_VIS..OFF_INV] {
+    buf[38] = 0;
+    buf[39] = 0;
+    buf[40] = 0;
+    let inv = player_to_slots(p);
+    buf[OFF_HOTBAR_SEL] = inv.selected;
+    for b in &mut buf[OFF_HOTBAR..OFF_INV] {
         *b = 0;
     }
-    for k in 0..BLOCK_KINDS {
-        put_u16(&mut buf, OFF_INV + k * 2, p.inv[k]);
+    let _ = inventory::write_player_slots(&inv, &mut buf[OFF_INV..]);
+    for b in &mut buf[OFF_INV + PLAYER_SLOTS_BYTES..OFF_EXTRA] {
+        *b = 0;
     }
     buf[OFF_EXTRA] = p.sharpness;
     buf[OFF_EXTRA + 1] = p.protection;
@@ -622,11 +663,11 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     put_i32(&mut buf, OFF_EXTRA + 8, p.saturation);
     put_i32(&mut buf, OFF_EXTRA + 12, p.exhaustion);
     for k in 0..4 {
-        put_u16(&mut buf, OFF_EXTRA + 16 + k * 2, p.tool_dur[k]);
-        put_u16(&mut buf, OFF_EXTRA + 24 + k * 2, p.armor_dur[k]);
+        put_u16(&mut buf, OFF_EXTRA + 16 + k * 2, 0);
+        put_u16(&mut buf, OFF_EXTRA + 24 + k * 2, 0);
     }
     for k in 0..3 {
-        put_u16(&mut buf, OFF_EXTRA + 32 + k * 2, p.item_dur[k]);
+        put_u16(&mut buf, OFF_EXTRA + 32 + k * 2, 0);
     }
     put_u16(&mut buf, OFF_EXTRA + 38, 0);
     put_i32(&mut buf, OFF_WORLD, ws.seed);
@@ -651,13 +692,7 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     put_i32(&mut buf, OFF_WEATHER + 8, ws.thunder_t as i32);
     put_i32(&mut buf, OFF_WEATHER + 12, ws.clear_t as i32);
     put_i32(&mut buf, OFF_WEATHER + 16, ws.save_seq.wrapping_add(1) as i32);
-    buf[OFF_EQUIP..OFF_EQUIP + 4].copy_from_slice(&p.worn);
-    buf[OFF_EQUIP + 4] = p.offhand;
-    buf[OFF_EQUIP + 5] = p.weapon;
-    put_u16(&mut buf, OFF_EQUIP + 6, 0);
-    for k in 0..p.spare.len() {
-        put_u16(&mut buf, OFF_EQUIP + 8 + k * 2, p.spare[k]);
-    }
+    buf[OFF_EQUIP..OFF_EQUIP + EQUIP_BYTES].fill(0);
     buf[OFF_REGION] = ws.regions;
     buf[OFF_REGION + 1] = ws.region;
     buf[OFF_REGION + 2..OFF_REGION + 2 + FILES].copy_from_slice(&ws.table);
@@ -673,17 +708,10 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
         put_i16(&mut buf, off + 4, c.z as i16);
         buf[off + 6] = c.dim;
         buf[off + 7] = 0;
-        let bits = off + CUR.pos;
-        buf[bits..bits + CHEST_BITS].fill(0);
-        let mut held = bits + CHEST_BITS;
-        for k in 0..BLOCK_KINDS {
-            if c.inv[k] != 0 {
-                buf[bits + k / 8] |= 1 << (k % 8);
-                put_u16(&mut buf, held, c.inv[k]);
-                held += 2;
-            }
-        }
-        off = held;
+        let (slots, _) = inventory::migrate_legacy_chest(&c.inv);
+        let at = off + CUR.pos;
+        let _ = inventory::write_chest_slots(&slots, &mut buf[at..at + CHEST_SLOTS_BYTES]);
+        off = at + CHEST_SLOTS_BYTES;
     }
     for i in 0..furnaces {
         let f = &ws.furnaces[i];
@@ -717,33 +745,23 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
 
 pub fn readable_seq(buf: &[u8]) -> Option<u32> {
     let len = buf.len();
-    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
-        return Some(0);
-    }
     if len < 6 || buf[..4] != MAGIC {
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+    if !(23..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
     if len < l.hdr {
         return None;
     }
-    Some(if l.weather {
-        get_i32(buf, OFF_WEATHER + 16) as u32
-    } else {
-        0
-    })
+    Some(get_i32(buf, OFF_WEATHER + 16) as u32)
 }
 
-/// Decode a VOXS/MCPX payload into a WorldSave.
+/// Decode a VOXS payload into a WorldSave.
 pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
     let seq = readable_seq(buf)?;
-    if buf[..4] == MAGIC_V1 {
-        return deserialize_v1(buf);
-    }
     let ver = get_u16(buf, 4);
     let l = layout(ver);
     if !check_contents(buf, l) {
@@ -754,29 +772,54 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
     p.y = get_i32(buf, 12);
     p.z = get_i32(buf, 16);
     p.yaw = get_u16(buf, 20) & 0x0FFF;
-    p.pick = buf[22];
-    p.selected = kind(buf[23]);
     p.health = get_i32(buf, 24).clamp(0, crate::MAX_HEALTH);
     p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
-    let armor_tier = buf[32];
     p.efficiency = buf[33];
     p.xp = get_i32(buf, 34);
-    p.axe = buf[38];
-    p.shovel = buf[39];
-    p.sword = buf[40];
-    if l.extras {
-        p.sharpness = buf[OFF_EXTRA];
-        p.protection = buf[OFF_EXTRA + 1];
-        p.food_items = get_i32(buf, OFF_EXTRA + 4);
-    }
-    if l.hunger {
-        p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
-        p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
+    p.sharpness = buf[OFF_EXTRA];
+    p.protection = buf[OFF_EXTRA + 1];
+    p.food_items = get_i32(buf, OFF_EXTRA + 4);
+    p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
+    p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
+    if l.slots {
+        let inv = inventory::read_player_slots(
+            buf.get(OFF_INV..OFF_INV + PLAYER_SLOTS_BYTES)?,
+            buf[OFF_HOTBAR_SEL],
+        )?;
+        let legacy = inventory::downgrade_to_legacy(&inv);
+        p.pick = legacy.tool_tiers[0];
+        p.axe = legacy.tool_tiers[1];
+        p.shovel = legacy.tool_tiers[2];
+        p.sword = legacy.tool_tiers[3];
+        p.hotbar_sel = (legacy.selected as usize).min(HOTBAR_VIS - 1);
+        p.hotbar = legacy.hotbar;
+        p.selected = p.hotbar[p.hotbar_sel];
+        p.inv = legacy.counts;
+        p.tool_dur = legacy.tool_dur;
+        p.armor_dur = legacy.armor_dur;
+        p.item_dur = legacy.item_dur;
+        p.worn = legacy.worn;
+        p.offhand = legacy.offhand;
+        p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
+        p.spare = [0; ARMOR_KINDS as usize];
+        let mut i = 0usize;
+        while i < inventory::INV_SLOTS {
+            let st = inv.slots[i];
+            if inventory::is_armor_item(st.item) {
+                let idx = (st.item - crate::ARMOR0) as usize;
+                if idx < p.spare.len() {
+                    p.spare[idx] = st.durability;
+                }
+            }
+            i += 1;
+        }
     } else {
-        p.saturation = 500.min(p.food * 100);
-        p.exhaustion = 0;
-    }
-    if l.durability {
+        p.pick = buf[22];
+        p.selected = kind(buf[23]);
+        let armor_tier = buf[32];
+        p.axe = buf[38];
+        p.shovel = buf[39];
+        p.sword = buf[40];
         for k in 0..4 {
             p.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
             p.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
@@ -784,10 +827,6 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         for k in 0..3 {
             p.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
         }
-    } else {
-        p.full_durability();
-    }
-    if l.equip {
         for k in 0..4 {
             let w = buf[OFF_EQUIP + k];
             p.worn[k] = match crate::armor_piece(w) {
@@ -809,28 +848,14 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         for k in 0..p.spare.len() {
             p.spare[k] = get_u16(buf, OFF_EQUIP + 8 + k * 2);
         }
-    } else {
-        // Legacy whole-set armor tier (1 iron, 2 diamond); broken pieces (0 dur) go.
-        for k in 0..4 {
-            p.worn[k] = if armor_tier == 0 {
-                AIR
-            } else {
-                crate::armor_item((armor_tier.min(2) - 1) as usize, k)
-            };
-            if l.durability && p.armor_dur[k] == 0 {
-                p.worn[k] = AIR;
-            }
+        p.hotbar_sel = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
+        for h in 0..HOTBAR_VIS {
+            p.hotbar[h] = kind(buf[OFF_HOTBAR + h]);
         }
-        p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
-        p.offhand = AIR;
-        p.spare = [0; ARMOR_KINDS as usize];
-    }
-    p.hotbar_sel = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
-    for h in 0..HOTBAR_VIS {
-        p.hotbar[h] = kind(buf[OFF_HOTBAR + h]);
-    }
-    for k in 0..BLOCK_KINDS {
-        p.inv[k] = get_u16(buf, OFF_INV + k * 2);
+        for k in 0..BLOCK_KINDS {
+            p.inv[k] = get_u16(buf, OFF_INV + k * 2);
+        }
+        let _ = armor_tier;
     }
 
     let dim = if l.dim && buf[6] <= 2 { buf[6] } else { 0 };
@@ -883,6 +908,9 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
     }
     if ver >= 18 && buf.len() > OFF_FLAGS {
         ws.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
+        if ver < 25 && ws.flags & crate::mode::FLAG_CREATIVE_INV != 0 {
+            ws.flags &= !crate::mode::FLAG_CREATIVE_INV;
+        }
     }
 
     // Containers.
@@ -894,27 +922,35 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         c.y = get_i16(buf, off + 2) as i32;
         c.z = get_i16(buf, off + 4) as i32;
         c.dim = if l.pos > 6 { buf[off + 6] } else { 0 };
-        let mut held = off + l.pos + CHEST_BITS;
-        for k in 0..BLOCK_KINDS {
-            c.inv[k] = if !l.packed {
-                get_u16(buf, off + l.pos + k * 2)
-            } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
-                let v = get_u16(buf, held);
-                held += 2;
-                v
+        if l.slots {
+            let slots = inventory::read_chest_slots(
+                buf.get(off + l.pos..off + l.pos + CHEST_SLOTS_BYTES)?,
+            )?;
+            c.inv = inventory::downgrade_chest_slots(&slots);
+            off += l.pos + CHEST_SLOTS_BYTES;
+        } else {
+            let mut held = off + l.pos + CHEST_BITS;
+            for k in 0..BLOCK_KINDS {
+                c.inv[k] = if !l.packed {
+                    get_u16(buf, off + l.pos + k * 2)
+                } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
+                    let v = get_u16(buf, held);
+                    held += 2;
+                    v
+                } else {
+                    0
+                };
+            }
+            off += if l.packed {
+                let held_n: usize = buf[off + l.pos..off + l.pos + CHEST_BITS]
+                    .iter()
+                    .map(|b| b.count_ones() as usize)
+                    .sum();
+                chest_len_packed(l.pos, &buf[off + l.pos..off + l.pos + CHEST_BITS], held_n)
             } else {
-                0
+                l.pos + BLOCK_KINDS * 2
             };
         }
-        off += if l.packed {
-            let held_n: usize = buf[off + l.pos..off + l.pos + CHEST_BITS]
-                .iter()
-                .map(|b| b.count_ones() as usize)
-                .sum();
-            chest_len_packed(l.pos, &buf[off + l.pos..off + l.pos + CHEST_BITS], held_n)
-        } else {
-            l.pos + BLOCK_KINDS * 2
-        };
         ws.chests.push(c);
     }
     let furnaces = buf[l.counts + 1] as usize;
@@ -969,85 +1005,6 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         }
     }
     ws.edits.compact_blocks();
-    Some(ws)
-}
-
-fn deserialize_v1(buf: &[u8]) -> Option<WorldSave> {
-    if buf.len() < V1_HDR {
-        return None;
-    }
-    let mut p = Player::new_at(0, 0, 0);
-    p.x = get_i32(buf, 4);
-    p.y = get_i32(buf, 8);
-    p.z = get_i32(buf, 12);
-    p.yaw = get_u16(buf, 16);
-    p.pick = buf[18];
-    p.selected = kind(buf[19]);
-    p.health = get_i32(buf, 20);
-    p.food = get_i32(buf, 24);
-    for k in 0..BLOCK_KINDS {
-        p.inv[k] = buf[28 + k] as u16;
-    }
-    let tier = buf[V1_PROGRESS];
-    for k in 0..4 {
-        p.worn[k] = if tier == 0 {
-            AIR
-        } else {
-            crate::armor_item((tier.min(2) - 1) as usize, k)
-        };
-    }
-    p.efficiency = buf[V1_PROGRESS + 1];
-    p.xp = get_i32(buf, V1_PROGRESS + 2);
-    p.axe = buf[V1_PROGRESS + 6];
-    p.shovel = buf[V1_PROGRESS + 7];
-    p.sword = buf[V1_PROGRESS + 8];
-    p.weapon = if p.sword > 0 { TOOL_SWORD } else { TOOL_NONE };
-    p.full_durability();
-    let mut ws = WorldSave::new(p, 0, 0, 0);
-    let n = (get_u16(buf, V1_EDIT_COUNT) as usize)
-        .min(FLAT_MAX_EDITS)
-        .min((buf.len() - V1_HDR) / EDIT_STRIDE);
-    for i in 0..n {
-        let o = V1_HDR + i * EDIT_STRIDE;
-        ws.edits.record(
-            buf[o + 7].min(2),
-            get_i16(buf, o) as i32,
-            get_i16(buf, o + 2) as i32,
-            get_i16(buf, o + 4) as i32,
-            bstate::migrate(buf[o + 6]),
-        );
-    }
-    ws.edits.for_each(|d, x, y, z, b| {
-        if b == crate::CHEST {
-            ws.chests.push(Chest {
-                x,
-                y,
-                z,
-                dim: d,
-                inv: [0; BLOCK_KINDS],
-            });
-        } else if b == crate::FURNACE {
-            ws.furnaces.push(Furnace {
-                x,
-                y,
-                z,
-                dim: d,
-                ..Furnace::blank()
-            });
-        }
-    });
-    ws.name = default_world_name(0);
-    let p = &mut ws.player;
-    p.hotbar = [AIR; HOTBAR_VIS];
-    p.hotbar_sel = 0;
-    if p.inv[p.selected as usize] > 0 {
-        p.hotbar_add(p.selected);
-    }
-    for item in crate::blocks::PLACEABLE {
-        if p.inv[item as usize] > 0 {
-            p.hotbar_add(item);
-        }
-    }
     Some(ws)
 }
 
@@ -1282,15 +1239,22 @@ mod tests {
         p.worn = [crate::armor_item(0, 0), AIR, crate::armor_item(1, 2), AIR];
         p.offhand = crate::TORCH;
         p.weapon = crate::TOOL_SWORD;
-        p.spare = [9, 8, 7, 6, 5, 4, 3, 2];
+        p.spare = [0; ARMOR_KINDS as usize];
+        p.spare[0] = 160;
         p.inv[crate::DIRT as usize] = 12;
         p.inv[crate::STONE as usize] = 345;
+        p.inv[crate::TORCH as usize] = 2;
+        p.inv[crate::BOW as usize] = 1;
+        p.inv[crate::FISHING_ROD as usize] = 1;
+        p.inv[crate::FLINT_STEEL as usize] = 1;
+        p.inv[crate::armor_item(0, 0) as usize] = 1;
         p.hotbar[0] = crate::DIRT;
         p.hotbar[3] = crate::TORCH;
         p.hotbar_sel = 3;
         p.selected = crate::TORCH;
-        p.full_durability();
+        p.armor_dur = [160, 0, 220, 0];
         p.tool_dur = [120, 50, 200, 1500];
+        p.item_dur = [10, 20, 30];
         let mut ws = WorldSave::new(p, -1234567, 11, -9);
         ws.dim = 1;
         ws.dragon_slain = true;
@@ -1367,11 +1331,17 @@ mod tests {
         assert_eq!(b[7], 1);
         assert_eq!(get_i32(&b, 8), ws.player.x);
         assert_eq!(b[OFF_HOTBAR_SEL], 3);
-        assert_eq!(b[OFF_HOTBAR], crate::DIRT);
-        assert_eq!(b[OFF_HOTBAR + 3], crate::TORCH);
-        assert_eq!(get_u16(&b, OFF_INV + crate::DIRT as usize * 2), 12);
+        assert!(b[OFF_HOTBAR..OFF_INV].iter().all(|&x| x == 0));
+        let inv = inventory::read_player_slots(&b[OFF_INV..OFF_EXTRA], b[OFF_HOTBAR_SEL]).unwrap();
+        assert_eq!(inv.slots[0].item, crate::DIRT);
+        assert_eq!(inv.slots[0].count, 12);
+        assert_eq!(inv.slots[3].item, crate::TORCH);
+        assert_eq!(inv.offhand.item, crate::TORCH);
+        assert_eq!(inv.armor[0].item, crate::armor_item(0, 0));
+        assert_eq!(inv.armor[0].durability, 160);
         assert_eq!(b[OFF_EXTRA], 2);
         assert_eq!(b[OFF_EXTRA + 1], 1);
+        assert!(b[OFF_EXTRA + 16..OFF_EXTRA + 40].iter().all(|&x| x == 0));
         assert_eq!(get_i32(&b, OFF_WORLD), -1234567);
         assert_eq!(get_i32(&b, OFF_WORLD + 4), 11);
         assert_eq!(get_i32(&b, OFF_WORLD + 8), -9);
@@ -1380,9 +1350,7 @@ mod tests {
         assert_eq!(get_i32(&b, OFF_WOLVES + 4), 640);
         assert_eq!(b[OFF_WEATHER], 3);
         assert_eq!(get_i32(&b, OFF_WEATHER + 16), 42);
-        assert_eq!(&b[OFF_EQUIP..OFF_EQUIP + 4], &ws.player.worn);
-        assert_eq!(b[OFF_EQUIP + 4], crate::TORCH);
-        assert_eq!(b[OFF_EQUIP + 5], crate::TOOL_SWORD);
+        assert!(b[OFF_EQUIP..OFF_EQUIP + EQUIP_BYTES].iter().all(|&x| x == 0));
         assert_eq!(&b[OFF_NAME..OFF_NAME + 8], b"MYWORLD1");
         assert_eq!(b[OFF_FLAGS], 3);
         assert_eq!(b[CUR.counts], 1);
@@ -1513,50 +1481,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn reads_a_version_2_flat_edit_save() {
-        let mut b = vec![0u8; 320];
+    fn reads_a_version_24_count_save_and_migrates_slots() {
+        let l24 = layout(24);
+        let mut b = vec![0u8; l24.hdr + 3];
         b[..4].copy_from_slice(b"VOXS");
-        put_u16(&mut b, 4, 2);
+        put_u16(&mut b, 4, 24);
         put_i32(&mut b, 8, 64);
         put_i32(&mut b, 12, 128);
         put_i32(&mut b, 16, 192);
         put_u16(&mut b, 20, 512);
-        b[22] = 1;
-        b[23] = 3;
+        b[22] = 2; // pick
+        b[23] = crate::TORCH;
         put_i32(&mut b, 24, 20);
         put_i32(&mut b, 28, 18);
-        b[32] = 1; // iron armour tier
         put_i32(&mut b, 34, 5);
-        b[38] = 1;
-        b[39] = 1;
-        b[40] = 1;
+        b[38] = 1; // axe
+        b[39] = 3; // shovel
+        b[40] = 4; // sword
         b[OFF_HOTBAR_SEL] = 2;
-        b[OFF_HOTBAR] = 3;
-        put_u16(&mut b, OFF_INV + 3 * 2, 42);
-        let l2 = layout(2);
-        b[l2.counts] = 0;
-        b[l2.counts + 1] = 0;
-        put_u16(&mut b, l2.counts + 2, 1);
-        let o = l2.hdr;
-        put_i16(&mut b, o, 10);
-        put_i16(&mut b, o + 2, 20);
-        put_i16(&mut b, o + 4, 30);
-        b[o + 6] = crate::STONE;
-        b[o + 7] = 0;
-        let d = deserialize(&b).expect("v2 save decodes");
+        b[OFF_HOTBAR] = crate::STONE;
+        b[OFF_HOTBAR + 2] = crate::TORCH;
+        b[OFF_EXTRA + 16] = 100; // pick durability
+        b[OFF_EQUIP] = crate::armor_item(0, 0);
+        b[OFF_EQUIP + 4] = crate::DIRT; // offhand
+        b[OFF_EQUIP + 5] = crate::TOOL_SWORD; // weapon
+        put_u16(&mut b, OFF_EXTRA + 24, 160); // helmet wear
+        b[OFF_FLAGS] = crate::mode::FLAG_CREATIVE | crate::mode::FLAG_CREATIVE_INV;
+        b[OFF_NAME..OFF_NAME + 8].copy_from_slice(b"WORLD 01");
+        let held = l24.hdr;
+        b[l24.counts] = 0;
+        b[l24.counts + 1] = 0;
+        put_u16(&mut b, l24.counts + 2, 0);
+        // Empty v24 packed edit section (u16 chunk count 0) + empty signs.
+        b[held] = 0;
+        b[held + 1] = 0;
+        b[held + 2] = 0;
+        // Old count-per-kind inventory.
+        let inv_off = OFF_INV;
+        b[inv_off + crate::STONE as usize * 2..inv_off + crate::STONE as usize * 2 + 2]
+            .copy_from_slice(&130u16.to_le_bytes());
+        b[inv_off + crate::TORCH as usize * 2..inv_off + crate::TORCH as usize * 2 + 2]
+            .copy_from_slice(&65u16.to_le_bytes());
+        b[inv_off + crate::DIRT as usize * 2..inv_off + crate::DIRT as usize * 2 + 2]
+            .copy_from_slice(&3u16.to_le_bytes());
+        let d = deserialize(&b).expect("v24 save decodes");
         assert_eq!(d.player.x, 64);
         assert_eq!(d.player.yaw, 512);
         assert_eq!(d.player.health, 20);
         assert_eq!(d.player.food, 18);
-        assert_eq!(d.player.inv[3], 42);
-        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
+        assert_eq!(d.player.inv[crate::STONE as usize], 130);
+        assert_eq!(d.player.inv[crate::TORCH as usize], 65);
+        assert_eq!(d.player.inv[crate::DIRT as usize], 3);
+        assert_eq!(d.player.hotbar_sel, 2);
+        assert_eq!(d.player.hotbar[0], crate::STONE);
+        assert_eq!(d.player.hotbar[2], crate::TORCH);
+        assert_eq!(d.player.selected, crate::TORCH);
+        assert_eq!(d.player.offhand, crate::DIRT);
+        assert_eq!([d.player.pick, d.player.axe, d.player.shovel, d.player.sword], [2, 1, 3, 4]);
+        assert_eq!(d.player.tool_dur[0], 100);
         assert_eq!(d.player.worn[0], crate::armor_item(0, 0));
-        assert_eq!(d.player.worn[3], crate::armor_item(0, 3));
-        assert_eq!(d.edits.len(), 1);
-        assert_eq!(d.edits.get(0, 10, 20, 30), Some(crate::STONE));
+        assert_eq!(d.player.armor_dur[0], 160);
+        assert_eq!(d.player.weapon, crate::TOOL_SWORD);
+        assert_eq!(d.player.health, 20);
+        assert_eq!(d.flags, crate::mode::FLAG_CREATIVE);
         assert_eq!(d.dim, 0);
         assert_eq!(d.seed, 0);
-        assert_eq!(d.name, default_world_name(0));
+        assert_eq!(d.name, *b"WORLD 01");
     }
 
     #[test]

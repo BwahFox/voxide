@@ -52,6 +52,7 @@ fn main() {
     let files = [
         "bstate.rs",
         "mode.rs",
+        "inventory.rs",
         "edits.rs",
         "shape.rs",
         "texdata.rs",
@@ -75,7 +76,9 @@ fn main() {
         let mut dst = String::with_capacity(src.len() + 512);
         for line in src.lines() {
             let trimmed = line.trim_start();
-            if trimmed.starts_with("#[optimize(") {
+            if trimmed.starts_with("#[optimize(")
+                || trimmed.starts_with("#[cfg_attr(not(test), optimize(")
+            {
                 continue;
             }
             if trimmed.starts_with("//!") {

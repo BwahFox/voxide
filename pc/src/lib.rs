@@ -15,6 +15,10 @@ pub mod bstate {
 pub mod mode {
     include!(concat!(env!("OUT_DIR"), "/mode.rs"));
 }
+/// Slot inventory model shared with the PS1 build.
+pub mod inventory {
+    include!(concat!(env!("OUT_DIR"), "/inventory.rs"));
+}
 /// The PS1 edit store (per-chunk, 4,096 edits, packed card format).
 pub mod edits {
     include!(concat!(env!("OUT_DIR"), "/edits.rs"));

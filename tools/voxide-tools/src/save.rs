@@ -1,7 +1,7 @@
 //! Host-side memory-card save inspector and edit-store vacuum.
 //!
 //! Reads raw 128 KiB PS1 memory-card images (`.mcd`/`.mcr`) through `psx-mc`,
-//! walks the packed VOXS edit section (v16..=v23) the same way the console
+//! walks the packed VOXS edit section (v16..=v25) the same way the console
 //! does, and reports record/cell/header/block statistics. The vacuum repacks
 //! the box cells with a global greedy pass (preserving line records and
 //! protected chunks) and writes the result back into the card image only when
@@ -21,7 +21,7 @@ const WORLD_TITLE: &str = "VOXIDE DELUXE";
 const MAGIC: &[u8; 4] = b"VOXS";
 const REGION_MAGIC: &[u8; 4] = b"VOXR";
 const REGION_HDR: usize = 12;
-const MAX_VERSION: u16 = 24;
+const MAX_VERSION: u16 = 25;
 const BLOCK_KINDS: usize = 128;
 const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 16;
@@ -68,6 +68,7 @@ const REGION_BYTES: usize = 8;
 const OFF_NAME: usize = OFF_REGION + REGION_BYTES;
 const NAME_BYTES: usize = 8;
 const CHEST_BITS: usize = BLOCK_KINDS / 8;
+const CHEST_SLOTS_BYTES: usize = 27 * 4;
 const MAX_EXT: i32 = 127;
 
 /// Which packed record shape a record uses.
@@ -304,6 +305,7 @@ struct Layout {
     hdr: usize,
     pos: usize,
     packed: bool,
+    slots: bool,
 }
 
 fn layout(version: u16) -> Result<Layout, String> {
@@ -334,6 +336,7 @@ fn layout(version: u16) -> Result<Layout, String> {
         hdr: counts + 4,
         pos: if version >= 4 { 8 } else { 6 },
         packed: version >= 15,
+        slots: version >= 25,
     })
 }
 
@@ -349,7 +352,9 @@ fn edits_offset(payload: &[u8], l: &Layout) -> Option<usize> {
     }
     let mut at = l.hdr;
     for _ in 0..chests {
-        if l.packed {
+        if l.slots {
+            at += l.pos + CHEST_SLOTS_BYTES;
+        } else if l.packed {
             let bits = payload.get(at + l.pos..at + l.pos + CHEST_BITS)?;
             let held: usize = bits.iter().map(|b| b.count_ones() as usize).sum();
             at += l.pos + CHEST_BITS + held * 2;
@@ -653,7 +658,7 @@ fn parse_world(payload: &[u8]) -> Result<(EditStats, Layout, u16, Option<(u8, [u
     Ok((parsed.stats, l, version, split))
 }
 
-/// Validate a standard VOXS world payload (packed v16..=v24) without a card.
+/// Validate a standard VOXS world payload (packed v16..=v25) without a card.
 /// Returns `(version, world name, dimension, regions)`.
 pub fn validate_payload(payload: &[u8]) -> Result<(u16, String, u8, u8), String> {
     let (stats, _l, version, _split) = parse_world(payload)?;

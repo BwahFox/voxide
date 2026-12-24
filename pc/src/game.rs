@@ -2523,6 +2523,39 @@ impl Game {
         self.world.set(dim, x, y, z, AIR);
         let _ = self.record_edit(dim, x, y, z, AIR);
         self.sim.note_block(x, y, z, AIR);
+        // Foliage growing on the broken block pops off with it (tall grass,
+        // flowers, saplings), matching PS1's blocks::settle.
+        let above = self.world.get(dim, x, y + 1, z);
+        let ak = kind_of(above);
+        if matches!(
+            ak,
+            crate::TALL_GRASS | crate::FLOWER_R | crate::FLOWER_Y | crate::SAPLING
+        ) {
+            if ak == crate::TALL_GRASS {
+                if seed % 8 == 0 {
+                    self.sim.spawn_drop(
+                        x * BLOCK + BLOCK / 2,
+                        (y + 1) * BLOCK + BLOCK / 4,
+                        z * BLOCK + BLOCK / 2,
+                        crate::SEEDS,
+                        1,
+                        seed ^ 7,
+                    );
+                }
+            } else if ak == crate::SAPLING {
+                self.sim.spawn_drop(
+                    x * BLOCK + BLOCK / 2,
+                    (y + 1) * BLOCK + BLOCK / 4,
+                    z * BLOCK + BLOCK / 2,
+                    crate::SAPLING,
+                    1,
+                    seed ^ 8,
+                );
+            }
+            self.world.set(dim, x, y + 1, z, AIR);
+            let _ = self.record_edit(dim, x, y + 1, z, AIR);
+            self.sim.note_block(x, y + 1, z, AIR);
+        }
         self.sim.redstone.mark_dirty();
         {
             let _ctx = crate::shim::enter(&mut self.world, &mut self.save);

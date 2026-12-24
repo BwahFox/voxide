@@ -45,10 +45,12 @@ made on either version can be copied to the other:
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 24, byte-for-byte the same layout as
-  `game/src/save.rs`. Older versions 1..23 (except the unreleased 14/15) are
-  read; new saves are written as version 24 with world-coordinate edit boxes,
-  diagonal line records and ribbons.
+- Payload: `VOXS` version 25, byte-for-byte the same layout as
+  `game/src/save.rs`. Versions 23, 24 and 25 are read (the rolling two-format
+  window matches PS1; pre-v23 saves convert through 0.9.1 first, see
+  `docs/SAVE-CONVERSION.md`). New saves write the v25 slot-inventory player
+  and 27-slot chest records via the shared `inventory.rs` model; the PC runtime
+  still bridges its count-pool inventory/UI until the full slot UI port lands.
 
 Default card path, in order:
 
@@ -115,9 +117,11 @@ Implemented on the PC port:
   surface (and past solid blocks above it) instead of burying it.
 - Diagonal stair-step lines of one block (horizontal and 3D), and thickness
   2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
-  saved in VOXS v24; adjacent same-wall doors share their facing and
-  get mirrored hinge sides so they form real double doors (each leaf opens
-  independently).
+  saved in VOXS v25 (v23/v24 still load); adjacent same-wall doors share their
+  facing and get mirrored hinge sides so they form real double doors (each leaf
+  opens independently). Tall grass, flowers and saplings pop off when the block
+  underneath them is broken, and generated meadow foliage is kept light to
+  limit clearing edits.
 - Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
   mob/wolf/dragon save state and day/night clock with persistent time-of-day
   lock (shared world flag).
@@ -151,7 +155,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v24 edit list as the game, so saved maps load directly on PS1 or
+the same VOXS v25 edit list as the game, so saved maps load directly on PS1 or
 PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
 seed + edits, exactly like a normal save.
 

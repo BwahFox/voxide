@@ -512,10 +512,13 @@ fn maybe_decoration(
     if blk[lidx(lx, top, lz)] != AIR {
         return;
     }
+    // Keep meadows light to match PS1: clearing ground breaks the foliage too,
+    // and every popped plant is an AIR edit in the save. About one column in
+    // eight (9% tall grass, 2% red flowers, 1% yellow).
     let plant = match hash2(wx, wz, seedx(seed_extra) + 500) % 100 {
-        0..=23 => TALL_GRASS,
-        24..=27 => FLOWER_R,
-        28..=31 => FLOWER_Y,
+        0..=8 => TALL_GRASS,
+        9..=10 => FLOWER_R,
+        11 => FLOWER_Y,
         _ => return,
     };
     blk[lidx(lx, top, lz)] = plant;
