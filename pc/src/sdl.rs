@@ -20,6 +20,14 @@ pub struct Rect {
     pub h: c_int,
 }
 
+#[repr(C)]
+struct SdlDisplayMode {
+    format: u32,
+    w: c_int,
+    h: c_int,
+    refresh_rate: c_int,
+}
+
 const SDL_INIT_VIDEO: u32 = 0x0000_0020;
 const SDL_INIT_AUDIO: u32 = 0x0000_0010;
 const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
@@ -30,6 +38,8 @@ const SDL_RENDERER_ACCELERATED: u32 = 0x0000_0002;
 const SDL_RENDERER_PRESENTVSYNC: u32 = 0x0000_0004;
 const SDL_RENDERER_SOFTWARE: u32 = 0x0000_0001;
 const SDL_PIXELFORMAT_ARGB8888: u32 = 0x1636_2004;
+const SDL_WINDOW_FULLSCREEN_DESKTOP: u32 = 0x0000_1001;
+const SDL_WINDOWPOS_CENTERED: c_int = 0x2FFF_0000;
 
 #[link(name = "SDL2")]
 extern "C" {
@@ -77,6 +87,11 @@ extern "C" {
         pixels: *const c_void,
         pitch: c_int,
     ) -> c_int;
+    fn SDL_GetRendererOutputSize(renderer: *mut SdlRenderer, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn SDL_SetWindowSize(window: *mut SdlWindow, w: c_int, h: c_int);
+    fn SDL_SetWindowPosition(window: *mut SdlWindow, x: c_int, y: c_int);
+    fn SDL_SetWindowFullscreen(window: *mut SdlWindow, flags: u32) -> c_int;
+    fn SDL_GetDesktopDisplayMode(display_index: c_int, mode: *mut SdlDisplayMode) -> c_int;
     fn SDL_PollEvent(event: *mut c_void) -> c_int;
     fn SDL_StartTextInput();
     fn SDL_StopTextInput();
@@ -201,6 +216,7 @@ pub const SC_SPACE: i32 = 44;
 pub const SC_F1: i32 = 58;
 pub const SC_F2: i32 = 59;
 pub const SC_F3: i32 = 60;
+pub const SC_F11: i32 = 68;
 pub const SC_F4: i32 = 61;
 pub const SC_F5: i32 = 62;
 pub const SC_DELETE: i32 = 76;
@@ -232,6 +248,23 @@ pub enum Event {
     MouseMove { dx: i32, dy: i32, x: i32, y: i32 },
     MouseButton { button: u8, down: bool },
     Wheel { y: i32 },
+}
+
+/// Aspect-preserving destination rectangle centred inside `out_w x out_h`.
+pub fn fit_aspect_rect(out_w: i32, out_h: i32, src_w: usize, src_h: usize) -> (i32, i32, i32, i32) {
+    if out_w <= 0 || out_h <= 0 || src_w == 0 || src_h == 0 {
+        return (0, 0, out_w.max(1), out_h.max(1));
+    }
+    let src_aspect = src_w as f32 / src_h as f32;
+    let out_aspect = out_w as f32 / out_h as f32;
+    let (dw, dh) = if out_aspect > src_aspect {
+        let dw = ((out_h as f32) * src_aspect).round().max(1.0) as i32;
+        (dw.min(out_w), out_h)
+    } else {
+        let dh = ((out_w as f32) / src_aspect).round().max(1.0) as i32;
+        (out_w, dh.min(out_h))
+    };
+    ((out_w - dw) / 2, (out_h - dh) / 2, dw, dh)
 }
 
 pub struct Sdl {
@@ -329,6 +362,64 @@ impl Sdl {
         }
     }
 
+    /// Largest integer window scale that fits comfortably on the primary
+    /// display (falling back to 3x when the display mode is unavailable).
+    pub fn auto_scale(w: usize, h: usize) -> usize {
+        unsafe {
+            let mut mode = SdlDisplayMode {
+                format: 0,
+                w: 0,
+                h: 0,
+                refresh_rate: 0,
+            };
+            if SDL_GetDesktopDisplayMode(0, &mut mode) == 0 && mode.w > 0 && mode.h > 0 && w > 0 && h > 0 {
+                let sx = (mode.w as f32 * 0.90) / w as f32;
+                let sy = (mode.h as f32 * 0.90) / h as f32;
+                let s = sx.min(sy).floor() as i32;
+                return s.clamp(1, 16) as usize;
+            }
+        }
+        3
+    }
+
+    pub fn scale_value(pref: u8, w: usize, h: usize) -> usize {
+        if pref == 0 {
+            Self::auto_scale(w, h)
+        } else {
+            pref.clamp(1, 16) as usize
+        }
+    }
+
+    pub fn set_window_scale(&mut self, scale: usize) {
+        if self.headless || self.window.is_null() {
+            return;
+        }
+        let s = scale.clamp(1, 16) as c_int;
+        unsafe {
+            SDL_SetWindowSize(self.window, self.w as c_int * s, self.h as c_int * s);
+            SDL_SetWindowPosition(self.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        }
+    }
+
+    pub fn set_fullscreen(&mut self, on: bool) {
+        if self.headless || self.window.is_null() {
+            return;
+        }
+        unsafe {
+            SDL_SetWindowFullscreen(
+                self.window,
+                if on { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0 },
+            );
+        }
+    }
+
+    pub fn apply_display(&mut self, scale_pref: u8, fullscreen: bool) {
+        self.set_fullscreen(fullscreen);
+        if !fullscreen {
+            self.set_window_scale(Self::scale_value(scale_pref, self.w, self.h));
+        }
+    }
+
     pub fn set_title(&mut self, title: &str) {
         if !self.window.is_null() {
             if let Ok(c) = CString::new(title) {
@@ -350,11 +441,28 @@ impl Sdl {
             );
             SDL_SetRenderDrawColor(self.renderer, 0, 0, 0, 255);
             SDL_RenderClear(self.renderer);
+            let (mut ow, mut oh) = (0, 0);
+            if SDL_GetRendererOutputSize(self.renderer, &mut ow, &mut oh) != 0
+                || ow <= 0
+                || oh <= 0
+            {
+                ow = self.w as c_int;
+                oh = self.h as c_int;
+            }
+            // Preserve the 320x240 (4:3) logical aspect: pillarbox ultrawide
+            // and letterbox tall windows instead of stretching.
+            let (dx, dy, dw, dh) = fit_aspect_rect(ow, oh, self.w, self.h);
+            let dst = Rect {
+                x: dx,
+                y: dy,
+                w: dw,
+                h: dh,
+            };
             SDL_RenderCopy(
                 self.renderer,
                 self.texture,
                 std::ptr::null(),
-                std::ptr::null(),
+                &dst,
             );
             SDL_RenderPresent(self.renderer);
         }
@@ -611,5 +719,20 @@ impl Drop for Mixer {
                 Mix_CloseAudio();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aspect_fit_pillarboxes_ultrawide_and_letterboxes_tall() {
+        // 5120x1440 ultrawide: 4:3 content fills the height.
+        assert_eq!(fit_aspect_rect(5120, 1440, 320, 240), (1600, 0, 1920, 1440));
+        // 1600x1200 is already 4:3: fills exactly.
+        assert_eq!(fit_aspect_rect(1600, 1200, 320, 240), (0, 0, 1600, 1200));
+        // Tall window letterboxes vertically.
+        assert_eq!(fit_aspect_rect(1000, 1000, 320, 240), (0, 125, 1000, 750));
     }
 }

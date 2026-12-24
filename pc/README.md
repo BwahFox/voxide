@@ -86,6 +86,12 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
   `Enter` craft, `Shift+Enter` craft max, `C` filter recipes. PC recipes and
   creative tabs come from the shared frozen `LAYOUT0.DAT` revision.
+- **Display**: the window auto-fits the monitor at an integer scale by
+  default. `F11` toggles borderless fullscreen; `--scale N` (1..16, or `auto`)
+  and `--fullscreen`/`--windowed` override at launch. OPTIONS has `WINDOW
+  SCALE` and `FULLSCREEN` rows (saved in the settings profile). Rendering keeps
+  the 4:3 logical frame aspect, pillarboxing ultrawide displays instead of
+  stretching.
 - Boot shows the Purring Cat Studios intro (skip with any key/click after the
   first frames, `--skip-intro` to bypass); `T` stop a jukebox track, `Esc`
   pause / back, `F3` debug overlay,
@@ -199,6 +205,7 @@ possible too.
 
 ```
 voxide-pc [--card PATH] [play]
+voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky] [--load-slot N]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card

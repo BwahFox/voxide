@@ -11,7 +11,7 @@ use crate::save::{
     self, Chest, Furnace, Outcome, Player, WorldEntry, WorldSave,
 };
 use crate::sdl::{Event, SC_0, SC_1, SC_9, SC_A, SC_BACKSPACE, SC_C, SC_D, SC_DOWN, SC_E,
-                 SC_ESCAPE, SC_F3, SC_G, SC_H, SC_LEFT, SC_LEFTBRACKET, SC_Q, SC_R, SC_RETURN,
+                 SC_ESCAPE, SC_F3, SC_F11, SC_G, SC_H, SC_LEFT, SC_LEFTBRACKET, SC_Q, SC_R, SC_RETURN,
                  SC_RIGHT, SC_RIGHTBRACKET, SC_S, SC_SPACE, SC_T, SC_TAB, SC_U, SC_UP, SC_V, SC_W,
                  SC_X};
 use crate::signs::Signs;
@@ -43,6 +43,9 @@ const POTION_REGEN_TIME: u16 = crate::units::secs(45) as u16;
 const REGEN_POTION_PERIOD: u16 = crate::units::java_ticks(50) as u16;
 const MAX_EFFICIENCY: u8 = 3;
 const ENCHANT_LEVELS: i32 = 3;
+/// PC-only profile game_bytes slots (PS1 ignores bytes 3..7).
+const GB_DISPLAY_SCALE: usize = 3;
+const GB_FULLSCREEN: usize = 4;
 
 const VOXIDE_ACTIONS: ActionMap<5> = ActionMap::new([
     ActionBinding::new(button::UP, 0),
@@ -191,6 +194,9 @@ pub struct Game {
     pub craft: CraftUi,
     pub inv: InvUi,
     pub settings_sel: usize,
+    /// PC display prefs: 0 = auto-fit window scale, 1..16 fixed integer scale.
+    pub display_scale: u8,
+    pub display_fullscreen: bool,
     pub pick: Pick,
     pub keys: std::collections::HashSet<i32>,
     pub mouse: [bool; 5],
@@ -289,6 +295,12 @@ impl Game {
         music.set_volume(&mut audio, settings.music_volume as i32, 0);
         music.enter_title(&mut audio, 0);
         let ui_scale_level = settings.game_bytes[0].min(3);
+        let display_scale = if settings.game_bytes[GB_DISPLAY_SCALE] > 16 {
+            0
+        } else {
+            settings.game_bytes[GB_DISPLAY_SCALE]
+        };
+        let display_fullscreen = settings.game_bytes[GB_FULLSCREEN] == 1;
         let mut g = Self {
             card_path,
             card: card_tmp,
@@ -319,6 +331,8 @@ impl Game {
             },
             inv: InvUi::new(),
             settings_sel: 0,
+            display_scale,
+            display_fullscreen,
             pick: Pick::NONE,
             keys: std::collections::HashSet::new(),
             mouse: [false; 5],
@@ -440,6 +454,11 @@ impl Game {
                         let fresh = self.keys.insert(*sc);
                         if fresh && self.screen == Screen::World {
                             self.key_world_edge(*sc);
+                        }
+                        if fresh && *sc == SC_F11 {
+                            self.set_display_fullscreen(!self.display_fullscreen);
+                            self.audio.play(self.audio.click());
+                            continue;
                         }
                         self.on_key(*sc, *shift, *ctrl);
                     } else {
@@ -1945,7 +1964,24 @@ impl Game {
     // --------------------------------------------------------------------
     // Settings keys
     // --------------------------------------------------------------------
-    const SETTINGS_ROWS: usize = 13;
+    const SETTINGS_ROWS: usize = 15;
+    pub fn set_display_scale(&mut self, scale: u8) {
+        self.display_scale = scale.min(16);
+        self.settings.game_bytes[GB_DISPLAY_SCALE] = self.display_scale;
+    }
+    pub fn set_display_fullscreen(&mut self, on: bool) {
+        self.display_fullscreen = on;
+        self.settings.game_bytes[GB_FULLSCREEN] = on as u8;
+    }
+    /// CLI-only overrides (recorded in the in-memory profile too).
+    pub fn apply_cli_display(&mut self, scale: Option<u8>, fullscreen: Option<bool>) {
+        if let Some(s) = scale {
+            self.set_display_scale(s);
+        }
+        if let Some(f) = fullscreen {
+            self.set_display_fullscreen(f);
+        }
+    }
     fn key_settings(&mut self, sc: i32, from_title: bool) {
         let n = Self::SETTINGS_ROWS;
         if sc == SC_UP || sc == SC_W {
@@ -1960,11 +1996,11 @@ impl Game {
             self.audio.play(self.audio.click());
         } else if sc == SC_RETURN || sc == SC_SPACE {
             match self.settings_sel {
-                11 => {
+                13 => {
                     self.save_settings(false);
                     self.audio.play(self.audio.confirm());
                 }
-                12 => {
+                14 => {
                     self.audio.play(self.audio.click());
                     self.screen = if from_title {
                         Screen::Title
@@ -2042,6 +2078,25 @@ impl Game {
             }
             10 => {
                 self.settings.game_bytes[2] = if self.settings.game_bytes[2] == 1 { 0 } else { 1 };
+            }
+            11 => {
+                let n = if dir > 0 {
+                    if self.display_scale == 0 {
+                        1
+                    } else if self.display_scale >= 16 {
+                        0
+                    } else {
+                        self.display_scale + 1
+                    }
+                } else if self.display_scale == 0 {
+                    16
+                } else {
+                    self.display_scale - 1
+                };
+                self.set_display_scale(n);
+            }
+            12 => {
+                self.set_display_fullscreen(!self.display_fullscreen);
             }
             _ => {}
         }
@@ -5301,8 +5356,8 @@ impl Game {
     fn draw_settings(&mut self, fb: &mut Fb) {
         fb.text_centered(10, "OPTIONS", (0xF0, 0xF0, 0xF0), 2);
         let p = render::rgb(0xC6, 0xC6, 0xC6);
-        fb.fill_rect(22, 32, 276, 176, p);
-        fb.outline(22, 32, 276, 176, render::rgb(20, 20, 20));
+        fb.fill_rect(22, 30, 276, 172, p);
+        fb.outline(22, 30, 276, 172, render::rgb(20, 20, 20));
         let safe = match self.ui_scale_level {
             0 => "100%",
             1 => "90%",
@@ -5338,21 +5393,33 @@ impl Game {
                 "30 FPS CAP: {}",
                 if self.fps_cap_30() { "ON" } else { "OFF" }
             ),
+            format!(
+                "WINDOW SCALE: {}",
+                if self.display_scale == 0 {
+                    "AUTO".to_string()
+                } else {
+                    format!("{}X", self.display_scale)
+                }
+            ),
+            format!(
+                "FULLSCREEN: {}",
+                if self.display_fullscreen { "ON" } else { "OFF" }
+            ),
             "SAVE SETTINGS".to_string(),
             "BACK".to_string(),
         ];
         for (i, s) in rows.iter().enumerate() {
-            let y = 40 + i as i32 * 12;
+            let y = 36 + i as i32 * 11;
             let sel = i == self.settings_sel;
             if sel {
-                fb.fill_rect(28, y - 2, 264, 11, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(28, y - 2, 264, 10, render::rgb(0x55, 0x66, 0x99));
             }
             let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
             fb.text_plain(36, y, s, c, 1);
         }
         fb.text_plain(
             28,
-            186,
+            204,
             &format!(
                 "{}  {}",
                 self.settings_msg,
@@ -5361,7 +5428,7 @@ impl Game {
             (0x40, 0x20, 0x20),
             1,
         );
-        fb.text(24, 214, "W/S: ROW   A/D: CHANGE   ENTER: OK   ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+        fb.text(24, 222, "W/S: ROW   A/D: CHANGE   ENTER: OK   ESC: BACK  F11 FULLSCREEN", (0xFF, 0xFF, 0xFF), 1);
     }
 
     fn draw_controls(&mut self, fb: &mut Fb) {
@@ -5378,19 +5445,19 @@ impl Game {
             "SHIFT ........... SNEAK / FLY DOWN",
             "CTRL ............ SPRINT",
             "1-9 / WHEEL ..... HOTBAR SLOT",
-            "E ............... INVENTORY & CRAFTING",
-            "  IN INVENTORY .. G/U ARMOR  V WEAPON  H OFFHAND",
+            "E ............... INVENTORY (TAB PAGES)",
+            "  SLOTS ......... ENTER TAKE/PLACE  X HALF  T QUICK",
+            "  SLOTS ......... Q DROP/BACK  R SORT  G/U ARMOR",
+            "  SLOTS ......... H OFFHAND  V NEXT TOOL",
             "Q ............... DROP ONE (SHIFT+Q: STACK)",
             "R ............... SORT HOTBAR",
             "F3 .............. TOGGLE DEBUG INFO",
             "F1 .............. HIDE HUD",
+            "F11 ............. TOGGLE FULLSCREEN",
             "L ............... TOGGLE TIME-OF-DAY LOCK",
-            "TAB ............. SWITCH PANE IN CONTAINERS",
             "ESC ............. PAUSE / BACK",
-            "JUKEBOX: RIGHT CLICK TO OPEN, W/S TRACK,",
-            "A/D MODE, ENTER PLAY, Q STOP, ESC CLOSE.",
-            "PS1 SAVES: COPY A 128 KiB .mcd/.mcr IMAGE TO",
-            "OR FROM A PLAYSTATION MEMORY CARD. FILES ARE",
+            "PAD: STICKS, TRIGGERS, FACE BUTTONS, L1/R1",
+            "PS1 SAVES: COPY A 128 KiB .mcd/.mcr IMAGE TO/FROM",
             "BESLES-00000VOXIDE01..99, TITLE 'VOXIDE DELUXE'.",
         ];
         for (i, s) in lines.iter().enumerate() {
@@ -6679,6 +6746,35 @@ mod tests {
         assert!(g.world.aabb_collides(x, base, z));
         assert!(g.world.aabb_collides(x, base + 100, z));
         assert!(!g.world.aabb_collides(x, base + 2 * BLOCK + 1, z));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_display_scale_and_fullscreen_settings_update_profile() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("display");
+        let mut g = Game::new(path.clone()).unwrap();
+        // Fresh profile: auto window scale, windowed.
+        assert_eq!(g.display_scale, 0);
+        assert!(!g.display_fullscreen);
+        g.adjust_setting(11, 1);
+        assert_eq!(g.display_scale, 1);
+        g.adjust_setting(11, 1);
+        assert_eq!(g.display_scale, 2);
+        g.adjust_setting(11, -1);
+        g.adjust_setting(11, -1);
+        assert_eq!(g.display_scale, 0);
+        g.adjust_setting(11, -1);
+        assert_eq!(g.display_scale, 16);
+        g.adjust_setting(12, 1);
+        assert!(g.display_fullscreen);
+        assert_eq!(g.settings.game_bytes[GB_FULLSCREEN], 1);
+        g.adjust_setting(12, 1);
+        assert!(!g.display_fullscreen);
+        g.set_display_scale(6);
+        g.set_display_fullscreen(true);
+        assert_eq!(g.settings.game_bytes[GB_DISPLAY_SCALE], 6);
+        assert_eq!(g.settings.game_bytes[GB_FULLSCREEN], 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

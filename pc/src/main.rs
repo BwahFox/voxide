@@ -17,7 +17,7 @@ fn usage() {
         "voxide-pc {} - native PC port of VoXide Deluxe
 
 USAGE:
-  voxide-pc [--card PATH] [--skip-intro] [play]
+  voxide-pc [--card PATH] [--skip-intro] [--scale N|auto] [--fullscreen|--windowed] [play]
   voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N]
   voxide-pc card new PATH                 create a formatted 128 KiB PS1 card
   voxide-pc card list PATH                list files on a PS1 card image
@@ -68,6 +68,8 @@ fn main() {
     let mut auto_sky = false;
     let mut headless = false;
     let mut skip_intro = false;
+    let mut cli_scale: Option<u8> = None;
+    let mut cli_fullscreen: Option<bool> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -107,6 +109,17 @@ fn main() {
                 }
             }
             "--skip-intro" => skip_intro = true,
+            "--scale" => {
+                i += 1;
+                if i < args.len() {
+                    cli_scale = Some(parse_display_scale(&args[i]).unwrap_or(0));
+                }
+            }
+            a if a.starts_with("--scale=") => {
+                cli_scale = Some(parse_display_scale(&a[8..]).unwrap_or(0));
+            }
+            "--fullscreen" => cli_fullscreen = Some(true),
+            "--windowed" => cli_fullscreen = Some(false),
             "--play" => {}
             other => {
                 eprintln!("voxide-pc: unknown argument {other}");
@@ -120,7 +133,7 @@ fn main() {
         std::env::set_var("SDL_VIDEODRIVER", "dummy");
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
-    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless, skip_intro) {
+    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless, skip_intro, cli_scale, cli_fullscreen) {
         eprintln!("voxide-pc: {e}");
         std::process::exit(1);
     }
@@ -137,6 +150,8 @@ fn run_game(
     auto_sky: bool,
     headless: bool,
     skip_intro: bool,
+    cli_scale: Option<u8>,
+    cli_fullscreen: Option<bool>,
 ) -> Result<(), String> {
     let mut game = Game::new(card_path)?;
     let mut fb = Fb::new();
@@ -155,7 +170,14 @@ fn run_game(
             return Err(format!("load slot {}: {e}", slot + 1));
         }
     }
-    let mut sdl = Sdl::new("VoXide Deluxe - PC Port", fb.w, fb.h, headless)?;
+    game.apply_cli_display(cli_scale, cli_fullscreen);
+    let start_scale = Sdl::scale_value(game.display_scale, fb.w, fb.h);
+    let mut sdl = Sdl::new_scaled("VoXide Deluxe - PC Port", fb.w, fb.h, headless, start_scale)?;
+    if !headless && game.display_fullscreen {
+        sdl.set_fullscreen(true);
+    }
+    let mut applied_scale = game.display_scale;
+    let mut applied_fullscreen = game.display_fullscreen;
     let mut mouse_captured = false;
     let mut text_on = false;
     let mut last = Instant::now();
@@ -205,6 +227,13 @@ fn run_game(
         let pad = sdl.poll_pad();
         game.handle_events(&events);
         game.update_pad(pad);
+        if game.display_scale != applied_scale || game.display_fullscreen != applied_fullscreen {
+            applied_scale = game.display_scale;
+            applied_fullscreen = game.display_fullscreen;
+            if !headless {
+                sdl.apply_display(applied_scale, applied_fullscreen);
+            }
+        }
         if game.quit || game.exit_to_desktop {
             break;
         }
@@ -272,6 +301,14 @@ fn run_game(
         }
     }
     Ok(())
+}
+
+fn parse_display_scale(s: &str) -> Option<u8> {
+    let t = s.trim().to_ascii_lowercase();
+    if t == "auto" || t == "0" {
+        return Some(0);
+    }
+    t.parse::<u8>().ok().map(|v| v.clamp(1, 16))
 }
 
 fn write_ppm(path: &std::path::Path, w: usize, h: usize, px: &[u32]) -> Result<(), String> {
