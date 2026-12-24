@@ -12814,7 +12814,7 @@ fn trace_pick(cam: &Camera, fluids: bool, portals: bool) -> Pick {
             // panel or a torch lets the ray go on to what is behind.
             let mut dist = t_in >> T_FRAC;
             let mut hit = true;
-            if is_small_block(b) {
+            if is_small_block(b) && kind_of(b) != RAIL {
                 match shape::ray_hit(b, cell[0], cell[1], cell[2], pos, dir, PICK_RANGE) {
                     Some(t) => dist = t,
                     None => hit = false,
