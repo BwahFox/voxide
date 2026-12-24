@@ -883,6 +883,7 @@ fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
 
 /// Intersection of a shape with one chunk, or None.
 #[inline(never)]
+#[optimize(size)]
 fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
     if r.kind >= 2 {
         let (first, last, k0, k1) = ribbon_chunk_rect(r, cx, cz)?;

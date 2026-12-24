@@ -138,6 +138,7 @@ pub fn reload<F: FnMut(usize, usize)>(dim: u8, extra: i32, bx: i32, bz: i32, mut
 
 /// Reset every chunk/pool/stream static so `init` can regenerate a fresh world
 /// with `extra` mixed into the seed (the "NEW WORLD" path).
+#[optimize(size)]
 pub fn prepare_new_world(extra: i32) {
     fluid_reset();
     unsafe {

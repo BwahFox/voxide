@@ -9206,7 +9206,12 @@ fn emit_mob_parts(
 #[inline(never)]
 #[optimize(size)]
 fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
-    let (hw, h) = mob::dims(m.kind);
+    let (mut hw, mut h) = mob::dims(m.kind);
+    if m.kind == mob::SAPPER && m.swell != 0 {
+        let g = (m.swell as i32 * hw) >> 10;
+        hw += g;
+        h += g * 2;
+    }
     if m.kind == mob::DRAGON {
         render_dragon(cam, m, hw, h, count);
         return;
@@ -9353,7 +9358,8 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         );
     } else if m.kind == mob::SAPPER {
         // Creeper silhouette: four short corner legs, a tall trunk and a big
-        // head rather than the two-legged humanoid template.
+        // head rather than the two-legged humanoid template. Its fuse swells
+        // the body and head up to 1.5x just before detonation.
         let leg_h = h / 4;
         let lw = hw / 3;
         let f = hw - lw;
@@ -9364,10 +9370,10 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             while k < 4 {
                 let front = if k < 2 { 1 } else { -1 };
                 let right = if k & 1 == 0 { 1 } else { -1 };
-                let sw = if (front > 0) == (right > 0) { s1 } else { s2 };
+                let sw2 = if (front > 0) == (right > 0) { s1 } else { s2 };
                 emit_facing_box(
                     cam, x, z, fx, fz,
-                    front * f + sw, right * f,
+                    front * f + sw2, right * f,
                     lw, lw,
                     y, y + leg_h,
                     legc, count,
@@ -9693,7 +9699,15 @@ fn render_mobs(cam: &Camera) {
         }
         i += 1;
     }
-    // Arrows as small dark boxes.
+    render_arrows(cam, &mut count);
+    crate::vehicle::render(cam, &mut count);
+    tnt::render(cam, &mut count);
+}
+
+/// Arrows as small dark boxes.
+#[inline(never)]
+#[optimize(size)]
+fn render_arrows(cam: &Camera, count: &mut usize) {
     let mut j = 0;
     while j < mob::arrow_cap() {
         let (alive, ax, ay, az) = mob::arrow_view(j);
@@ -9701,13 +9715,11 @@ fn render_mobs(cam: &Camera) {
             let dx = (ax - cam.x).abs();
             let dz = (az - cam.z).abs();
             if dx + dz <= FAR_Z + 4 * BLOCK {
-                emit_arrow(cam, (ax, ay, az), mob::arrow_vel(j), &mut count);
+                emit_arrow(cam, (ax, ay, az), mob::arrow_vel(j), count);
             }
         }
         j += 1;
     }
-    crate::vehicle::render(cam, &mut count);
-    tnt::render(cam, &mut count);
 }
 
 // ---- Cross-sprite plants: wheat + saplings as X-billboards ----
@@ -10861,8 +10873,13 @@ fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i
     let bob = if phase < 4 { phase } else { 7 - phase };
     let yb = y + bob;
     let half = 8i32;
-    let rx = (cam.cy * half) >> 12;
-    let rz = (-cam.sy * half) >> 12;
+    let spin = sincos::cos_q12(((tick.wrapping_mul(45).wrapping_add(i as u32 * 700)) & 0x0FFF) as u16);
+    if spin > -128 && spin < 128 {
+        return;
+    }
+    let hx = (half * spin) >> 12;
+    let rx = (cam.cy * hx) >> 12;
+    let rz = (-cam.sy * hx) >> 12;
     let verts = [
         (x - rx, yb + half * 2, z - rz),
         (x + rx, yb + half * 2, z + rz),
@@ -14873,14 +14890,17 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
         dark,
         count,
     );
-    // Wings, swept out to the sides.
+    // Wings, swept out to the sides and beating with the gait phase.
+    let flap = gait(m.walk, h / 8, false);
+    let wy0 = y + h / 2 + flap;
+    let wy1 = y + h * 2 / 3 + flap;
     emit_box(
         cam,
         x - hw * 2,
-        y + h / 2,
+        wy0,
         z - hw / 2,
         x - hw / 2,
-        y + h * 2 / 3,
+        wy1,
         z + hw / 2,
         wing,
         count,
@@ -14888,10 +14908,10 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
     emit_box(
         cam,
         x + hw / 2,
-        y + h / 2,
+        wy0,
         z - hw / 2,
         x + hw * 2,
-        y + h * 2 / 3,
+        wy1,
         z + hw / 2,
         wing,
         count,

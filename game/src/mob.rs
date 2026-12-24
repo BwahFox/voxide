@@ -467,6 +467,8 @@ pub struct MobView {
     pub hurt: bool,
     /// A charged sapper, blinking its blue aura on (every 0.15 s).
     pub charged: bool,
+    /// Sapper fuse progress 0..255, for the swell before detonation.
+    pub swell: u8,
     /// Sitting tamed wolf (rendered lower, no legs).
     pub sit: bool,
 }
@@ -487,6 +489,11 @@ pub fn get(i: usize) -> MobView {
         // by nothing at all -- a dead field. It is the damage flash now.
         hurt: m.hurt_cd > HURT_TICKS - FLASH_TICKS,
         charged: m.charged && (unsafe { BURN_TICK } / ms(150) as u16) % 2 == 0,
+        swell: if m.kind == SAPPER && m.fuse > 0 {
+            (m.fuse.min(FUSE_MAX) * 255 / FUSE_MAX) as u8
+        } else {
+            0
+        },
         sit: m.sit,
     }
 }
@@ -735,6 +742,7 @@ pub fn set_dragon_slain(slain: bool) {
 /// the air unless it has been slain. Anywhere else, no dragon: it never
 /// despawns by distance, so without this it followed you home through the
 /// portal, and every return to the Void added another.
+#[optimize(size)]
 pub fn settle_dragon(in_void: bool, px: i32, pz: i32) {
     let alive = dragon_status().is_some();
     if in_void && !alive && !dragon_slain() {

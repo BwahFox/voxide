@@ -90,6 +90,7 @@ fn spawn(kind: u8, dim: u8, x: i32, y: i32, z: i32, yaw: u16) -> Option<usize> {
 }
 
 /// Place a boat on the water block at (bx, by, bz).
+#[optimize(size)]
 pub fn spawn_boat_at(bx: i32, by: i32, bz: i32, yaw: u16) -> Option<usize> {
     if !is_water(get_block_i32(bx, by, bz)) {
         return None;
