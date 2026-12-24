@@ -184,6 +184,22 @@ pub const LEVER: u8 = 103;
 pub const PISTON_HEAD: u8 = 104;
 pub const JUKEBOX: u8 = 105;
 pub const SIGN: u8 = 106;
+/// Colored wool blocks; white is WOOL (32), these use extra wool texture rows.
+pub const ORANGE_WOOL: u8 = 107;
+pub const MAGENTA_WOOL: u8 = 108;
+pub const LIGHT_BLUE_WOOL: u8 = 109;
+pub const YELLOW_WOOL: u8 = 110;
+pub const LIME_WOOL: u8 = 111;
+pub const PINK_WOOL: u8 = 112;
+pub const GRAY_WOOL: u8 = 113;
+pub const LIGHT_GRAY_WOOL: u8 = 114;
+pub const CYAN_WOOL: u8 = 115;
+pub const PURPLE_WOOL: u8 = 116;
+pub const BLUE_WOOL: u8 = 117;
+pub const BROWN_WOOL: u8 = 118;
+pub const GREEN_WOOL: u8 = 119;
+pub const RED_WOOL: u8 = 120;
+pub const BLACK_WOOL: u8 = 121;
 
 pub const BLOCK_KINDS: usize = 128;
 pub const BLOCK: i32 = 64;

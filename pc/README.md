@@ -107,6 +107,12 @@ Implemented on the PC port:
   wood trunk remains nearby and roll the same 1-in-20 sapling drop as manually
   broken leaves.
 - Fences block jumps for players, mobs and drops (two-block collision column).
+- All 16 wool colors are placeable; colored wool uses the shared extra wool
+  material rows and dye recipes from one white wool plus an existing colored
+  material (magma paste, regen potion, glass, wheat, sapling, raw meat, stone,
+  iron ingot, diamond ore, obsidian, clay, dirt, cactus, brick, coal ore).
+  Placing a block over a dropped item pushes the drop up onto the block's top
+  surface (and past solid blocks above it) instead of burying it.
 - Diagonal stair-step lines of one block (horizontal and 3D), and thickness
   2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
   saved in VOXS v24; adjacent same-wall doors share their facing and
@@ -118,10 +124,11 @@ Implemented on the PC port:
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
   and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
 
-Not included on PC: the PS1 system-area logo/license screen and the Purring
-Cat intro soundtrack are not shipped; the PC port has no optical-drive audio
-CD playback (the jukebox lists the built-in soundtrack only). The inventory
-screen uses a compact recipe-book layout rather than the PS1 controller UI.
+Not included on PC: the PS1 system-area logo/license screen, the PS1 boot
+intro (Purring Cat Studios logo/audio), the PS1 demo recording/playback and
+continuous attract mode, and optical-drive audio CD playback (the jukebox lists
+the built-in soundtrack only). The inventory screen uses a compact
+recipe-book layout rather than the PS1 controller UI.
 
 ## Music
 

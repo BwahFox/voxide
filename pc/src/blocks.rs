@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Blocks the hotbar lets you place (same order as game/src/main.rs).
-pub const PLACEABLE: [u8; 52] = [
+pub const PLACEABLE: [u8; 67] = [
     GRASS,
     DIRT,
     STONE,
@@ -66,6 +66,21 @@ pub const PLACEABLE: [u8; 52] = [
     BUCKET,
     crate::WATER_BUCKET,
     crate::LAVA_BUCKET,
+    crate::ORANGE_WOOL,
+    crate::MAGENTA_WOOL,
+    crate::LIGHT_BLUE_WOOL,
+    crate::YELLOW_WOOL,
+    crate::LIME_WOOL,
+    crate::PINK_WOOL,
+    crate::GRAY_WOOL,
+    crate::LIGHT_GRAY_WOOL,
+    crate::CYAN_WOOL,
+    crate::PURPLE_WOOL,
+    crate::BLUE_WOOL,
+    crate::BROWN_WOOL,
+    crate::GREEN_WOOL,
+    crate::RED_WOOL,
+    crate::BLACK_WOOL,
 ];
 
 const TAB_MATERIALS: [u8; 18] = [
@@ -158,6 +173,21 @@ pub fn block_name(block: u8) -> &'static str {
         BOW => "BOW",
         crate::ARROW => "ARROW",
         WOOL => "WOOL",
+        crate::ORANGE_WOOL => "ORANGE WOOL",
+        crate::MAGENTA_WOOL => "MAGENTA WOOL",
+        crate::LIGHT_BLUE_WOOL => "LIGHT BLUE WOOL",
+        crate::YELLOW_WOOL => "YELLOW WOOL",
+        crate::LIME_WOOL => "LIME WOOL",
+        crate::PINK_WOOL => "PINK WOOL",
+        crate::GRAY_WOOL => "GRAY WOOL",
+        crate::LIGHT_GRAY_WOOL => "LIGHT GRAY WOOL",
+        crate::CYAN_WOOL => "CYAN WOOL",
+        crate::PURPLE_WOOL => "PURPLE WOOL",
+        crate::BLUE_WOOL => "BLUE WOOL",
+        crate::BROWN_WOOL => "BROWN WOOL",
+        crate::GREEN_WOOL => "GREEN WOOL",
+        crate::RED_WOOL => "RED WOOL",
+        crate::BLACK_WOOL => "BLACK WOOL",
         LADDER => "LADDER",
         BUCKET => "BUCKET",
         crate::WATER_BUCKET => "WATERBKT",
@@ -212,7 +242,7 @@ pub fn block_hardness100(block: u8) -> i32 {
         LEVER => 50,
         DIRT | SAND | crate::SINK_SAND => 50,
         GRASS | CLAY => 60,
-        WOOL => 80,
+        WOOL | crate::ORANGE_WOOL..=crate::BLACK_WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
         WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200,
@@ -412,6 +442,9 @@ pub fn face_tile(block: u8, dir: usize) -> u8 {
         LAVA_BUCKET => tex::T_LAVA,
         PLANK => tex::T_PLANK,
         WOOL => tex::T_WOOL,
+        crate::ORANGE_WOOL..=crate::BLACK_WOOL => {
+            tex::WOOL_MATERIAL_BASE + (kind_of(block) - crate::ORANGE_WOOL)
+        }
         LADDER => tex::T_LADDER,
         COBBLE => tex::T_COBBLE,
         ENCHANT => tex::T_DIAMOND,

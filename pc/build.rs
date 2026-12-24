@@ -108,4 +108,20 @@ pub fn host_tile_texel(tile: u8, x: usize, y: usize) -> Option<(u8, u8, u8)> {
     }
     Some(pal[idx])
 }
+
+/// PC port helper: RGB colour of a texel in a material row (a tile or one of
+/// the extra colored-wool rows past TILE_COUNT).
+pub fn host_material_texel(material: u8, x: usize, y: usize) -> Option<(u8, u8, u8)> {
+    let tile = material_tile(material);
+    let idx = (texel(tile, x, y) & 0x0F) as usize;
+    let pal = if (material as usize) >= TILE_COUNT && (material as usize) < MATERIAL_COUNT {
+        wool_palette(material as usize - TILE_COUNT + 1)
+    } else {
+        palette_for(tile)
+    };
+    if idx == 0 && pal[0] == (0, 0, 0) {
+        return None;
+    }
+    Some(pal[idx])
+}
 "#;

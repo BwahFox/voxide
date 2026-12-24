@@ -38,7 +38,7 @@ pub struct TileCache {
 
 impl TileCache {
     pub fn new() -> Self {
-        let n = tex::TILE_COUNT;
+        let n = tex::MATERIAL_COUNT;
         let mut px = vec![[0u32; 256]; n];
         let mut alpha = vec![[false; 256]; n];
         let mut flat = vec![rgb(120, 120, 120); n];
@@ -50,7 +50,7 @@ impl TileCache {
             for y in 0..16 {
                 for x in 0..16 {
                     let i = y * 16 + x;
-                    if let Some((r, g, b)) = tex::host_tile_texel(t as u8, x, y) {
+                    if let Some((r, g, b)) = tex::host_material_texel(t as u8, x, y) {
                         px[t][i] = rgb(r, g, b);
                         alpha[t][i] = true;
                         rs += r as u32;

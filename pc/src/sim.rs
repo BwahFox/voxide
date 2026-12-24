@@ -1084,6 +1084,49 @@ impl Sim {
         }
     }
 
+    /// Lift any dropped item touching a newly placed block at (bx, by, bz)
+    /// onto its top surface (and past any blocks above it), matching the PS1
+    /// rule so placing a block never buries a drop.
+    pub fn push_drops_up(&mut self, bx: i32, by: i32, bz: i32) {
+        const HALF_W: i32 = 5;
+        const H: i32 = 10;
+        const BLOCK: i32 = crate::BLOCK;
+        let x0 = bx * BLOCK;
+        let x1 = x0 + BLOCK;
+        let y0 = by * BLOCK;
+        let y1 = y0 + BLOCK;
+        let z0 = bz * BLOCK;
+        let z1 = z0 + BLOCK;
+        for d in self.drops.iter_mut() {
+            if d.item == crate::AIR {
+                continue;
+            }
+            let dx = d.x >> 8;
+            let dy = d.y >> 8;
+            let dz = d.z >> 8;
+            if dx + HALF_W > x0
+                && dx - HALF_W < x1
+                && dz + HALF_W > z0
+                && dz - HALF_W < z1
+                && dy + H > y0
+                && dy < y1
+            {
+                let mut top = y1;
+                let mut guard = 0;
+                while guard < crate::terrain::CH + 4
+                    && shim::with_world(|w| w.aabb_collides_dims(dx, top, dz, HALF_W, H))
+                {
+                    top += BLOCK;
+                    guard += 1;
+                }
+                d.y = top << 8;
+                d.vx = 0;
+                d.vy = 0;
+                d.vz = 0;
+            }
+        }
+    }
+
     pub fn spawn_drop(&mut self, x: i32, y: i32, z: i32, item: u8, count: u16, seed: u32) {
         if item == crate::AIR || self.drops.len() >= MAX_DROPS {
             return;
@@ -1334,7 +1377,7 @@ fn fire_odds(b: u8) -> (u8, u8) {
     match kind_of(b) {
         crate::WOOD => (5, 5),
         crate::PLANK | crate::FENCE | crate::CRAFT_TABLE => (5, 20),
-        crate::LEAVES | crate::WOOL => (30, 60),
+        crate::LEAVES | crate::WOOL | crate::ORANGE_WOOL..=crate::BLACK_WOOL => (30, 60),
         crate::TNT => (15, 100),
         crate::TALL_GRASS | crate::FLOWER_R | crate::FLOWER_Y => (60, 100),
         _ => (0, 0),
@@ -1458,7 +1501,7 @@ pub fn blast_resistance100(b: u8) -> i32 {
         crate::FURNACE => 350,
         crate::PISTON | crate::PISTON_HEAD => 150,
         crate::LEVER => 50,
-        crate::WOOL => 80,
+        crate::WOOL | crate::ORANGE_WOOL..=crate::BLACK_WOOL => 80,
         crate::LADDER | crate::CACTUS | crate::CINDERSTONE => 40,
         crate::VOID_STONE => 900,
         crate::ENCHANT | crate::OBSIDIAN => 120_000,

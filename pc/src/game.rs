@@ -2407,6 +2407,9 @@ impl Game {
         {
             let _ctx = crate::shim::enter(&mut self.world, &mut self.save);
             self.sim.wake_fluid(x, y, z);
+            if b != AIR && b != crate::WATER && b != crate::LAVA {
+                self.sim.push_drops_up(x, y, z);
+            }
         }
         ok
     }

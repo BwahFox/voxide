@@ -14,7 +14,7 @@ pub struct Recipe {
     pub label: &'static str,
 }
 
-pub const RECIPES: [Recipe; 60] = [
+pub const RECIPES: [Recipe; 75] = [
     Recipe { in_item: [PLANK, 0], in_qty: [4, 0], n_in: 1, out: CRAFT_TABLE, out_qty: 1, label: "CRAFT TABLE" },
     Recipe { in_item: [PLANK, 0], in_qty: [6, 0], n_in: 1, out: DOOR_C, out_qty: 3, label: "DOOR" },
     Recipe { in_item: [WOOD, 0], in_qty: [1, 0], n_in: 1, out: PLANK, out_qty: 4, label: "PLANKS" },
@@ -75,6 +75,22 @@ pub const RECIPES: [Recipe; 60] = [
     Recipe { in_item: [OBSIDIAN, DIAMOND_ORE], in_qty: [4, 2], n_in: 2, out: ENCHANT, out_qty: 1, label: "ENCHANT TBL" },
     Recipe { in_item: [WIRE, STICK], in_qty: [1, 1], n_in: 2, out: RSTORCH, out_qty: 1, label: "REDSTONE TORCH" },
     Recipe { in_item: [STICK, COBBLE], in_qty: [1, 1], n_in: 2, out: LEVER, out_qty: 1, label: "LEVER" },
+    // Colored wool: one white wool + the item that lends its color.
+    Recipe { in_item: [WOOL, MAGMA_PASTE], in_qty: [1, 1], n_in: 2, out: ORANGE_WOOL, out_qty: 1, label: "ORANGE WOOL" },
+    Recipe { in_item: [WOOL, POTION_REGEN], in_qty: [1, 1], n_in: 2, out: MAGENTA_WOOL, out_qty: 1, label: "MAGENTA WOOL" },
+    Recipe { in_item: [WOOL, GLASS], in_qty: [1, 1], n_in: 2, out: LIGHT_BLUE_WOOL, out_qty: 1, label: "LIGHT BLUE WOOL" },
+    Recipe { in_item: [WOOL, WHEAT_ITEM], in_qty: [1, 1], n_in: 2, out: YELLOW_WOOL, out_qty: 1, label: "YELLOW WOOL" },
+    Recipe { in_item: [WOOL, SAPLING], in_qty: [1, 1], n_in: 2, out: LIME_WOOL, out_qty: 1, label: "LIME WOOL" },
+    Recipe { in_item: [WOOL, RAW_MEAT], in_qty: [1, 1], n_in: 2, out: PINK_WOOL, out_qty: 1, label: "PINK WOOL" },
+    Recipe { in_item: [WOOL, STONE], in_qty: [1, 1], n_in: 2, out: GRAY_WOOL, out_qty: 1, label: "GRAY WOOL" },
+    Recipe { in_item: [WOOL, IRON_INGOT], in_qty: [1, 1], n_in: 2, out: LIGHT_GRAY_WOOL, out_qty: 1, label: "LIGHT GRAY WOOL" },
+    Recipe { in_item: [WOOL, DIAMOND_ORE], in_qty: [1, 1], n_in: 2, out: CYAN_WOOL, out_qty: 1, label: "CYAN WOOL" },
+    Recipe { in_item: [WOOL, OBSIDIAN], in_qty: [1, 1], n_in: 2, out: PURPLE_WOOL, out_qty: 1, label: "PURPLE WOOL" },
+    Recipe { in_item: [WOOL, CLAY], in_qty: [1, 1], n_in: 2, out: BLUE_WOOL, out_qty: 1, label: "BLUE WOOL" },
+    Recipe { in_item: [WOOL, DIRT], in_qty: [1, 1], n_in: 2, out: BROWN_WOOL, out_qty: 1, label: "BROWN WOOL" },
+    Recipe { in_item: [WOOL, CACTUS], in_qty: [1, 1], n_in: 2, out: GREEN_WOOL, out_qty: 1, label: "GREEN WOOL" },
+    Recipe { in_item: [WOOL, BRICK], in_qty: [1, 1], n_in: 2, out: RED_WOOL, out_qty: 1, label: "RED WOOL" },
+    Recipe { in_item: [WOOL, COAL_ORE], in_qty: [1, 1], n_in: 2, out: BLACK_WOOL, out_qty: 1, label: "BLACK WOOL" },
 ];
 
 pub fn needs_bench(i: usize) -> bool {
