@@ -1051,7 +1051,7 @@ const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 
 const TABS: usize = 4;
 const TAB_NAME: [&str; TABS] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-const TAB_BLOCKS: [u8; 37] = [
+const TAB_BLOCKS: [u8; 52] = [
     GRASS,
     DIRT,
     STONE,
@@ -1090,6 +1090,23 @@ const TAB_BLOCKS: [u8; 37] = [
     LEVER,
     JUKEBOX,
     SIGN,
+    // Colored wool is appended so every older entry keeps its catalogue slot
+    // (and existing creative-demo inventory navigation stays aligned).
+    ORANGE_WOOL,
+    MAGENTA_WOOL,
+    LIGHT_BLUE_WOOL,
+    YELLOW_WOOL,
+    LIME_WOOL,
+    PINK_WOOL,
+    GRAY_WOOL,
+    LIGHT_GRAY_WOOL,
+    CYAN_WOOL,
+    PURPLE_WOOL,
+    BLUE_WOOL,
+    BROWN_WOOL,
+    GREEN_WOOL,
+    RED_WOOL,
+    BLACK_WOOL,
 ];
 const TAB_ITEMS: [u8; 21] = [
     BOW,

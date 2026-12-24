@@ -32,7 +32,9 @@ New in v0.9.0:
   the lower screen and no clipped sun/moon).
 - Wheat/crop fields render completely (larger per-frame plant quad pool and per-chunk plant/shape list).
 - Legacy v1 demo conversion now uses exact signed stick axes, fixing drift/desync on long converted takes (Sun Pyramid demo 2 reconverted); title attract avoids repeating the last demo when another is available.
-- PS1 size pass: release opt-level 2; shipping link has 17,576 B free RAM.
+- Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative worlds, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
+- Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
+- PS1 size pass: release opt-level 2; shipping link has 22,456 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

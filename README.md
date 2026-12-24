@@ -79,6 +79,13 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - Creative mode puts a short cooldown between broken blocks, gives fresh
   catalogue picks a full stack, and copies stacks into chests without emptying
   your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
+- **Colored wool**: all 16 wool colors are placeable and appear in the BLOCKS
+  inventory tab (after the sign) and in fresh creative inventories. Survival
+  dyes one white wool with an existing colored material at a crafting table:
+  orange = magma paste, magenta = regen potion, light blue = glass, yellow =
+  wheat, lime = sapling, pink = raw meat, gray = stone, light gray = iron
+  ingot, cyan = diamond ore, purple = obsidian, blue = clay, brown = dirt,
+  green = cactus, red = brick, black = coal ore. White wool itself is `WOOL`.
 - **OPTIONS > GAMEPLAY > RESET CHUNK...** lists the loaded chunks in the 5x5
   ring around you that hold edits or are protected, with their coordinates and
   edit counts. Square marks or unmarks chunks (the footer shows `MARKED: n`),
@@ -412,12 +419,17 @@ per-frame plant quad pool and per-chunk plant/shape list were raised for the
 Greenvale farm), legacy v1 demos convert with exact signed axes so long takes
 do not drift (Sun Pyramid demo 2 fixed), title attract avoids repeating the
 last demo when another exists, and locked setting rows only beep on an attempted
-change, not on highlight. Snow now spreads to open dirt like grass; closing a
+change, not on highlight. All 16 wool colors are now placeable (15 new colored
+wool kinds, extra per-color CLUT rows, creative stock and crafting-table dye
+recipes using existing colored materials), and placing a block over a dropped
+item pushes the drop up onto the block's top surface instead of burying it.
+Snow now spreads to open dirt like grass; closing a
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **17,576 B free RAM** (updated after the entity-sync,
-menu, plant-render and demo-fix changes; see the changelog for details).
+`opt-level = 2`; shipping link: **22,456 B free RAM** (updated after the entity-sync,
+menu, plant-render, demo-fix, colored-wool and drop-push changes; see the changelog
+for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,

@@ -11,6 +11,21 @@ before (a cell with no grass or snow neighbour consumes no roll), and a snow
 conversion is logged as a normal edit like grass so it survives save/load. This
 is a deliberate VoXide rule requested for 0.9.0, not a Java parity claim.
 
+## 2026-12-23: colored wool and drop push (0.9.0)
+
+VoXide has no separate dye items, so colored wool is a deliberate VoXide rule
+rather than a Java parity claim: 15 new colored wool kinds (plus existing white
+`WOOL`) share the one wool texture through per-color CLUTs, and one white wool
+plus an existing colored material crafts each color at a crafting table. The
+material-to-color mapping is listed in `CHANGELOG.md` and `README.md`; it uses
+only items already in the game's fixed 128-kind palette and leaves VOXS v24 and
+the 128-tile texture atlas unchanged.
+
+Placing a block into a cell occupied by an item drop lifts the drop to the top
+of the new block (and upward past any solid blocks above it) and settles it
+there, matching the requested Java-like surface push behaviour. Drops retain
+their normal pickup and despawn timers.
+
 ## Earlier tuning notes
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki

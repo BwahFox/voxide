@@ -178,6 +178,12 @@ direction was dropped.
   sky horizon off-view instead of pinning it at mid-screen (no ground haze
   over the lower half, no sun/moon clipping) and stops `project_dir` culling
   overhead clouds by absolute depth.
+- 0.9.0 remaining features: colored wool (15 new kinds 107..121 using 15
+  extra material rows and CLUT rows at VRAM x=640..655/y=256..270, appended to
+  TAB_BLOCKS/PLACEABLE/creative stock, 15 craft-table recipes from existing
+  colored materials) and placing a block over a dropped item now lifts the drop
+  to the placed block's top surface. PGO layout refreshed; shipping link has
+  22,456 B free RAM.
 - 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit

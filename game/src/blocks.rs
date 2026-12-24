@@ -226,6 +226,12 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
         put(x, y, z, b);
         unsafe { LAST_SECOND = b };
     }
+    // A drop in the new block's cell rides up onto the surface instead of
+    // being buried inside the placed block (doors/beds check both cells).
+    crate::push_drops_up(px, py, pz);
+    if let Some((x, y, z, _)) = second {
+        crate::push_drops_up(x, y, z);
+    }
     if item == DOOR_C {
         let b = get_block_i32(px, py, pz);
         mirror_double_door_partner(

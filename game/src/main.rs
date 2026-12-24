@@ -359,6 +359,24 @@ const PISTON_HEAD: u8 = 104;
 const JUKEBOX: u8 = 105;
 /// Wooden sign: L2 reads its message; placing one opens the keyboard.
 const SIGN: u8 = 106;
+/// Colored wool blocks. White is WOOL (32); these 15 complete the standard
+/// color set and use the same wool tile with one extra CLUT each (tex.rs).
+/// Order matches `tex::WOOL_COLOR_RGB` (orange .. black).
+const ORANGE_WOOL: u8 = 107;
+const MAGENTA_WOOL: u8 = 108;
+const LIGHT_BLUE_WOOL: u8 = 109;
+const YELLOW_WOOL: u8 = 110;
+const LIME_WOOL: u8 = 111;
+const PINK_WOOL: u8 = 112;
+const GRAY_WOOL: u8 = 113;
+const LIGHT_GRAY_WOOL: u8 = 114;
+const CYAN_WOOL: u8 = 115;
+const PURPLE_WOOL: u8 = 116;
+const BLUE_WOOL: u8 = 117;
+const BROWN_WOOL: u8 = 118;
+const GREEN_WOOL: u8 = 119;
+const RED_WOOL: u8 = 120;
+const BLACK_WOOL: u8 = 121;
 
 #[inline]
 fn is_portal(b: u8) -> bool {
@@ -518,7 +536,7 @@ fn fire_odds(b: u8) -> (u8, u8) {
     match kind_of(b) {
         WOOD => (5, 5),
         PLANK | FENCE | CRAFT_TABLE => (5, 20),
-        LEAVES | WOOL => (30, 60),
+        LEAVES | WOOL | ORANGE_WOOL..=BLACK_WOOL => (30, 60),
         TNT => (15, 100),
         TALL_GRASS | FLOWER_R | FLOWER_Y => (60, 100),
         _ => (0, 0),
@@ -588,6 +606,40 @@ fn is_small_block(b: u8) -> bool {
 #[inline(always)]
 fn kind_of(b: u8) -> u8 {
     bstate::kind_of(b)
+}
+
+/// True for white or any colored wool kind.
+#[inline]
+fn is_wool(b: u8) -> bool {
+    let k = kind_of(b);
+    k == WOOL || (k >= ORANGE_WOOL && k <= BLACK_WOOL)
+}
+
+/// Wool color index (0 white .. 15 black), matching `tex::WOOL_COLOR_RGB`.
+#[inline]
+fn wool_color(b: u8) -> u8 {
+    let k = kind_of(b);
+    if k == WOOL {
+        0
+    } else if k >= ORANGE_WOOL && k <= BLACK_WOOL {
+        k - ORANGE_WOOL + 1
+    } else {
+        0
+    }
+}
+
+/// Material row for a wool kind: white uses the existing wool tile CLUT;
+/// colored wools use the extra rows past the atlas tiles.
+#[inline]
+fn wool_material(b: u8) -> u8 {
+    let k = kind_of(b);
+    if k == WOOL {
+        tex::T_WOOL
+    } else if k >= ORANGE_WOOL && k <= BLACK_WOOL {
+        tex::WOOL_MATERIAL_BASE + (k - ORANGE_WOOL)
+    } else {
+        tex::T_WOOL
+    }
 }
 
 /// Which stair id to place, given the yaw the player is facing. The high step
@@ -870,7 +922,7 @@ pub(crate) fn tier_full(p: &Player, out: u8, tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 52] = [
+const PLACEABLE: [u8; 67] = [
     GRASS,
     DIRT,
     STONE,
@@ -923,6 +975,21 @@ const PLACEABLE: [u8; 52] = [
     BUCKET,
     WATER_BUCKET,
     LAVA_BUCKET,
+    ORANGE_WOOL,
+    MAGENTA_WOOL,
+    LIGHT_BLUE_WOOL,
+    YELLOW_WOOL,
+    LIME_WOOL,
+    PINK_WOOL,
+    GRAY_WOOL,
+    LIGHT_GRAY_WOOL,
+    CYAN_WOOL,
+    PURPLE_WOOL,
+    BLUE_WOOL,
+    BROWN_WOOL,
+    GREEN_WOOL,
+    RED_WOOL,
+    BLACK_WOOL,
 ];
 
 // Spawn column, in world block coords.
@@ -1441,9 +1508,9 @@ fn opaque(mut x: u32) -> u32 {
 // words are LIGHT-independent -> built once at boot ([0]=opaque, [1]=blended);
 // the tint-bearing colour command varies only by dir+LIGHT -> 12 words
 // refreshed per frame. emit_face then just stores raw words.
-static mut MAT_WIN: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
-static mut MAT_CLUT_HI: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
-static mut MAT_TPAGE_HI: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
+static mut MAT_WIN: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
+static mut MAT_CLUT_HI: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
+static mut MAT_TPAGE_HI: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
 // Face colour command per (see-through, direction, DEPTH BAND). The depth axis
 // is distance fog: without it the world just stops at FAR_Z against open sky,
 // which the imposter cards used to paper over badly and nothing has since.
@@ -1664,8 +1731,8 @@ fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
 fn init_mat_tables() {
     let bt = unsafe { &BLOCK_TEX };
     let mut t = 0;
-    while t < tex::TILE_COUNT {
-        let (tux, tuy) = tex::tile_uv(t as u8);
+    while t < tex::MATERIAL_COUNT {
+        let (tux, tuy) = tex::tile_uv(tex::material_tile(t as u8));
         let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
         let o = TextureMaterial::opaque(bt.clut[t], bt.tpage, (128, 128, 128))
             .with_texture_window(win)
@@ -1692,9 +1759,8 @@ fn init_mat_tables() {
     while b < 128 {
         let mut dir = 0;
         while dir < 6 {
-            let tile = face_tile(b as u8, dir) as usize;
-            let bl = is_transparent(b as u8) as usize;
-            unsafe { FACE_MAT[b][dir] = (bl * tex::TILE_COUNT + tile) as u8 };
+            let mat = face_material(b as u8, dir);
+            unsafe { FACE_MAT[b][dir] = mat };
             dir += 1;
         }
         b += 1;
@@ -2448,7 +2514,7 @@ struct Recipe {
     label: &'static str,
 }
 
-const RECIPES: [Recipe; 60] = [
+const RECIPES: [Recipe; 75] = [
     Recipe {
         in_item: [PLANK, 0],
         in_qty: [4, 0],
@@ -2935,6 +3001,127 @@ const RECIPES: [Recipe; 60] = [
         out: LEVER,
         out_qty: 1,
         label: "LEVER",
+    },
+    // Colored wool: one white wool + the item that lends its color.
+    Recipe {
+        in_item: [WOOL, MAGMA_PASTE],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: ORANGE_WOOL,
+        out_qty: 1,
+        label: "ORANGE WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, POTION_REGEN],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: MAGENTA_WOOL,
+        out_qty: 1,
+        label: "MAGENTA WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, GLASS],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: LIGHT_BLUE_WOOL,
+        out_qty: 1,
+        label: "LIGHT BLUE WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, WHEAT_ITEM],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: YELLOW_WOOL,
+        out_qty: 1,
+        label: "YELLOW WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, SAPLING],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: LIME_WOOL,
+        out_qty: 1,
+        label: "LIME WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, RAW_MEAT],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: PINK_WOOL,
+        out_qty: 1,
+        label: "PINK WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, STONE],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: GRAY_WOOL,
+        out_qty: 1,
+        label: "GRAY WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, IRON_INGOT],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: LIGHT_GRAY_WOOL,
+        out_qty: 1,
+        label: "LIGHT GRAY WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, DIAMOND_ORE],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: CYAN_WOOL,
+        out_qty: 1,
+        label: "CYAN WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, OBSIDIAN],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: PURPLE_WOOL,
+        out_qty: 1,
+        label: "PURPLE WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, CLAY],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: BLUE_WOOL,
+        out_qty: 1,
+        label: "BLUE WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, DIRT],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: BROWN_WOOL,
+        out_qty: 1,
+        label: "BROWN WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, CACTUS],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: GREEN_WOOL,
+        out_qty: 1,
+        label: "GREEN WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, BRICK],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: RED_WOOL,
+        out_qty: 1,
+        label: "RED WOOL",
+    },
+    Recipe {
+        in_item: [WOOL, COAL_ORE],
+        in_qty: [1, 1],
+        n_in: 2,
+        out: BLACK_WOOL,
+        out_qty: 1,
+        label: "BLACK WOOL",
     },
 ];
 
@@ -8758,13 +8945,13 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     // sides take the item's icon instead, the face Java shows.
     let side = match selected {
         FURNACE | GLASS | PISTON => icon_tile(selected),
-        _ => face_tile(selected, 4),
+        _ => face_material(selected, 4),
     };
     let tiles = (
-        face_tile(selected, 2),
+        face_material(selected, 2),
         side,
-        if side == face_tile(selected, 4) {
-            face_tile(selected, 0)
+        if side == face_material(selected, 4) {
+            face_material(selected, 0)
         } else {
             side
         },
@@ -8836,11 +9023,15 @@ fn held_box(
         )
     };
     let uv = |u: i16, v: i16| (u as u8, v as u8);
-    let face = |verts: [(i16, i16); 4], uvs: [(u8, u8); 4], tile: u8, shade: u8| {
-        let (u, v) = tex::tile_uv(tile);
+    let face = |verts: [(i16, i16); 4], uvs: [(u8, u8); 4], material: u8, shade: u8| {
+        let (u, v) = tex::tile_uv(tex::material_tile(material));
         let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
-        let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, (shade, shade, shade))
-            .with_texture_window(win);
+        let mat = TextureMaterial::opaque(
+            bt.clut[material as usize],
+            bt.tpage,
+            (shade, shade, shade),
+        )
+        .with_texture_window(win);
         ui_quad_textured(verts, uvs, mat);
     };
     face(
@@ -10283,6 +10474,52 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) -> usize {
     MAX_DROPS
 }
 
+/// Lift any dropped item touching the block just placed at (bx, by, bz) up
+/// onto its top (and on past any blocks above) so placing a block over a drop
+/// never buries it. Settles the drop there.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn push_drops_up(bx: i32, by: i32, bz: i32) {
+    let x0 = block_to_world_x(bx);
+    let x1 = x0 + BLOCK;
+    let y0 = by * BLOCK;
+    let y1 = y0 + BLOCK;
+    let z0 = block_to_world_z(bz);
+    let z1 = z0 + BLOCK;
+    let mut i = 0usize;
+    while i < MAX_DROPS {
+        unsafe {
+            if DROP_ITEM[i] != AIR && DROP_FLY[i] == 0 {
+                let dx = DROP_X[i] >> 2;
+                let dy = DROP_Y[i] >> 2;
+                let dz = DROP_Z[i] >> 2;
+                if dx + DROP_HALF_W > x0
+                    && dx - DROP_HALF_W < x1
+                    && dz + DROP_HALF_W > z0
+                    && dz - DROP_HALF_W < z1
+                    && dy + DROP_H > y0
+                    && dy < y1
+                {
+                    let mut top = y1;
+                    let mut guard = 0;
+                    while guard < world::CH + 4
+                        && aabb_collides_dims(dx, top, dz, DROP_HALF_W, DROP_H)
+                    {
+                        top += BLOCK;
+                        guard += 1;
+                    }
+                    DROP_Y[i] = top << 2;
+                    DROP_VX[i] = 0;
+                    DROP_VY[i] = 0;
+                    DROP_VZ[i] = 0;
+                    DROP_REST[i] = true;
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
 /// SELECT: toss one of the held stack forward as a drop. Creative keeps the
 /// stack; survival spends one and clears the slot when that was the last.
 #[inline(never)]
@@ -10540,6 +10777,9 @@ fn render_particles(cam: &Camera) {
 }
 
 fn block_particle_color(b: u8) -> (u8, u8, u8) {
+    if is_wool(b) {
+        return tex::WOOL_COLOR_RGB[wool_color(b) as usize];
+    }
     match kind_of(b) {
         GRASS => (96, 150, 72),
         DIRT => (122, 86, 56),
@@ -11251,10 +11491,10 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                                 dir += 1;
                                 continue;
                             }
-                            let tile = face_tile(block, dir) as usize;
-                            let win = unsafe { MAT_WIN[0][tile] };
-                            let cl_hi = unsafe { MAT_CLUT_HI[0][tile] };
-                            let tp_hi = unsafe { MAT_TPAGE_HI[0][tile] };
+                            let mat = face_material(block, dir) as usize;
+                            let win = unsafe { MAT_WIN[0][mat] };
+                            let cl_hi = unsafe { MAT_CLUT_HI[0][mat] };
+                            let tp_hi = unsafe { MAT_TPAGE_HI[0][mat] };
                             // Same light as the greedy mesh: exact column sky top,
                             // placed-torch tier, and the owning chunk's non-torch
                             // emitters (lava/fire/lumistone). The table takes
@@ -11629,22 +11869,24 @@ fn face_verts(lx: i32, by: i32, lz: i32, dir: usize, w: usize, h: usize) -> [(i3
 }
 
 /// Packet material for a face: whether it blends (0 opaque, 1 blended) and
-/// its row in the flattened [blend][tile] MAT_* tables. One table load instead
-/// of face_tile's switch (an out-of-line call per face) plus is_transparent.
+/// its row in the flattened [blend][material] MAT_* tables. The material is
+/// precomputed per (block, dir); blend is only water and glass.
 #[inline(always)]
 fn face_mat(block: u8, dir: usize) -> (usize, usize) {
     // SAFETY: block < 128 (a 7-bit field), dir < 6.
     let mi = unsafe { *(FACE_MAT.as_ptr() as *const u8).add(block as usize * 6 + dir) } as usize;
-    ((mi >= tex::TILE_COUNT) as usize, mi)
+    let bl = is_transparent(block) as usize;
+    (bl, bl * tex::MATERIAL_COUNT + mi)
 }
 
-/// [block][dir] -> blend * TILE_COUNT + face_tile(block, dir); built at boot.
+/// [block][dir] -> material row (0..tex::MATERIAL_COUNT); built at boot.
+/// Colored wool reaches rows past the atlas tile indices (own CLUT, same tile).
 static mut FACE_MAT: [[u8; 6]; 128] = [[0; 6]; 128];
 
-/// Flat [blend][tile] reads of the MAT_* word tables (index from face_mat).
+/// Flat [blend][material] reads of the MAT_* word tables (index from face_mat).
 #[inline(always)]
 fn mat_words(mi: usize) -> (u32, u32, u32) {
-    // SAFETY: mi < 2 * TILE_COUNT by construction of FACE_MAT.
+    // SAFETY: mi < 2 * MATERIAL_COUNT by construction of face_mat.
     unsafe {
         (
             *(MAT_WIN.as_ptr() as *const u32).add(mi),
@@ -13171,12 +13413,39 @@ fn icon_tile(item: u8) -> u8 {
     }
 }
 
-/// A 16x16 atlas tile as a UI sprite, tinted (128 = as authored).
+/// A 16x16 atlas tile as a UI sprite, tinted (128 = as authored). Tile
+/// indices below TILE_COUNT are also their material row.
+#[inline(never)]
+fn draw_material(x: i16, y: i16, material: u8, tint: (u8, u8, u8)) {
+    let bt = unsafe { &BLOCK_TEX };
+    // SAFETY: material is a tile or a colored-wool material row below
+    // tex::MATERIAL_COUNT; callers only pass those.
+    let clut = unsafe { *bt.clut.get_unchecked(material as usize) };
+    let mat = TextureMaterial::opaque(clut, bt.tpage, tint);
+    ui_sprite(
+        x,
+        y,
+        16,
+        16,
+        tex::tile_uv(tex::material_tile(material)),
+        mat,
+    );
+}
+
 #[inline(never)]
 fn draw_tile(x: i16, y: i16, tile: u8, tint: (u8, u8, u8)) {
-    let bt = unsafe { BLOCK_TEX };
-    let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint);
-    ui_sprite(x, y, 16, 16, tex::tile_uv(tile), mat);
+    draw_material(x, y, tile, tint);
+}
+
+/// The material row an item's inventory icon draws with (colored wool needs
+/// its own CLUT; every other icon tile is an ordinary row).
+#[inline]
+fn icon_material(item: u8) -> u8 {
+    if is_wool(item) {
+        wool_material(item)
+    } else {
+        icon_tile(item)
+    }
 }
 
 #[inline(never)]
@@ -13187,7 +13456,7 @@ fn draw_icon(x: i16, y: i16, item: u8, lum: u8) {
         let s = |v: u8| (v as u16 * lum as u16 / 128).min(255) as u8;
         tint = (s(c.0), s(c.1), s(c.2));
     }
-    draw_tile(x, y, icon_tile(item), tint);
+    draw_material(x, y, icon_material(item), tint);
 }
 
 /// Stack count in the bottom-right of the 17px slot at (x, y), in the 3x5
@@ -14669,7 +14938,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
-        WOOL => 80,
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         LADDER | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
         ENCHANT | OBSIDIAN => 120_000,
@@ -14965,6 +15234,17 @@ fn is_transparent(block: u8) -> bool {
     is_water(block) || block == GLASS
 }
 
+/// The material row a face draws with: ordinary faces are their tile, while
+/// colored wool uses an extra row (same wool tile, its own CLUT).
+#[inline]
+fn face_material(block: u8, dir: usize) -> u8 {
+    if is_wool(block) {
+        wool_material(block)
+    } else {
+        face_tile(block, dir)
+    }
+}
+
 fn face_tile(block: u8, dir: usize) -> u8 {
     if bstate::is_sign(block) {
         return tex::T_SIGN;
@@ -15054,7 +15334,7 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         WATER_BUCKET => tex::T_WATER,    // filled-bucket icons (never placed as ids)
         LAVA_BUCKET => tex::T_LAVA,
         PLANK => tex::T_PLANK,       // horizontal boards
-        WOOL => tex::T_WOOL,         // white fuzzy wool
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => tex::T_WOOL, // wool tile; color comes from CLUT
         LADDER => tex::T_LADDER,     // rails + rungs
         COBBLE => tex::T_COBBLE,     // mortar-grid cobblestone
         ENCHANT => tex::T_DIAMOND,   // mystical blue (reuses the diamond tile)
@@ -15369,7 +15649,29 @@ const ARMOR_NAMES: [&str; 8] = [
     "DIAMOND BOOTS",
 ];
 
+const WOOL_NAMES: [&str; 16] = [
+    "WOOL",
+    "ORANGE WOOL",
+    "MAGENTA WOOL",
+    "LIGHT BLUE WOOL",
+    "YELLOW WOOL",
+    "LIME WOOL",
+    "PINK WOOL",
+    "GRAY WOOL",
+    "LIGHT GRAY WOOL",
+    "CYAN WOOL",
+    "PURPLE WOOL",
+    "BLUE WOOL",
+    "BROWN WOOL",
+    "GREEN WOOL",
+    "RED WOOL",
+    "BLACK WOOL",
+];
+
 fn block_name(block: u8) -> &'static str {
+    if is_wool(block) {
+        return WOOL_NAMES[wool_color(block) as usize];
+    }
     match kind_of(block) {
         GRASS => "GRASS",
         DIRT => "DIRT",
@@ -15426,7 +15728,6 @@ fn block_name(block: u8) -> &'static str {
         BREAD => "BREAD",
         BOW => "BOW",
         ARROW => "ARROW",
-        WOOL => "WOOL",
         LADDER => "LADDER",
         BUCKET => "BUCKET",
         WATER_BUCKET => "WATERBKT",
@@ -15839,7 +16140,7 @@ fn block_hardness100(block: u8) -> i32 {
         LEVER => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,
-        WOOL => 80,
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
         WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
