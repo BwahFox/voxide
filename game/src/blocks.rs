@@ -9,7 +9,7 @@ use crate::{
     container_room, get_block_i32, inv_take, is_lava, is_pushable, is_water,
     place_intersects_player, record_edit, replaceable, set_block_i32, sfx, shape, world, Pick,
     Player, AIR, BED, BLOCK, CACTUS, DOOR_C, GLASS, LADDER, LAVA, LEAVES, LEVER, PISTON,
-    PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RSTORCH, SIGN, TORCH, WIRE,
+    PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RAIL, RSTORCH, SIGN, TORCH, WIRE,
 };
 
 /// What the gate reads back: the cell last placed, its second cell, and the
@@ -152,6 +152,12 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
                 return None;
             }
             WIRE
+        }
+        RAIL => {
+            if !is_sturdy(get_block_i32(px, py - 1, pz)) {
+                return None;
+            }
+            RAIL
         }
         crate::STAIRS_N => crate::stairs_for_yaw(player.yaw),
         PISTON => {
@@ -405,7 +411,7 @@ fn hangs_on(b: u8) -> Option<(i32, i32, i32)> {
             let f = bstate::ladder_facing(b) as usize;
             Some((-bstate::FDX[f], 0, -bstate::FDZ[f]))
         }
-        WIRE => Some((0, -1, 0)),
+        WIRE | RAIL => Some((0, -1, 0)),
         _ => None,
     }
 }
@@ -482,6 +488,13 @@ pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
         piston_partner(x, y, z, was);
     } else if was == crate::OBSIDIAN {
         crate::break_portals_around_obsidian(x, y, z);
+    } else if kind_of(was) == RAIL {
+        // A minecart left on a removed rail drops back as its item.
+        if let Some(vi) = crate::vehicle::at_cell(crate::world::dimension(), x, y, z) {
+            if let Some((item, vx, vy, vz)) = crate::vehicle::break_vehicle(vi) {
+                crate::give_drop(vx, vy, vz, item, (x ^ y ^ z) as u32);
+            }
+        }
     }
     settle(x, y, z);
     crate::redstone::mark_dirty();

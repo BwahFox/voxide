@@ -118,15 +118,18 @@ pub fn validate(src: &[u8]) -> Option<usize> {
 }
 
 #[optimize(size)]
-pub fn load(src: &[u8]) {
+pub fn load(src: &[u8]) -> usize {
     clear();
+    if src.is_empty() {
+        return 0;
+    }
     let count = (src[0] as usize).min(MAX_SIGNS);
     let mut at = 1usize;
     let mut r = 0;
     unsafe {
         while r < count {
             if at + 2 > src.len() {
-                return;
+                return at;
             }
             let slot = src[at] as usize;
             let len = (src[at + 1] as usize).min(MAX_TEXT);
@@ -140,11 +143,12 @@ pub fn load(src: &[u8]) {
                 }
                 at += 2 + len;
             } else {
-                return;
+                return at;
             }
             r += 1;
         }
     }
+    at
 }
 
 #[optimize(size)]

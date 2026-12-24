@@ -1,4 +1,4 @@
-//! Frozen UI layout revision file format and the committed revision 0 asset.
+//! Frozen UI layout revision file format and committed revision assets.
 
 #![allow(dead_code)]
 
@@ -8,6 +8,7 @@ mod layoutfile;
 use layoutfile::*;
 
 static LAYOUT0: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT0.DAT");
+static LAYOUT1: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT1.DAT");
 
 #[test]
 fn committed_layout0_is_valid_and_matches_the_090_tables() {
@@ -34,6 +35,18 @@ fn committed_layout0_is_valid_and_matches_the_090_tables() {
     assert_eq!(blocks[36], 106); // SIGN
     assert_eq!(blocks[37], 107); // ORANGE_WOOL, first appended wool
     assert_eq!(*blocks.last().unwrap(), 121); // BLACK_WOOL
+}
+
+#[test]
+fn committed_layout1_adds_the_vehicle_recipes() {
+    assert!(validate(LAYOUT1));
+    assert_eq!(id(LAYOUT1), Some(1));
+    assert_eq!(recipe_count(LAYOUT1), 78);
+    assert!(&tab_items(LAYOUT1, 0)[..].contains(&125));
+    assert!(&tab_items(LAYOUT1, 1)[..].contains(&123));
+    assert!(&tab_items(LAYOUT1, 1)[..].contains(&124));
+    // Revision 0 stays frozen so old demos replay unchanged.
+    assert_eq!(recipe_count(LAYOUT0), 75);
 }
 
 #[test]

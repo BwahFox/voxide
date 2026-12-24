@@ -50,6 +50,8 @@ pub const ARMOR_DUR: [[u16; 4]; 2] = [[165, 240, 225, 195], [363, 528, 495, 429]
 
 const BOW: u8 = 30;
 const FISHING_ROD: u8 = 39;
+const BOAT: u8 = 123;
+const MINECART: u8 = 124;
 const FLINT_STEEL: u8 = 76;
 const POTION_AWKARD: u8 = 79;
 const POTION_FIRE: u8 = 83;
@@ -123,7 +125,12 @@ pub const fn item_max_stack(item: u8) -> u8 {
     if item == AIR || !is_valid_item(item) {
         return 0;
     }
-    if is_tool_item(item) || is_armor_item(item) || item_is_durable(item) {
+    if is_tool_item(item)
+        || is_armor_item(item)
+        || item_is_durable(item)
+        || item == BOAT
+        || item == MINECART
+    {
         return 1;
     }
     if item >= POTION_AWKARD && item <= POTION_FIRE {

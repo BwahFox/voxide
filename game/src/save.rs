@@ -967,6 +967,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
         off += 2;
     }
     off += crate::sign::save(&mut buf[off..]);
+    off += crate::vehicle::save(&mut buf[off..]);
 
     off
 }
@@ -1521,7 +1522,8 @@ pub(crate) fn prune_payload_in_place(
     if sign_off > len || sign_off + sign_len > len {
         return None;
     }
-    let len = sign_off + sign_len;
+    let tail_off = sign_off + sign_len;
+    let tail_len = (len - tail_off).min(1 + 6 * 16);
     let pr = crate::edits::Edits::prune_packed_in_place(
         &mut buf[edit_off..edit_off + edit_len],
         keep,
@@ -1530,8 +1532,12 @@ pub(crate) fn prune_payload_in_place(
     if new_sign_off != sign_off && sign_len != 0 {
         buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
     }
+    let new_tail = new_sign_off + sign_len;
+    if tail_len > 0 && new_tail != tail_off {
+        buf.copy_within(tail_off..tail_off + tail_len, new_tail);
+    }
     put_u16(buf, l.counts + 2, pr.records as u16);
-    Some(new_sign_off + sign_len)
+    Some(new_tail + tail_len)
 }
 
 /// Parse a VOXS payload slice into the session's player/item/container/edit
@@ -1943,7 +1949,8 @@ fn read_contents(buf: &[u8], l: Layout) {
         EDITS.clear();
         // Checked whole above, so this fills the store or something is badly wrong.
         if let Some(n) = EDITS.read_packed_direct(&buf[off..], bstate::migrate) {
-            crate::sign::load(&buf[off + n..]);
+            let sign_len = crate::sign::load(&buf[off + n..]);
+            crate::vehicle::load(&buf[off + n + sign_len..]);
             EDITS.compact_blocks();
         } else {
             EDITS.clear();

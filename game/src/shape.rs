@@ -15,8 +15,8 @@
 use crate::bstate::{self, kind_of, state_of};
 use crate::tex;
 use crate::{
-    BED, DOOR_C, FENCE, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, SIGN, SLAB, STAIRS_E, STAIRS_N,
-    STAIRS_S, STAIRS_W, TORCH, WIRE,
+    BED, DOOR_C, FENCE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, SLAB, STAIRS_E,
+    STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
 };
 
 pub const MAX_PARTS: usize = 3;
@@ -348,6 +348,10 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
             // Only the box the crosshair aims at; dust is drawn by its own pass.
             push(out, &mut n, part([0, 0, 0, 16, 1, 16], all(NO_TILE)));
         }
+        RAIL => {
+            // A low flat track plate: walk-over, no body collision.
+            push(out, &mut n, part([0, 0, 0, 16, 2, 16], all(tex::T_LADDER)));
+        }
         _ => {}
     }
     n
@@ -366,7 +370,7 @@ const fn class_of(b: u8) -> u8 {
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | DOOR_C | BED | PISTON | PISTON_HEAD => {
             SHAPE | BODY_PARTS
         }
-        TORCH | RSTORCH | LEVER | LADDER | WIRE => SHAPE | BODY_NO,
+        TORCH | RSTORCH | LEVER | LADDER | WIRE | RAIL => SHAPE | BODY_NO,
         // The fence stays a whole solid cell for the body (a fence is 1.5 high
         // in Java, which the player cannot jump), though it draws as a post.
         FENCE => SHAPE,

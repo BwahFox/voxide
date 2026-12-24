@@ -88,6 +88,7 @@ mod telemetry;
 mod tex;
 mod texdata;
 mod tnt;
+mod vehicle;
 #[cfg(feature = "tool-lab")]
 mod toollab;
 #[cfg(feature = "tune-lab")]
@@ -267,6 +268,9 @@ const SAPLING: u8 = 42; // placeable on soil; grows into a tree (renewable wood)
 const RAW_MEAT: u8 = 43; // item: dropped by passive mobs; furnace-cooks; hold L2 to eat
 const COOKED_MEAT: u8 = 44; // item: best food; smelted from raw meat; hold L2 to eat
 const RAW_FISH: u8 = 122; // item: caught with the fishing rod; eaten with L2
+const BOAT: u8 = 123; // item: place on water, ride and break
+const MINECART: u8 = 124; // item: place on rails and ride
+const RAIL: u8 = 125; // placeable block: minecart track
 const GUNPOWDER: u8 = 45; // item: dropped by slain sappers; crafts TNT
 const DOOR_C: u8 = 46; // placeable door; the cell carries its half, facing and swing (bstate.rs)
 /// The one-block open door of saves from before doors were doors: an id nothing
@@ -913,7 +917,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 67] = [
+const PLACEABLE: [u8; 68] = [
     GRASS,
     DIRT,
     STONE,
@@ -981,6 +985,7 @@ const PLACEABLE: [u8; 67] = [
     GREEN_WOOL,
     RED_WOOL,
     BLACK_WOOL,
+    RAIL,
 ];
 
 // Spawn column, in world block coords.
@@ -3781,7 +3786,7 @@ fn main() {
             } else {
                 // Java's crosshair ray passes through water and lava; only the
                 // empty bucket (and here the rod's cast) aims at a fluid.
-                let p = trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD), false);
+                let p = trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD | BOAT), false);
                 let t = mob::ray_pick(
                     cam.x,
                     cam.y,
@@ -3828,7 +3833,7 @@ fn main() {
                     // The fixture aims at portal sheet itself (stepping out of one,
                     // opening one underfoot), which the crosshair passes through.
                     let fixture_pick = if target.is_none() {
-                        trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD), true)
+                        trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD | BOAT), true)
                     } else {
                         pick
                     };
@@ -3888,6 +3893,68 @@ fn main() {
                 let mut used = false;
                 if use_pressed {
                     used = mob_interact(target, player.selected);
+                }
+                // Vehicles: use dismounts / boards; boat and minecart items
+                // place a new one on water or on a rail.
+                if !used && use_pressed && vehicle::riding() >= 0 {
+                    vehicle::dismount(&mut player);
+                    sfx::blip();
+                    used = true;
+                }
+                if !used && use_pressed && vehicle::riding() < 0 {
+                    let veh = vehicle::ray_pick(
+                        cam.x,
+                        cam.y,
+                        cam.z,
+                        (cam.sy * cam.cp) >> 12,
+                        cam.sp,
+                        (cam.cy * cam.cp) >> 12,
+                        PICK_RANGE,
+                    )
+                    .or_else(|| {
+                        if pick.hit {
+                            vehicle::near_pick(&pick, world::dimension())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(vi) = veh {
+                        vehicle::mount(vi, &mut player);
+                        sfx::blip();
+                        used = true;
+                    }
+                }
+                if !used && use_pressed && vehicle::riding() < 0 && pick.hit {
+                    if player.selected == BOAT {
+                        let mut at = None;
+                        if is_water(get_block_i32(pick.bx, pick.by, pick.bz)) {
+                            at = Some((pick.bx, pick.by, pick.bz));
+                        } else if is_water(get_block_i32(pick.px, pick.py, pick.pz)) {
+                            at = Some((pick.px, pick.py, pick.pz));
+                        }
+                        if let Some((bx, by, bz)) = at {
+                            if let Some(vi) = vehicle::spawn_boat_at(bx, by, bz, player.yaw) {
+                                if inv_take(BOAT) {
+                                    sfx::place();
+                                    used = true;
+                                } else {
+                                    let _ = vehicle::break_vehicle(vi);
+                                }
+                            }
+                        }
+                    } else if player.selected == MINECART
+                        && get_block_i32(pick.bx, pick.by, pick.bz) == RAIL
+                    {
+                        if let Some(vi) = vehicle::spawn_cart_at(pick.bx, pick.by, pick.bz, player.yaw)
+                        {
+                            if inv_take(MINECART) {
+                                sfx::place();
+                                used = true;
+                            } else {
+                                let _ = vehicle::break_vehicle(vi);
+                            }
+                        }
+                    }
                 }
                 if !used && use_pressed && pick.hit && !player.sneaking {
                     let tb = get_block_i32(pick.bx, pick.by, pick.bz);
@@ -4016,6 +4083,32 @@ fn main() {
                 // swing restarts Java's attack cooldown, which scales the damage
                 // (melee_damage).
                 let swung = pad.pressed_since(previous, button::R2);
+                let mut vehicle_hit = false;
+                if swung && vehicle::riding() < 0 {
+                    let veh = vehicle::ray_pick(
+                        cam.x,
+                        cam.y,
+                        cam.z,
+                        (cam.sy * cam.cp) >> 12,
+                        cam.sp,
+                        (cam.cy * cam.cp) >> 12,
+                        PICK_RANGE,
+                    )
+                    .or_else(|| {
+                        if pick.hit {
+                            vehicle::near_pick(&pick, world::dimension())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(vi) = veh {
+                        if let Some((item, vx, vy, vz)) = vehicle::break_vehicle(vi) {
+                            give_drop(vx, vy, vz, item, frame);
+                            sfx::break_block();
+                            vehicle_hit = true;
+                        }
+                    }
+                }
                 let dmg = melee_damage(&player); // on the charge before this swing
                                                  // Only a swing at a mob restarts the cooldown. Java also restarts
                                                  // it on a swing that finds nothing, but a press on a block beyond
@@ -4036,7 +4129,7 @@ fn main() {
                 }
 
                 // Mine: hold R2 to break the targeted block over time (by hardness).
-                if pick.hit && pad.is_held(button::R2) {
+                if pick.hit && pad.is_held(button::R2) && !vehicle_hit {
                     let tb = get_block_i32(pick.bx, pick.by, pick.bz);
                     let hard = block_hardness100(tb);
                     if hard >= 0 && pick.by != 0 && edit_blocked(pick.bx, pick.by, pick.bz) {
@@ -4693,6 +4786,7 @@ fn reset_session() {
         LIVE_STICK_CENTER = [128; 4];
         LIVE_STICK_CENTER_VALID = false;
     }
+    crate::vehicle::reset_session();
     demo_run::reset_session();
     save::set_world(newworld::DEFAULT_REGIONS);
     mode::reset();
@@ -5619,6 +5713,7 @@ fn reset_game_state() {
     sleep::cancel();
     bow::reset();
     unsafe {
+        crate::vehicle::reset();
         STOCK.clear();
         STOCK.set_selected(0);
         let starter = [
@@ -7535,6 +7630,14 @@ fn update_player(
     };
     let sneaking = sneak_held && !player.fly;
     player.sneaking = sneaking;
+    // Boats and minecarts: tick every vehicle each sim tick; a ridden one
+    // carries the player and skips normal walking/gravity.
+    crate::vehicle::tick(player, forward, strafe);
+    if crate::vehicle::riding() >= 0 {
+        player.sprint_latch = false;
+        player.sprinting = false;
+        return;
+    }
     // Sprint (Bedrock): press L3, or push the stick forward twice inside the
     // double-tap window. The latch drops the moment forward input stops, so a
     // sprint is one gesture and then just steering -- no held button fighting
@@ -9187,6 +9290,7 @@ fn render_mobs(cam: &Camera, tick: u32) {
         }
         j += 1;
     }
+    crate::vehicle::render(cam, &mut count);
     render_drops(cam, tick, &mut count);
     tnt::render(cam, &mut count);
 }
@@ -12981,6 +13085,9 @@ fn icon_tile(item: u8) -> u8 {
         COOKED_MEAT => tex::T_I_STEAK,
         BREAD => tex::T_I_BREAD,
         RAW_FISH => tex::T_I_RAW_MEAT,
+        BOAT => tex::T_PLANK,
+        MINECART => tex::T_I_BUCKET,
+        RAIL => tex::T_LADDER,
         SEEDS => tex::T_I_SEEDS,
         BOW => tex::T_I_BOW,
         BUCKET => tex::T_I_BUCKET,
@@ -14553,7 +14660,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
-        LADDER | CACTUS | CINDERSTONE => 40,
+        LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
         ENCHANT | OBSIDIAN => 120_000,
         WIRE | TORCH | RSTORCH | TNT | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
@@ -14949,7 +15056,9 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         LAVA_BUCKET => tex::T_LAVA,
         PLANK => tex::T_PLANK,       // horizontal boards
         WOOL | ORANGE_WOOL..=BLACK_WOOL => tex::T_WOOL, // wool tile; color comes from CLUT
-        LADDER => tex::T_LADDER,     // rails + rungs
+        LADDER | RAIL => tex::T_LADDER, // rails + rungs
+        BOAT => tex::T_PLANK,
+        MINECART => tex::T_IRON,
         COBBLE => tex::T_COBBLE,     // mortar-grid cobblestone
         ENCHANT => tex::T_DIAMOND,   // mystical blue (reuses the diamond tile)
         FLOWER_R => tex::T_FLOWER_R, // cross-sprite tiles (only reached if selected)
@@ -15358,6 +15467,9 @@ fn block_name(block: u8) -> &'static str {
         RAW_MEAT => "RAW MEAT",
         COOKED_MEAT => "STEAK",
         RAW_FISH => "RAW FISH",
+        BOAT => "BOAT",
+        MINECART => "CART",
+        RAIL => "RAIL",
         GUNPOWDER => "POWDER",
         DOOR_C => "DOOR",
         RSTORCH => "RSTORCH",

@@ -207,7 +207,12 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   (bread, raw/cooked meat, raw fish), hold L2 to eat it; food is never eaten
   automatically. With the bow in hand L2 is held to draw and let go to shoot.
   A bone on a wild wolf tames it; L2 on a tamed wolf with a non-food item
-  toggles sit/follow (meat still heals)
+  toggles sit/follow (meat still heals). Use a boat item (5 planks) on water
+  to place a boat, L2 near a boat or minecart to ride it and L2 again to step
+  off; while riding, the left stick steers (boats turn with the camera,
+  minecarts follow connected rails). R2 breaks a boat or minecart back into
+  its item. Rails craft from 6 iron ingots + 1 stick (16 rails) and minecarts
+  from 5 iron ingots; place a minecart on a rail and drive it along the track.
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
   shown at the top centre of the screen
@@ -306,7 +311,9 @@ snapshot (64 of every creative catalogue item, marked by VOXS flag bit 5) only
 for the demo while creative placement/crafting still gives unlimited items;
 materialised snapshots use their real saved inventory, and normal creative play
 keeps virtual mode. Each demo header also carries a frozen UI-layout revision
-byte; the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
+byte; current games use revision 1 (boats, minecarts and rails added to the
+crafting/creative tables) while revision 0 stays frozen for older demos, and
+the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
 the game disc, reads only the revision a recording/demo names, and keeps old
 revisions so future changes to creative inventory/crafting layout never shift
 an existing demo's grid or recipe positions. While

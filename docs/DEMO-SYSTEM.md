@@ -64,9 +64,10 @@ Implementation notes (0.9.0):
   (`0..99`, old demos byte 0 = historical 0.9.0 tables). `game/src/layoutfile.rs`
   defines fixed 2672-byte `LAYOUT<n>.DAT` files holding the creative inventory
   tabs and item order (+ tab tiles/names), furnace list, and crafting recipe
-  definitions/order/tabs/labels; `assets/layouts/LAYOUT0.txt` is the source
-  for `LAYOUT0.DAT` (packed by `make pack`), and `convert-layout` + `make
-  layout-check` generate/verify them. `game/src/layout.rs` compiles the current
+  definitions/order/tabs/labels; `assets/layouts/LAYOUT<n>.txt` is the source
+  for `LAYOUT<n>.DAT` (packed by `make pack`), and `convert-layout` + `make
+  layout-check` generate/verify them. Revision 0 stays frozen for old demos;
+  revision 1 is the current tables with boats, minecarts and rails. `game/src/layout.rs` compiles the current
   revision into the image for normal gameplay and new recordings; on playback
   it requires the game disc and loads only the demo's named revision from
   `LAYOUT<n>.DAT` into the idle `save::JOB` scratch (no extra large buffer),
