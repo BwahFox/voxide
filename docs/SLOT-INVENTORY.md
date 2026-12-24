@@ -6,13 +6,18 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
 
 ## Progress
 
-- Phase 1 started: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
+- Phase 1 done: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
   provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
   durability metadata, merge/split/remove helpers, a generic fixed-slot helper
-  for chests, 4-byte save-record form, a pure old-counts/tools/armor/off-hand
-  migration helper, fixed-width v25 player/chest slot codecs, and old chest
-  count-to-27-slots migration with tests. Not yet wired into gameplay, UI or
-  the save format.
+  for chests, 4-byte save-record form, old-counts/tools/armor/off-hand and
+  chest migration, reverse legacy bridge, and fixed-width v25 player/chest slot
+  codecs with tests.
+- Phase 2 started: `save.rs` now writes VOXS v25 slot records and migrates
+  v23/v24 saves (temporarily flattening decoded slots back into the old runtime
+  model while gameplay/UI are migrated). Pre-v23 reader code (`MAGIC_V1`,
+  `load_v1`, flat edits, old layout branches) has been removed, per the rolling
+  two-format policy. Still to do: runtime/UI integration and direct slot
+  read/write without the temporary downgrade bridge.
 
 ## Why
 

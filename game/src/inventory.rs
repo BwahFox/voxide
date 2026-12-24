@@ -233,6 +233,7 @@ impl ItemStack {
     }
 
     /// Add `n` items to this stack, returning the number that did not fit.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn add_count(&mut self, n: u16) -> u16 {
         if self.is_empty() || n == 0 {
             return n;
@@ -247,6 +248,7 @@ impl ItemStack {
 
     /// Remove up to `n` items from this stack into a new stack (same item and
     /// durability). This stack becomes empty when all are taken.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn split(&mut self, n: u8) -> Self {
         if self.is_empty() || n == 0 {
             return Self::EMPTY;
@@ -267,6 +269,7 @@ impl ItemStack {
 
     /// Take half of the stack (rounded up), matching the console slot-half
     /// action.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn split_half(&mut self) -> Self {
         let n = ((self.count as u16) + 1) / 2;
         self.split(n as u8)
@@ -274,6 +277,7 @@ impl ItemStack {
 
     /// Spend `uses` durability. Returns true when the item broke and the stack
     /// became empty. Non-durable items ignore this.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn damage(&mut self, uses: u16) -> bool {
         if self.is_empty() || uses == 0 || !item_is_durable(self.item) {
             return false;
@@ -292,6 +296,7 @@ impl ItemStack {
     }
 
     /// Little-endian 4-byte save record form.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn to_bytes(self) -> [u8; 4] {
         let d = self.durability.to_le_bytes();
         [self.item, self.count, d[0], d[1]]
@@ -299,6 +304,7 @@ impl ItemStack {
 
     /// Decode a 4-byte save record; invalid ids/counts become empty rather
     /// than poisoning the inventory.
+    #[cfg_attr(not(test), optimize(size))]
     pub fn from_bytes(b: [u8; 4]) -> Self {
         let d = u16::from_le_bytes([b[2], b[3]]);
         if b[0] == AIR || b[1] == 0 || !is_valid_item(b[0]) {
@@ -313,6 +319,7 @@ impl ItemStack {
 
 /// Add a stack to any fixed slot array (player storage or a chest): merge into
 /// matching stacks first, then fill empty slots in order. Returns leftovers.
+#[cfg_attr(not(test), optimize(size))]
 pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
     if stack.is_empty() {
         return ItemStack::EMPTY;
@@ -349,6 +356,7 @@ pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> Item
 }
 
 /// Number of `item` in a slot slice.
+#[cfg_attr(not(test), optimize(size))]
 pub fn count_item_in_slots(slots: &[ItemStack], item: u8) -> u16 {
     if item == AIR {
         return 0;
@@ -365,6 +373,7 @@ pub fn count_item_in_slots(slots: &[ItemStack], item: u8) -> u16 {
 }
 
 /// Remove up to `count` of `item` from a slot slice in order.
+#[cfg_attr(not(test), optimize(size))]
 pub fn remove_item_from_slots(slots: &mut [ItemStack], item: u8, count: u16) -> u16 {
     if item == AIR || count == 0 {
         return 0;
@@ -433,6 +442,7 @@ fn legacy_item_durability(item: u8, item_dur: &[u16; 3]) -> u16 {
 /// Old item counts beyond what fits in 36 stacks are returned as leftovers
 /// (the caller can log/drop them); tools never stack, so a second stack of a
 /// tool is not expected from the old model.
+#[cfg_attr(not(test), optimize(size))]
 pub fn migrate_legacy(legacy: &LegacyPlayer) -> (SlotInventory, [u16; LEGACY_KINDS]) {
     let mut inv = SlotInventory::new();
     inv.selected = (legacy.selected as usize % HOTBAR_SLOTS) as u8;
@@ -558,6 +568,7 @@ fn get_stack(buf: &[u8], at: usize) -> ItemStack {
 
 /// Write the player's 36 slots, 4 armor stacks and off-hand as fixed 4-byte
 /// records (selected hotbar index is stored separately in the save header).
+#[cfg_attr(not(test), optimize(size))]
 pub fn write_player_slots(inv: &SlotInventory, out: &mut [u8]) -> bool {
     if out.len() < PLAYER_SLOTS_BYTES {
         return false;
@@ -581,6 +592,7 @@ pub fn write_player_slots(inv: &SlotInventory, out: &mut [u8]) -> bool {
 
 /// Decode the player's v25 slot records; `selected` comes from the save
 /// header. Invalid records decode as empty stacks.
+#[cfg_attr(not(test), optimize(size))]
 pub fn read_player_slots(buf: &[u8], selected: u8) -> Option<SlotInventory> {
     if buf.len() < PLAYER_SLOTS_BYTES {
         return None;
@@ -605,6 +617,7 @@ pub fn read_player_slots(buf: &[u8], selected: u8) -> Option<SlotInventory> {
 }
 
 /// Write one 27-slot chest as fixed 4-byte stack records.
+#[cfg_attr(not(test), optimize(size))]
 pub fn write_chest_slots(slots: &[ItemStack; CHEST_SLOTS], out: &mut [u8]) -> bool {
     if out.len() < CHEST_SLOTS_BYTES {
         return false;
@@ -618,6 +631,7 @@ pub fn write_chest_slots(slots: &[ItemStack; CHEST_SLOTS], out: &mut [u8]) -> bo
 }
 
 /// Decode one 27-slot chest from v25 records.
+#[cfg_attr(not(test), optimize(size))]
 pub fn read_chest_slots(buf: &[u8]) -> Option<[ItemStack; CHEST_SLOTS]> {
     if buf.len() < CHEST_SLOTS_BYTES {
         return None;
@@ -634,6 +648,7 @@ pub fn read_chest_slots(buf: &[u8]) -> Option<[ItemStack; CHEST_SLOTS]> {
 /// Migrate an old count-per-kind chest table into 27 slot stacks, in ascending
 /// item id order and split at max stack size. Any old counts beyond 27 stacks
 /// are returned as leftovers.
+#[cfg_attr(not(test), optimize(size))]
 pub fn migrate_legacy_chest(counts: &[u16; LEGACY_KINDS]) -> ([ItemStack; CHEST_SLOTS], [u16; LEGACY_KINDS]) {
     let mut slots = [ItemStack::EMPTY; CHEST_SLOTS];
     let mut rem = *counts;
@@ -658,6 +673,99 @@ pub fn migrate_legacy_chest(counts: &[u16; LEGACY_KINDS]) -> ([ItemStack; CHEST_
         item += 1;
     }
     (slots, rem)
+}
+
+/// Temporary reverse bridge for the old runtime model while the UI/gameplay
+/// are being migrated to slots: flatten a v25 inventory back into old
+/// count-per-kind inventories, tool tiers and worn armor. Tools in the hotbar
+/// are removed from the old hotbar reference (the old model has a separate
+/// equipped-tool slot) and duplicates of the same tool class keep the best
+/// tier. This is intentionally lossy for future multi-tool inventories; it is
+/// only used until the runtime stores `SlotInventory` directly.
+#[cfg_attr(not(test), optimize(size))]
+pub fn downgrade_to_legacy(inv: &SlotInventory) -> LegacyPlayer {
+    let mut out = LegacyPlayer {
+        counts: [0; LEGACY_KINDS],
+        hotbar: [AIR; HOTBAR_SLOTS],
+        selected: inv.selected % HOTBAR_SLOTS as u8,
+        tool_tiers: [0; 4],
+        tool_dur: [0; 4],
+        worn: [AIR; ARMOR_SLOTS],
+        armor_dur: [0; ARMOR_SLOTS],
+        offhand: AIR,
+        item_dur: [0; 3],
+    };
+    let mut add_count = |item: u8, count: u8| {
+        if item != AIR && (item as usize) < LEGACY_KINDS {
+            let c = out.counts[item as usize].saturating_add(count as u16);
+            out.counts[item as usize] = c;
+        }
+    };
+    let mut i = 0usize;
+    while i < INV_SLOTS {
+        let stack = inv.slots[i];
+        if !stack.is_empty() {
+            if let Some((class, tier)) = tool_item_info(stack.item) {
+                let k = (class - 1) as usize;
+                if tier > out.tool_tiers[k] {
+                    out.tool_tiers[k] = tier;
+                    out.tool_dur[k] = stack.durability;
+                }
+            } else {
+                add_count(stack.item, stack.count);
+                let mut d = 0usize;
+                while d < ITEM_DUR.len() {
+                    if ITEM_DUR[d].0 == stack.item {
+                        out.item_dur[d] = stack.durability;
+                    }
+                    d += 1;
+                }
+                if i < HOTBAR_SLOTS {
+                    out.hotbar[i] = stack.item;
+                }
+            }
+        }
+        i += 1;
+    }
+    if !inv.offhand.is_empty() && !is_tool_item(inv.offhand.item) {
+        out.offhand = inv.offhand.item;
+        add_count(inv.offhand.item, inv.offhand.count);
+    }
+    let mut a = 0usize;
+    while a < ARMOR_SLOTS {
+        let stack = inv.armor[a];
+        if !stack.is_empty() {
+            if let Some((_, slot)) = armor_item_info(stack.item) {
+                if slot == a {
+                    out.worn[a] = stack.item;
+                    out.armor_dur[a] = stack.durability;
+                } else {
+                    add_count(stack.item, stack.count);
+                }
+            } else {
+                add_count(stack.item, stack.count);
+            }
+        }
+        a += 1;
+    }
+    out
+}
+
+/// Flatten a v25 27-slot chest into the old count-per-kind table while the old
+/// runtime model still owns chests.
+#[cfg_attr(not(test), optimize(size))]
+pub fn downgrade_chest_slots(slots: &[ItemStack; CHEST_SLOTS]) -> [u16; LEGACY_KINDS] {
+    let mut counts = [0u16; LEGACY_KINDS];
+    let mut i = 0usize;
+    while i < CHEST_SLOTS {
+        let s = slots[i];
+        if !s.is_empty() && !is_tool_item(s.item) && (s.item as usize) < LEGACY_KINDS {
+            let k = s.item as usize;
+            counts[k] = counts[k].saturating_add(s.count as u16);
+        }
+        i += 1;
+    }
+    counts
 }
 
 /// The player's real slot inventory: 9 hotbar + 27 storage, 4 armor stacks,
@@ -878,6 +986,46 @@ mod tests {
         assert_eq!(inv.offhand.count, 12);
         inv.armor[0] = ItemStack::new(ARMOR0, 1);
         assert_eq!(inv.armor[0].durability, ARMOR_DUR[0][0]);
+    }
+
+    #[test]
+    fn migration_round_trips_through_legacy_for_single_tool_set() {
+        let mut legacy = LegacyPlayer {
+            counts: [0; LEGACY_KINDS],
+            hotbar: [AIR; HOTBAR_SLOTS],
+            selected: 1,
+            tool_tiers: [2, 1, 0, 1],
+            tool_dur: [120, 50, 0, 9],
+            worn: [AIR; ARMOR_SLOTS],
+            armor_dur: [0; ARMOR_SLOTS],
+            offhand: AIR,
+            item_dur: [0; 3],
+        };
+        legacy.counts[1] = 100;
+        legacy.counts[3] = 20;
+        legacy.counts[22] = 5;
+        legacy.hotbar[0] = 1;
+        legacy.hotbar[1] = 3;
+        legacy.offhand = 22;
+        legacy.worn[1] = ARMOR0 + 1;
+        legacy.armor_dur[1] = 180;
+        let (inv, rem) = migrate_legacy(&legacy);
+        assert_eq!(rem, [0u16; LEGACY_KINDS]);
+        let back = downgrade_to_legacy(&inv);
+        assert_eq!(back.selected, legacy.selected);
+        assert_eq!(back.hotbar, legacy.hotbar);
+        assert_eq!(back.offhand, legacy.offhand);
+        assert_eq!(back.counts[1], 100);
+        assert_eq!(back.counts[3], 20);
+        assert_eq!(back.counts[22], 5);
+        assert_eq!(back.tool_tiers, legacy.tool_tiers);
+        assert_eq!(back.tool_dur, legacy.tool_dur);
+        assert_eq!(back.worn, legacy.worn);
+        assert_eq!(back.armor_dur, legacy.armor_dur);
+        let chest = migrate_legacy_chest(&{ let mut c = [0u16; LEGACY_KINDS]; c[16]=70; c[3]=5; c }).0;
+        let cc = downgrade_chest_slots(&chest);
+        assert_eq!(cc[16], 70);
+        assert_eq!(cc[3], 5);
     }
 
     #[test]
