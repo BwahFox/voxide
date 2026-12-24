@@ -246,11 +246,13 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
             let creative = !crate::mode::creative();
             crate::mode::set_creative(creative);
             if creative {
+                inv::stock_creative();
                 player.health = MAX_HEALTH;
                 player.food = MAX_FOOD;
                 player.air = MAX_AIR;
                 player.burn = 0;
             } else {
+                crate::mode::set_creative_inv(false);
                 player.fly = false;
                 player.vy = 0;
             }

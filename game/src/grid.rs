@@ -197,7 +197,7 @@ pub fn craft_all() -> u16 {
 #[optimize(size)]
 pub fn clear_cell(c: usize) {
     unsafe {
-        if KIND[c] != AIR && COUNT[c] > 0 {
+        if KIND[c] != AIR && COUNT[c] > 0 && !crate::mode::creative() {
             inv_give(KIND[c], COUNT[c]);
         }
         KIND[c] = AIR;
@@ -227,11 +227,15 @@ pub fn put(c: usize, item: u8, n: u16) -> u16 {
             clear_cell(c);
         }
         let room = CELL_MAX - if KIND[c] == item { COUNT[c] } else { 0 };
-        let m = n.min(room).min(INV[item as usize]);
+        let creative = crate::mode::creative();
+        let avail = if creative { CELL_MAX } else { INV[item as usize] };
+        let m = n.min(room).min(avail);
         if m == 0 {
             return 0;
         }
-        INV[item as usize] -= m;
+        if !creative {
+            INV[item as usize] -= m;
+        }
         KIND[c] = item;
         COUNT[c] += m;
         m
@@ -252,7 +256,9 @@ pub fn take_half(c: usize) -> (u8, u16) {
         if COUNT[c] == 0 {
             KIND[c] = AIR;
         }
-        inv_give(k, h);
+        if !crate::mode::creative() {
+            inv_give(k, h);
+        }
         (k, h)
     }
 }

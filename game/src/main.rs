@@ -3279,12 +3279,14 @@ fn craft(i: usize, player: &mut Player) {
     }
     mark_world_dirty();
     let r = &RECIPES[i];
-    let mut k = 0;
-    while k < r.n_in as usize {
-        unsafe {
-            INV[r.in_item[k] as usize] -= r.in_qty[k];
+    if !crate::mode::creative() {
+        let mut k = 0;
+        while k < r.n_in as usize {
+            unsafe {
+                INV[r.in_item[k] as usize] -= r.in_qty[k];
+            }
+            k += 1;
         }
-        k += 1;
     }
     if is_tool_recipe(r.out) {
         let tier = r.out_qty as u8;
@@ -3390,6 +3392,9 @@ fn main() {
         // The starter kit for both a fresh boot and however many NEW WORLD
         // reseeds happened in the menu.
         reset_game_state();
+        if mode::creative() {
+            inv::stock_creative();
+        }
         let mut player = spawn_player();
         #[cfg(feature = "ui-fixture")]
         fixture::spawn_pitch(&mut player);
@@ -6896,6 +6901,9 @@ fn restore_world_state(
     meta: &save::WorldMeta,
 ) {
     mode::apply_flags(meta.flags);
+    if mode::creative() && !mode::creative_inv() {
+        inv::stock_creative();
+    }
     player.fly = false;
     player.fly_tap = 0;
     // Transient player fields not in the VOXS snapshot: deterministic cold
@@ -15737,17 +15745,22 @@ fn furn_remove(x: i32, y: i32, z: i32) {
 
 fn furn_deposit(i: usize, item: u8) {
     unsafe {
+        let creative = crate::mode::creative();
         let f = fuel_smelts(item);
         if f > 0 {
             if INV[item as usize] > 0 {
-                INV[item as usize] -= 1;
+                if !creative {
+                    INV[item as usize] -= 1;
+                }
                 FURN_FUEL[i] = FURN_FUEL[i].saturating_add(f); // coal 8 smelts, wood/planks 1.5
             }
         } else if smelt_result(item) != AIR
             && INV[item as usize] > 0
             && (FURN_IN[i] == AIR || FURN_IN[i] == item)
         {
-            INV[item as usize] -= 1;
+            if !creative {
+                INV[item as usize] -= 1;
+            }
             FURN_IN[i] = item;
             FURN_IN_N[i] = FURN_IN_N[i].saturating_add(1);
         }

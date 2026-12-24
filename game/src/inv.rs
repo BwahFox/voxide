@@ -1167,8 +1167,38 @@ fn listed(item: u8) -> bool {
 /// materials tab also collects anything owned that no tab lists, so no owned
 /// kind is ever invisible.
 #[optimize(size)]
+fn stock_table(table: &[u8]) {
+    unsafe {
+        let mut i = 0;
+        while i < table.len() {
+            let k = table[i] as usize;
+            if INV[k] < 64 {
+                INV[k] = 64;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Materialise the creative catalogue into the real INV array, so the
+/// creative inventory is an ordinary saved inventory and future catalogue
+/// changes cannot shift an old demo's slots. Keeps every old creative world
+/// usable with unlimited stacks: creative paths never consume these counts.
+#[optimize(size)]
+pub fn stock_creative() {
+    stock_table(&TAB_BLOCKS);
+    stock_table(&TAB_ITEMS);
+    stock_table(&TAB_FOOD);
+    stock_table(&TAB_MATERIALS);
+    crate::mode::set_creative_inv(true);
+}
+
+/// A tab's kinds: the owned ones, or every table entry in the SELECT all
+/// view (survival only). Creative uses the same owned-items path over its
+/// materialised INV, never the live catalogue table.
+#[optimize(size)]
 fn tab_list(tab: usize, all: bool, out: &mut [u8; BLOCK_KINDS]) -> usize {
-    tab_kinds(tab, all || crate::mode::creative(), unsafe { &INV }, out)
+    tab_kinds(tab, all, unsafe { &INV }, out)
 }
 
 /// `tab_list` over any count table: the player's, or a chest's.
@@ -1259,7 +1289,7 @@ pub(crate) fn hotbar_slot_of(item: u8) -> Option<usize> {
 pub fn inventory_open(selected: u8) {
     let creative = crate::mode::creative();
     unsafe {
-        SHOW_ALL = creative;
+        SHOW_ALL = false;
         CARRY = AIR;
         NOTE_T = 0;
         ON_PLAYER = !creative;
@@ -1399,7 +1429,7 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
         player_input(pad, previous, player);
         return false;
     }
-    if pressed(button::SELECT) {
+    if pressed(button::SELECT) && !crate::mode::creative() {
         unsafe {
             SHOW_ALL = !SHOW_ALL;
             PAGE = 0;
@@ -1507,8 +1537,7 @@ fn item_spot(hot: bool, kind: u8) -> Spot {
     } else {
         unsafe { INV[kind as usize] }
     };
-    let full = kind != AIR
-        && (hot || ((count > 0 || crate::mode::creative()) && holdable(kind)));
+    let full = kind != AIR && (hot || (count > 0 && holdable(kind)));
     spot(
         if hot { Zone::Hotbar } else { Zone::Grid },
         kind,
@@ -1686,12 +1715,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
             let b = list[i];
             let c = unsafe { INV[b as usize] };
             let creative = crate::mode::creative();
-            draw_icon(
-                x + 1,
-                y + 1,
-                b,
-                if c == 0 && !creative { 48 } else { 128 },
-            );
+            draw_icon(x + 1, y + 1, b, if c == 0 { 48 } else { 128 });
             if c > 1 && !creative {
                 draw_count(x, y, c);
             }
@@ -1732,9 +1756,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
     } else if shown != AIR {
         let p = purpose(shown);
         ui_text(font, 42, 148, p, GREY);
-        if holdable(shown)
-            && (crate::mode::creative() || unsafe { INV[shown as usize] } > 0)
-        {
+        if holdable(shown) && unsafe { INV[shown as usize] } > 0 {
             let x = 42 + (p.len() as i16 + 1) * 8;
             match hotbar_slot_of(shown) {
                 Some(j) => {

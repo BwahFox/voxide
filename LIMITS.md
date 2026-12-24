@@ -23,7 +23,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
 | 0.8.0 (Sky Islands, ores, cheats, v24 ribbons, size pass) | 9,656 B |
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
-| 0.9.0 (demo system, snow spread, menu button latch, opt-level 2 size pass) | 32,120 B |
+| 0.9.0 (demo system, snow spread, menu button latch, opt-level 2 size pass) | 31,528 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -45,9 +45,9 @@ shipped.
 left intact so `busy()` stays false while recording; the only new static state is the
 256 B visited-chunk bitset plus small encoder/decoder/loader fields. A single demo file is
 at most 4 card blocks (`payload_capacity(4)` = 32,496 B), matching the `BUF` practical
-ceiling (`VXDM` v2 header 44 B + up to 256 B audio + event stream + sim-tick RLE + pruned snapshot); the semantic stick tables add about 0.6 KB of `.rodata` and the codec adds about 4.5 KB of text. Release
+ceiling (`VXDM` v2 header 44 B + up to 256 B audio + event stream + sim-tick RLE + pruned snapshot); the semantic stick tables add about 0.6 KB of `.rodata` and the codec adds about 4.5 KB of text; materialising the creative inventory into the saved INV adds a few hundred bytes of code. Release
 codegen moved to `opt-level = 2` to pay for the demo/menu code and the refreshed PGO
-layout leaves 32,120 B free in the shipping link.
+layout leaves 31,528 B free in the shipping link.
 
 ## World edits
 

@@ -15,8 +15,14 @@ Implementation notes (0.9.0):
   decoded result to gameplay *and* the stream, so replay cannot desync. The
   recording profile (look speeds, invert Y, sprint/sneak toggles, bobbing) is
   stored in the header; settings and difficulty rows are locked while recording
-  and playback uses the recorded profile. `demo-convert` converts legacy VXDM
-  v1 files or every demo on a card to v2.
+  and playback uses the recorded profile. Creative worlds stock the actual
+  `INV` inventory with 64 of every creative-catalogue tab item and set VOXS
+  flag bit 5 (`FLAG_CREATIVE_INV`); the creative inventory screen lists the
+  real inventory (not the live catalogue table), creative placement/crafting/
+  container paths keep stacks unlimited, and old creative snapshots stock once
+  on load. The CHEATS page (including GAME MODE) is locked while recording so
+  the saved creative-inventory layout cannot change mid-take. `demo-convert`
+  converts legacy VXDM v1 files or every demo on a card to v2.
 - `game/src/demo_run.rs` holds the PS1 glue (record/play state, snapshot
   restore over the shared loader, stop/block-budget screens, card/CD loaders,
   overlay). `game/src/save.rs` has the hidden demo names, `save::demos`,
@@ -37,7 +43,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 32,120 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 31,528 B
   free RAM (see `LIMITS.md`).
 
 ## Summary
