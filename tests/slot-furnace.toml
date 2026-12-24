@@ -1,0 +1,124 @@
+name = "voxide-slots-furnace"
+title = "VoXide furnace slot UI smoke"
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
+pad = "dualshock"
+memcard = "fresh"
+max_ticks = 16000
+
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 1800
+[[step]]
+wait = 60
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
+[[step]]
+press = ["start"]
+hold = 4
+wait = 30
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 4
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+press = ["circle"]
+hold = 4
+wait = 30
+repeat = 4
+[[step]]
+press = ["triangle"]
+hold = 4
+wait = 40
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 2
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 20
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 20
+[[step]]
+press = ["up"]
+hold = 4
+wait = 12
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 20
+[[step]]
+press = ["circle"]
+hold = 4
+wait = 20
+[[step]]
+rstick = [128, 255]
+hold = 40
+wait = 20
+[[step]]
+press = ["l2"]
+hold = 4
+wait = 30
+[[step]]
+checkpoint = "furnace-placed"
+golden = false
+[[step]]
+press = ["l2"]
+hold = 4
+wait = 30
+[[step]]
+checkpoint = "furnace-ui"
+golden = false

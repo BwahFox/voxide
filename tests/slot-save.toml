@@ -1,0 +1,99 @@
+name = "voxide-slots-save"
+title = "VoXide slot inventory save/load smoke"
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
+pad = "dualshock"
+memcard = "fresh"
+max_ticks = 14000
+
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 1800
+[[step]]
+wait = 60
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
+[[step]]
+rstick = [128, 255]
+hold = 40
+wait = 20
+[[step]]
+press = ["l2"]
+hold = 4
+wait = 30
+[[step]]
+checkpoint = "edited"
+golden = false
+[[step]]
+press = ["start"]
+hold = 4
+wait = 30
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 7
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 60
+[[step]]
+checkpoint = "save-prompt"
+golden = false
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 200
+[[step]]
+checkpoint = "after-save-cross"
+golden = false
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 4000
+[[step]]
+wait = 60
+[[step]]
+checkpoint = "title-after-save"
+golden = false
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 120
+[[step]]
+checkpoint = "worlds-after-save"
+golden = false
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
+[[step]]
+checkpoint = "loaded"
+golden = false
+[[step.assert]]
+kind = "ram"
+sym = "VOXIDE_GATE_STATE"
+offset = 20
+op = "eq"
+value = 1
+[[step]]
+press = ["triangle"]
+hold = 4
+wait = 40
+[[step]]
+checkpoint = "inventory-loaded"
+golden = false
