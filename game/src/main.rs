@@ -9481,9 +9481,10 @@ const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 192; // quads a frame across plants, shapes and dust; ponytail cap
+const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
-/// meadow's tufts, drawn first in chunk order, must not starve a door.
+/// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
+/// 192 for cross plants, enough for a full dense crop field in view.
 const SHAPE_RESERVE: usize = 64;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];

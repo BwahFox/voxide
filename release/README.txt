@@ -27,7 +27,8 @@ New in v0.9.0:
   chest no longer triggers sneak).
 - Looking straight up keeps a clean sky dome (no horizon/ground haze across
   the lower screen and no clipped sun/moon).
-- PS1 size pass: release opt-level 2; shipping link has 31,224 B free RAM.
+- Wheat/crop fields render completely (larger per-frame plant quad pool and per-chunk plant/shape list).
+- PS1 size pass: release opt-level 2; shipping link has 18,632 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

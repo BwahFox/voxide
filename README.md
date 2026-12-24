@@ -406,13 +406,15 @@ title attract with CD loading/removal warnings, and full playback sandboxing;
 existing demos were converted to VXDM v2 (all example-card demos now fit 2
 blocks each). Mobs, arrows, drops, particles, TNT, lightning and fire replay
 deterministically from the same cold start (mob fights and explosions stay in
-sync with the recording), and locked setting rows only beep on an attempted
-change, not on highlight. Snow now spreads to open dirt like grass; closing a
+sync with the recording), dense wheat/crop fields render completely again (the
+per-frame plant quad pool and per-chunk plant/shape list were raised for the
+Greenvale farm), and locked setting rows only beep on an attempted change, not
+on highlight. Snow now spreads to open dirt like grass; closing a
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **31,224 B free RAM** (updated after the entity-sync
-and menu fixes; see the changelog for details).
+`opt-level = 2`; shipping link: **18,632 B free RAM** (updated after the entity-sync,
+menu and plant-render fixes; see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,

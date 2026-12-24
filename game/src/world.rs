@@ -254,13 +254,14 @@ static mut POOL_NFACE: [u16; POOL] = [0; POOL];
 // Optional per-plane rectangle bounds. The face start/end range remains the
 // authority for emptiness; a zero bound falls back to per-face culling.
 static mut POOL_PLANE_BOUNDS: [[u32; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
-// Cross-sprite plant cells recorded per meshed chunk (see is_cross_plant). Each
-// entry packs local coords + block: lx | ly<<4 | lz<<10 | blk<<14. Scanned once
-// per mesh in commit_mesh (plants are sparse), iterated by for_plants.
-// ponytail: 96/chunk ceiling. A player tiling a whole 16x16 chunk with crops
-// hits it and the overflow just isn't drawn -- a farm that dense is an edge
-// case; bump MAX_PLANTS if it bites.
-const MAX_PLANTS: usize = 128;
+// Cross-sprite plant cells and small shaped blocks recorded per meshed chunk
+// (see is_cross_plant/is_small_block). Each entry packs local coords + block:
+// lx | ly<<4 | lz<<10 | blk<<14. Scanned once per mesh in commit_mesh,
+// iterated by for_plants. Shapes are listed first so a dense farm cannot
+// starve a fence or door. 192/chunk holds the Greenvale fields (104 ripe wheat
+// plus ~26 fence/torch entries in the busiest chunk) with headroom; a player
+// tiling a whole 16x16 chunk with 256 plants still hits the ceiling.
+const MAX_PLANTS: usize = 192;
 static mut POOL_PLANTS: [[u32; MAX_PLANTS]; POOL] = [[0; MAX_PLANTS]; POOL];
 static mut POOL_NPLANT: [u16; POOL] = [0; POOL];
 static mut MESH_PLANTS: [u32; MAX_PLANTS] = [0; MAX_PLANTS];

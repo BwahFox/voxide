@@ -43,7 +43,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 31,224 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 18,632 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
