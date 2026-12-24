@@ -72,8 +72,10 @@ nothing behind. Every static in the game was read; this is the list.
 - The settings and their save state (`SETTINGS_*`, the sliders, the profile): a
   player's, not a world's. SAVE SETTINGS still decides what reaches the card.
 - The tutorial switch: a preference like the settings.
-- The last demo played (`demo_run::LAST_ATTRACT`): kept across sessions so the
-  title-song-end attract picker does not immediately repeat the same demo.
+- The last demo played (`demo_run::LAST_ATTRACT`) and the attract picker's
+  xorshift state (`demo_run::ATTRACT_RNG`): kept across sessions so the
+  title-song-end attract picker does not immediately repeat the same demo and
+  keeps producing a varied random sequence.
 - The worlds list's last-selected slot (`worldlist::LAST_SLOT`): a session
   preference so the list reopens on the last loaded/saved world.
 - `save.rs` card state (which of the two file names holds the newest save, the
