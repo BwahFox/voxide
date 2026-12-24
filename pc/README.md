@@ -84,7 +84,8 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   off-hand torch lights the cave and a placeable off-hand block/torch falls
   back into the main hand while holding a tool or empty hand.
 - The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
-  `Enter` craft, `Shift+Enter` craft max, `C` filter recipes.
+  `Enter` craft, `Shift+Enter` craft max, `C` filter recipes. PC recipes and
+  creative tabs come from the shared frozen `LAYOUT0.DAT` revision.
 - `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay,
   `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
 - World list shows mode, world type, difficulty, day, edits, dimension, health

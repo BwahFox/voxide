@@ -35,8 +35,9 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
   slot-based inventory/chest/furnace screens, HUD hotbar/durability/off-hand,
   off-hand torch light and placement fallback, overflow drops). PC foliage
   break/decor parity matches PS1. The recipe book and creative catalogue are
-  keyboard pages over the slot screens; sharing the frozen layout tables,
-  boot intro/demos/attract and gamepad input remain 0.11 parity work.
+  keyboard pages over the slot screens and read the shared frozen
+  `LAYOUT0.DAT` revision (`layoutfile.rs` shared by `pc/build.rs`); boot
+  intro/demos/attract and gamepad input remain 0.11 parity work.
 - Still to do: dedicated chest/furnace gate journeys, PC-port shared layout/UI
   parity sync, stale gate goldens/journeys refreshed for the new UI, and
   final 1.0 polish/release gates.

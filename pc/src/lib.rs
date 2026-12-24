@@ -19,6 +19,10 @@ pub mod mode {
 pub mod inventory {
     include!(concat!(env!("OUT_DIR"), "/inventory.rs"));
 }
+/// Frozen UI layout revision format shared with the PS1 build.
+pub mod layoutfile {
+    include!(concat!(env!("OUT_DIR"), "/layoutfile.rs"));
+}
 /// The PS1 edit store (per-chunk, 4,096 edits, packed card format).
 pub mod edits {
     include!(concat!(env!("OUT_DIR"), "/edits.rs"));
@@ -65,6 +69,7 @@ pub mod flame {
 }
 pub mod font;
 pub mod game;
+pub mod layout;
 pub mod mob {
     include!(concat!(env!("OUT_DIR"), "/mob.rs"));
 }

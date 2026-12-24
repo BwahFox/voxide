@@ -53,6 +53,7 @@ fn main() {
         "bstate.rs",
         "mode.rs",
         "inventory.rs",
+        "layoutfile.rs",
         "edits.rs",
         "shape.rs",
         "texdata.rs",

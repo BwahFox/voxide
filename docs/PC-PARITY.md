@@ -35,9 +35,9 @@ reimplementation rather than a port:
   held-item grammar; its recipe book and creative catalogue are still PC-local
   tables rather than loaded `LAYOUT<n>.DAT` revisions, and the full UI pass
   remains.
-- **Content tables**: recipe/creative/furnace layout has a PC copy instead of
-  consuming the frozen `LAYOUT<n>.DAT` revision system; new inventory work must
-  not be implemented twice.
+- **Content tables**: PC now reads the shared `layoutfile.rs` format and the
+  compiled-in `LAYOUT0.DAT` revision for recipes/creative tabs; per-demo
+  `LAYOUT<n>.DAT` loading arrives with VXDM demo playback.
 - **PS1 features absent on PC**: Purring Cat boot intro, VXDM demo recording /
   playback / DEMO list, continuous attract mode, title attract behavior, some
   demo/layout compatibility rules, optical CD audio.
@@ -104,7 +104,9 @@ Those must not leak into shared gameplay code.
 
 - [x] PC uses the same 36-slot + armor/off-hand model, tool/durability rules,
       held-item action rules, chest slots and furnace/off-hand behavior.
-- [ ] PC reads the same frozen `LAYOUT<n>.DAT` recipe/catalogue revisions.
+- [x] PC reads the same frozen `LAYOUT0.DAT` recipe/catalogue tables as PS1.
+- [ ] PC loads a demo's `LAYOUT<n>.DAT` revision from disc/assets during demo
+      playback.
 - [ ] Shared screen geometry and prompt language for inventory, crafting,
       chest, furnace, signs, title, pause/options, world list, loading.
 - [ ] PC mouse/keyboard shortcuts are conveniences on top of the shared screen

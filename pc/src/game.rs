@@ -3,7 +3,7 @@
 use crate::blocks;
 use crate::card::CardFile;
 use crate::font;
-use crate::recipes::{self, RECIPES};
+use crate::recipes;
 use crate::render::{self, Fb, TileCache};
 use crate::world::Pick;
 use crate::inventory::{self, ItemStack};
@@ -848,70 +848,14 @@ impl Game {
 
     fn inv_page_count(&self) -> usize {
         if mode::creative() {
-            3 + 4
+            3 + crate::layoutfile::TAB_COUNT
         } else {
             3
         }
     }
 
-    fn catalogue_items(tab: usize) -> Vec<u8> {
-        match tab {
-            0 => blocks::PLACEABLE.to_vec(),
-            1 => {
-                let mut v: Vec<u8> = vec![
-                    crate::BOW,
-                    crate::ARROW,
-                    crate::BUCKET,
-                    crate::WATER_BUCKET,
-                    crate::LAVA_BUCKET,
-                    crate::FLINT_STEEL,
-                    crate::FISHING_ROD,
-                    crate::BONEMEAL,
-                    crate::BOTTLE,
-                    crate::POTION_AWKWARD,
-                    crate::POTION_SPEED,
-                    crate::POTION_STRENGTH,
-                    crate::POTION_REGEN,
-                    crate::POTION_FIRE,
-                ];
-                let mut armor = crate::ARMOR0;
-                while armor < crate::ARMOR0 + crate::ARMOR_KINDS {
-                    v.push(armor);
-                    armor += 1;
-                }
-                for t in 0..inventory::TOOL_ITEM_COUNT {
-                    v.push(inventory::TOOL_ITEM_BASE + t);
-                }
-                v
-            }
-            2 => vec![
-                crate::BREAD,
-                crate::COOKED_MEAT,
-                crate::RAW_MEAT,
-                crate::WHEAT_ITEM,
-                crate::SEEDS,
-            ],
-            _ => vec![
-                crate::COAL_ORE,
-                crate::IRON_ORE,
-                crate::IRON_INGOT,
-                crate::GOLD_ORE,
-                crate::DIAMOND_ORE,
-                crate::STICK,
-                crate::STRING,
-                crate::BONE,
-                crate::GUNPOWDER,
-                crate::ARROW,
-                crate::CLAY,
-                crate::SUGAR_CANE,
-                crate::EMBER_CAP,
-                crate::EMBER_ROD,
-                crate::MAGMA_PASTE,
-                crate::WAILER_TEAR,
-                crate::VOID_PEARL,
-                crate::POTION_AWKWARD,
-            ],
-        }
+    fn catalogue_items(tab: usize) -> &'static [u8] {
+        crate::layout::tab_table(tab)
     }
 
     fn inv_storage_loc(cx: usize, cy: usize) -> Option<InvSrc> {
@@ -1538,7 +1482,7 @@ impl Game {
                     if times > 0 {
                         self.dirty = true;
                         self.audio.play(self.audio.confirm());
-                        self.toast = format!("CRAFTED {}", RECIPES[ri].label);
+                        self.toast = format!("CRAFTED {}", recipes::recipe(ri).label);
                         self.toast_t = 100;
                     }
                 }
@@ -2331,7 +2275,7 @@ impl Game {
 
     fn visible_recipes(&self) -> Vec<usize> {
         let mut out = Vec::new();
-        for i in 0..RECIPES.len() {
+        for i in 0..recipes::recipe_count() {
             if recipes::recipe_tab(i) != self.craft.tab {
                 continue;
             }
@@ -2370,7 +2314,7 @@ impl Game {
         if !recipes::can_craft(ri, &self.save.player) {
             return false;
         }
-        let r = RECIPES[ri];
+        let r = recipes::recipe(ri);
         for k in 0..r.n_in as usize {
             self.save.player.stock.remove_item(r.in_item[k], r.in_qty[k]);
         }
@@ -5580,8 +5524,7 @@ impl Game {
             self.draw_slot_prompt(fb);
         } else {
             let tab = page as usize - 3;
-            let names = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-            let name = names.get(tab).copied().unwrap_or("ITEMS");
+            let name = crate::layout::tab_name(tab);
             fb.text(GRID_X, 40, name, (0x20, 0x20, 0x30), 1);
             let table = Self::catalogue_items(tab);
             let np = if table.is_empty() { 1 } else { (table.len() + 35) / 36 };
@@ -5660,7 +5603,8 @@ impl Game {
                 break;
             }
             let ri = recs[idx];
-            let r = &RECIPES[ri];
+            let r = recipes::recipe(ri);
+            let r = &r;
             let sel = idx == self.craft.sel;
             if sel {
                 fb.fill_rect(list_x - 2, y - 1, 288, row_h - 1, render::rgb(0x55, 0x66, 0x99));
@@ -6125,21 +6069,19 @@ mod tests {
     fn crafting_consumes_and_grants_like_the_ps1_recipe_book() {
         let mut p = Player::new_at(0, 0, 0);
         let _ = p.inv_give(crate::WOOD, 2);
-        let planks = RECIPES
-            .iter()
-            .position(|r| r.label == "PLANKS")
+        let planks = (0..recipes::recipe_count())
+            .find(|&i| recipes::recipe(i).label == "PLANKS")
             .unwrap();
         assert!(recipes::can_craft(planks, &p));
         // craft_one needs a Game; exercise the recipe rules directly.
-        let r = RECIPES[planks];
+        let r = recipes::recipe(planks);
         assert_eq!(r.out, crate::PLANK);
         assert_eq!(r.out_qty, 4);
         assert_eq!(r.in_qty[0], 1);
         assert_eq!(crate::blocks::break_ticks(&p, crate::STONE, false, true) > 0, true);
         // Wood pickaxe recipe is a bench recipe.
-        let pick = RECIPES
-            .iter()
-            .position(|r| r.label == "WOOD PICKAXE")
+        let pick = (0..recipes::recipe_count())
+            .find(|&i| recipes::recipe(i).label == "WOOD PICKAXE")
             .unwrap();
         assert!(recipes::needs_bench(pick));
         assert!(!recipes::needs_bench(planks));
