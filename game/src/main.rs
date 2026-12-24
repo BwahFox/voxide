@@ -4653,10 +4653,10 @@ fn main() {
             let (_world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
-            unsafe { FullStack::run(|| render_plants(&cam)) };
+            unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
-            unsafe { FullStack::run(|| render_mobs(&cam, SIM_TICK)) };
+            unsafe { FullStack::run(|| render_mobs(&cam)) };
             telemetry::stage_end(ST_R_MOBS);
             // Spend streaming work only from the headroom left by the current world
             // pass. Heavy terrain gets no extra work this frame; moderate terrain
@@ -9670,7 +9670,7 @@ fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut
 /// Render all live mobs as cuboid models into the OT./// Render all live mobs as cuboid models into the OT.
 #[inline(never)]
 #[optimize(size)]
-fn render_mobs(cam: &Camera, tick: u32) {
+fn render_mobs(cam: &Camera) {
     let mut count = 0usize;
     // The world pass leaves the GTE translation on its last CHUNK's origin;
     // mob/particle/pick projection is camera-relative and needs TR = 0.
@@ -9707,7 +9707,6 @@ fn render_mobs(cam: &Camera, tick: u32) {
         j += 1;
     }
     crate::vehicle::render(cam, &mut count);
-    render_drops(cam, tick, &mut count);
     tnt::render(cam, &mut count);
 }
 
@@ -9745,12 +9744,13 @@ fn plant_tile(blk: u8) -> u8 {
 /// pass (so it resets TR = 0) and before OT.submit, so terrain occludes plants.
 #[inline(never)]
 #[optimize(speed)]
-fn render_plants(cam: &Camera) {
+fn render_plants(cam: &Camera, tick: u32) {
     if !CROSS_PLANTS {
         return;
     }
     scene::load_translation(Vec3I32::new(0, 0, 0)); // camera-relative, like mobs
     unsafe { PLANT_N = 0 };
+    render_drops(cam, tick);
     let bt = unsafe { BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
     world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
@@ -10835,7 +10835,7 @@ fn tick_drops(player: &Player) {
                     let left = inv_give_drop(item, n, dur);
                     if left == 0 {
                         DROP_FLY[i] = DROP_FLY_FRAMES;
-                        sfx::blip();
+                        sfx::pickup();
                     } else {
                         DROP_N[i] = left;
                     }
@@ -10846,21 +10846,90 @@ fn tick_drops(player: &Player) {
     }
 }
 
-/// Drops as small boxes in the world pass, the same way arrows are drawn, so
-/// they sort against terrain instead of floating over it. Vanilla bobs them;
-/// a 4-step triangle wave off the frame counter is enough to read as alive.
-fn render_drops(cam: &Camera, tick: u32, count: &mut usize) {
+/// Draw one dropped stack as a camera-facing item sprite in the shared plant
+/// quad pool (drops render before plants, so they can never be starved by a
+/// meadow). Icons carry the same tile, wool CLUT and tool/armour tint as the
+/// inventory, lit by the current sky colour.
+#[inline(never)]
+#[optimize(size)]
+fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i: usize) {
+    let (cdx, cdz) = (x - cam.x, z - cam.z);
+    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+        return;
+    }
+    let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
+    let bob = if phase < 4 { phase } else { 7 - phase };
+    let yb = y + bob;
+    let half = 8i32;
+    let rx = (cam.cy * half) >> 12;
+    let rz = (-cam.sy * half) >> 12;
+    let verts = [
+        (x - rx, yb + half * 2, z - rz),
+        (x + rx, yb + half * 2, z + rz),
+        (x - rx, yb, z - rz),
+        (x + rx, yb, z + rz),
+    ];
+    let Some(p) = project_quad_gte(cam, &verts) else {
+        return;
+    };
+    let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
+    if depth <= NEAR_Z || depth >= FAR_Z || quad_exploded(&p) {
+        return;
+    }
+    let mat_id = icon_material(item);
+    let tile = tex::material_tile(mat_id);
+    let (tux, tuy) = tex::tile_uv(tile);
+    let light = face_tint(2);
+    let mut tint = light;
+    let colour = if let Some((_, tier)) = inventory::tool_item_info(item) {
+        Some(tool_tint(tier))
+    } else {
+        armor_piece(item).map(|(t, _)| armor_tint(t))
+    };
+    if let Some(c) = colour {
+        let m = |base: u8, l: u8| (base as u16 * l as u16 / 128).min(255) as u8;
+        tint = (m(c.0, light.0), m(c.1, light.1), m(c.2, light.2));
+    }
+    let mat = {
+        let bt = unsafe { BLOCK_TEX };
+        TextureMaterial::opaque(bt.clut[mat_id as usize], bt.tpage, tint)
+            .with_texture_window(TextureWindow::power_of_two_tile(tux, tuy, 16, 16))
+    };
+    let packet = QuadTexturedMaterial::with_material(
+        [
+            (p[0].x, p[0].y),
+            (p[1].x, p[1].y),
+            (p[2].x, p[2].y),
+            (p[3].x, p[3].y),
+        ],
+        [(0, 0), (16, 0), (0, 16), (16, 16)],
+        mat,
+    );
+    unsafe {
+        let n = PLANT_N;
+        PLANT_QUADS[RENDER_ARENA][n] = packet;
+        OT[RENDER_ARENA].insert(
+            depth_slot(depth),
+            &mut PLANT_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
+            QuadTexturedMaterial::WORDS,
+        );
+        PLANT_N = n + 1;
+    }
+}
+
+/// Dropped item sprites, sorted into the world with the plants they share
+/// their quad pool with. Vanilla bobs them; a 4-step triangle wave off the
+/// frame counter is enough to read as alive.
+#[inline(never)]
+#[optimize(size)]
+fn render_drops(cam: &Camera, tick: u32) {
     let mut i = 0usize;
     while i < MAX_DROPS {
         let item = unsafe { DROP_ITEM[i] };
         if item != AIR {
             let (x, y, z) = unsafe { (DROP_X[i] >> 2, DROP_Y[i] >> 2, DROP_Z[i] >> 2) };
             if (x - cam.x).abs() + (z - cam.z).abs() <= FAR_Z + 4 * BLOCK {
-                let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
-                let bob = if phase < 4 { phase } else { 7 - phase };
-                let yb = y + bob;
-                let c = block_particle_color(item);
-                emit_box(cam, x - 6, yb, z - 6, x + 6, yb + 12, z + 6, c, count);
+                emit_drop_sprite(cam, item, x, y, z, tick, i);
             }
         }
         i += 1;
@@ -16246,6 +16315,7 @@ fn furn_find(x: i32, y: i32, z: i32) -> Option<usize> {
     furn_find_in(x, y, z, world::dimension())
 }
 
+#[optimize(size)]
 fn furn_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
     let mut i = 0;
     while i < MAX_FURNACES {

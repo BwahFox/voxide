@@ -106,6 +106,7 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - When a chunk is generated again, any saved edit that matches the generated
   terrain is dropped automatically, so undoing a change back to the natural
   block does not leave an edit behind once the chunk reloads.
+- Dropped items render as bobbing camera-facing icon sprites and are collected with a soft pop, with full stacks merging into matching slots and overflow staying on the ground.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
   back without leaving the title screen.

@@ -192,6 +192,10 @@ pub fn hurt() {
 pub fn blip() {
     play(S_CLICK, 0x2000, 100);
 }
+/// A dropped item was collected: a soft, pitched-up pop distinct from UI blips.
+pub fn pickup() {
+    play(S_PLACE, 0x1C00, 135);
+}
 /// Confirm: craft, deposit, sleep.
 pub fn confirm() {
     play(S_CONFIRM, 0x2400, 100);
