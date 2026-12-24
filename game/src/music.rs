@@ -128,6 +128,9 @@ struct Music {
     stall: u8,
     /// The last title-selected song finished naturally (consume once).
     title_ended: bool,
+    /// A title pick at music volume 0 is waiting out the chosen piece's
+    /// nominal duration before it counts as ended (for title attract).
+    silent_title: bool,
     jb: Jukebox,
 }
 
@@ -153,6 +156,7 @@ static mut MUSIC: Music = Music {
     last_elapsed: 0,
     stall: 0,
     title_ended: false,
+    silent_title: false,
     jb: Jukebox {
         menu: false,
         active: false,
@@ -227,10 +231,29 @@ pub fn set_volume_pct(percent: i32) {
     if x.volume == 0 {
         x.need_disc = false;
         if x.phase == Phase::Playing {
-            // Java stops a song the slider takes to zero, and the delay to the
-            // next one starts.
-            stop_song(now);
+            if x.picked == 1 && x.track != NO_TRACK {
+                // On the title, a muted piece still runs out its remaining
+                // nominal time before attract mode can trigger.
+                let remain = length_ms(x.track).saturating_sub(x.player.elapsed_millis());
+                x.player.stop();
+                x.last_elapsed = 0;
+                x.stall = 0;
+                x.track = NO_TRACK;
+                x.silent_title = true;
+                let d = ms_to_vblanks(remain.max(1));
+                wait(now, d);
+            } else {
+                // Java stops a song the slider takes to zero, and the delay to
+                // the next one starts.
+                stop_song(now);
+            }
         }
+    } else if x.silent_title {
+        // Raised from zero while a silent title pick was waiting: start a real
+        // title piece now instead of letting the silent timer end it.
+        x.silent_title = false;
+        start(true);
+        return;
     }
     publish();
 }
@@ -366,6 +389,7 @@ pub fn park_for_disc_read() {
     let x = m();
     x.need_disc = false;
     x.title_ended = false;
+    x.silent_title = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Playing {
@@ -755,6 +779,7 @@ pub fn enter_title() {
     let x = m();
     x.need_disc = false;
     x.title_ended = false;
+    x.silent_title = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -778,6 +803,7 @@ pub fn enter_world() {
     let x = m();
     x.need_disc = false;
     x.title_ended = false;
+    x.silent_title = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -803,6 +829,7 @@ fn stop_song(now: u32) {
     x.player.stop();
     x.last_elapsed = 0;
     x.stall = 0;
+    x.silent_title = false;
     let d = game_delay(&mut x.rng);
     wait(now, d);
 }
@@ -824,6 +851,11 @@ fn length_ms(track: u8) -> u32 {
     }
 }
 
+/// Nominal duration of a piece in 60 Hz VBlanks.
+fn ms_to_vblanks(ms: u32) -> u32 {
+    ((ms * 60 + 999) / 1000).max(1)
+}
+
 /// True when the next song is due and the running screen should `start` it.
 #[inline]
 pub fn pick_due() -> bool {
@@ -839,12 +871,21 @@ pub fn start(title: bool) {
     let track = plan::pick(x.rng.next_mixed());
     x.title_ended = false;
     x.picked = if title { 1 } else { 2 };
+    x.silent_title = false;
     if x.volume == 0 {
         // Java asks the sound engine to play it, which plays nothing at zero
-        // volume, and the song counts as over: the delay starts again.
+        // volume. On the title, run out the chosen piece's nominal length so
+        // the title-song-end attract event still fires; in a world the song
+        // counts as over immediately and the game delay starts again.
         x.track = NO_TRACK;
-        let d = game_delay(&mut x.rng);
-        wait(now, d);
+        if title {
+            x.silent_title = true;
+            let d = ms_to_vblanks(length_ms(track as u8));
+            wait(now, d);
+        } else {
+            let d = game_delay(&mut x.rng);
+            wait(now, d);
+        }
         publish();
         return;
     }
@@ -883,6 +924,16 @@ pub fn tick() {
     x.player.poll_stop();
     let now = interrupts::vblank_count();
     jukebox_tick(x, now);
+    if x.silent_title
+        && x.phase == Phase::Waiting
+        && (now.wrapping_sub(x.until) as i32) >= 0
+    {
+        x.silent_title = false;
+        x.title_ended = true;
+        stop_song(now);
+        publish();
+        return;
+    }
     if x.phase == Phase::Off || x.phase == Phase::Idle {
         return;
     }

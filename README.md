@@ -431,7 +431,10 @@ per-frame plant quad pool and per-chunk plant/shape list were raised for the
 Greenvale farm), legacy v1 demos convert with exact signed axes so long takes
 do not drift (Sun Pyramid demo 2 fixed), title attract avoids repeating the
 last demo when another exists, and locked setting rows only beep on an attempted
-change, not on highlight. All 16 wool colors are now placeable (15 new colored
+change, not on highlight. Title attract still activates with MUSIC at 0% (a
+silent title piece runs out its nominal length before handing over to the
+attract demo), and muting a playing title piece schedules that timer for the
+remaining duration. All 16 wool colors are now placeable (15 new colored
 wool kinds, extra per-color CLUT rows, creative catalogue and crafting-table dye
 recipes using existing colored materials), and placing a block over a dropped
 item pushes the drop up onto the block's top surface instead of burying it.
@@ -451,7 +454,7 @@ the soundtrack now ships in public builds). Snow now spreads to open dirt like g
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **16,488 B free RAM** (updated after the entity-sync,
+`opt-level = 2`; shipping link: **15,640 B free RAM** (updated after the entity-sync,
 menu, plant-render, demo-fix, colored-wool, drop-push, virtual-creative and frozen-layout changes;
 see the changelog for details).
 

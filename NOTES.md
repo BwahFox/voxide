@@ -187,7 +187,7 @@ direction was dropped.
   recording materialises the catalogue into its snapshot with VOXS flag bit 5
   and restores the pre-recording INV when the take ends (flag bit 5, not a
   format bump, marks materialised demo snapshots; old saves load virtual).
-  PGO layout refreshed; shipping link has 16,488 B free RAM.
+  PGO layout refreshed; shipping link has 15,640 B free RAM.
 - Boot intro updated to `PCSLOGO2001.sb3`: new white vector logo texture
   (247x51) with fade-in/zoom/hold/fade-out on black over 4.07 s; the new
   non-copyrighted `Purring Cat Studios` 3.24 s MP3 is cooked to
@@ -204,6 +204,12 @@ direction was dropped.
   playback; card demo playback and title attract now also require the disc).
   `inv.rs`/`craft.rs`/main read the active revision instead of hard-coded
   tables.
+- Music 0% attract fix: title picks at volume 0 track `silent_title` and wait
+  `ms_to_vblanks(length_ms(track))` before setting `title_ended` and starting
+  the normal post-song game delay, so title attract still runs with MUSIC 0%;
+  muting a playing title piece uses its remaining duration, and unmuting while
+  the silent timer is pending starts a real title piece. World 0% behavior and
+  receipts are unchanged.
 - 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit

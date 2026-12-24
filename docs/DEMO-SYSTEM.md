@@ -68,7 +68,13 @@ Implementation notes (0.9.0):
   shift an old demo's grid or recipe positions. All card and CD demo playback
   now requires the game disc (removal stops playback with the reinsert warning;
   title attract excludes demos when the disc is absent).
-- The release build uses `opt-level = 2`; the shipping PGO link has 16,488 B
+- Title attract with MUSIC at 0%: a muted title pick waits out the chosen
+  piece's nominal `length_ms` (converted to 60 Hz VBlanks) before firing the
+  same consume-once title-song-end event; muting a playing title piece starts
+  that timer for its remaining duration, and raising the volume while it is
+  pending starts a real title piece. World volume-0 scheduling still uses the
+  normal game delay immediately.
+- The release build uses `opt-level = 2`; the shipping PGO link has 15,640 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
