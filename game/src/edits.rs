@@ -3730,6 +3730,150 @@ impl Edits {
     pub fn read_packed_direct(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
         Self::walk_packed(src, Some(self), fix, true)
     }
+
+    /// Drop packed records whose shape does not touch any chunk for which
+    /// `keep(dim, cx, cz)` is true, compacting in place. Keeps whole shapes
+    /// (cross-chunk boxes, lines and ribbons) and protected visited chunks.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn prune_packed_in_place(
+        src: &mut [u8],
+        mut keep: impl FnMut(u8, i32, i32) -> bool,
+    ) -> Option<Pruned> {
+        let total = Self::validate_packed(src)?;
+        let chunks = u16::from_le_bytes([src[0], src[1]]) as usize;
+        let mut src_at = 2usize;
+        let mut dst = 2usize;
+        let mut out_chunks = 0u16;
+        let mut out_records = 0usize;
+        let mut c = 0usize;
+        while c < chunks {
+            let dim = src[src_at];
+            let cx = i16::from_le_bytes([src[src_at + 1], src[src_at + 2]]) as i32;
+            let cz = i16::from_le_bytes([src[src_at + 3], src[src_at + 4]]) as i32;
+            let raw_records = u16::from_le_bytes([src[src_at + 5], src[src_at + 6]]);
+            let records = (raw_records & !PROTECTED) as usize;
+            let protected = raw_records & PROTECTED != 0;
+            src_at += CHUNK_REC;
+            let group_dst = dst;
+            dst += CHUNK_REC;
+            let mut kept = 0u16;
+            let mut r = 0usize;
+            while r < records {
+                let tag = u16::from_le_bytes([src[src_at], src[src_at + 1]]);
+                let rec_len;
+                let (mut x0, mut z0, mut x1, mut z1);
+                if tag & WBOX == WBOX {
+                    rec_len = WORLD_BOX_REC;
+                    let lo = tag & !WBOX;
+                    let v = src[src_at + 3] as u32
+                        | ((src[src_at + 4] as u32) << 8)
+                        | ((src[src_at + 5] as u32) << 16);
+                    x0 = cx * 16 + (lo & 15) as i32;
+                    z0 = cz * 16 + ((lo >> 4) & 15) as i32;
+                    let y0 = ((lo >> 8) & 0x3F) as i32;
+                    let marker = v >> 20;
+                    if marker == LINE_MARK || marker == RIBBON_MARK {
+                        let (sx, sy, sz) = LINE_DIRS[((v >> 16) & 0xF) as usize];
+                        let n = ((v & 0x7F) as i32) + 1;
+                        let rec = Rec {
+                            x0,
+                            z0,
+                            x1: x0 + sx * n,
+                            z1: z0 + sz * n,
+                            y0,
+                            y1: y0 + sy * n,
+                            blk: 0,
+                            kind: if marker == RIBBON_MARK {
+                                (((v >> 7) & 0xF) as u8) + 1
+                            } else {
+                                KIND_LINE
+                            },
+                        };
+                        let b = bbox(&rec);
+                        x0 = b.0;
+                        x1 = b.1;
+                        z0 = b.2;
+                        z1 = b.3;
+                    } else {
+                        x1 = x0 + (v & 0x7F) as i32;
+                        z1 = z0 + ((v >> 7) & 0x7F) as i32;
+                    }
+                } else if tag & RUN != 0 {
+                    rec_len = 4;
+                    let n = 1 + src[src_at + 3] as i32;
+                    x0 = cx * 16 + (tag & 15) as i32;
+                    z0 = cz * 16 + ((tag >> 4) & 15) as i32;
+                    x1 = x0 + n - 1;
+                    z1 = z0;
+                } else if tag & BOX != 0 {
+                    rec_len = BOX_REC;
+                    let (lx0, _, lz0) = decode(tag & !BOX);
+                    let (lx1, _, lz1) =
+                        decode(u16::from_le_bytes([src[src_at + 3], src[src_at + 4]]));
+                    x0 = cx * 16 + lx0 as i32;
+                    x1 = cx * 16 + lx1 as i32;
+                    z0 = cz * 16 + lz0 as i32;
+                    z1 = cz * 16 + lz1 as i32;
+                } else {
+                    rec_len = EDIT_REC;
+                    x0 = cx * 16 + (tag & 15) as i32;
+                    z0 = cz * 16 + ((tag >> 4) & 15) as i32;
+                    x1 = x0;
+                    z1 = z0;
+                }
+                let mut hit = false;
+                let mut qz = z0 >> 4;
+                while qz <= (z1 >> 4) && !hit {
+                    let mut qx = x0 >> 4;
+                    while qx <= (x1 >> 4) {
+                        if keep(dim, qx, qz) {
+                            hit = true;
+                            break;
+                        }
+                        qx += 1;
+                    }
+                    qz += 1;
+                }
+                if hit {
+                    src.copy_within(src_at..src_at + rec_len, dst);
+                    dst += rec_len;
+                    kept += 1;
+                    out_records += 1;
+                }
+                src_at += rec_len;
+                r += 1;
+            }
+            if kept > 0 || (protected && keep(dim, cx, cz)) {
+                src[group_dst] = dim;
+                src[group_dst + 1..group_dst + 3].copy_from_slice(&(cx as i16).to_le_bytes());
+                src[group_dst + 3..group_dst + 5].copy_from_slice(&(cz as i16).to_le_bytes());
+                let n = kept | if protected { PROTECTED } else { 0 };
+                src[group_dst + 5..group_dst + 7].copy_from_slice(&n.to_le_bytes());
+                out_chunks += 1;
+            } else {
+                dst = group_dst;
+            }
+            c += 1;
+        }
+        if src_at != total {
+            return None;
+        }
+        src[0..2].copy_from_slice(&out_chunks.to_le_bytes());
+        Some(Pruned {
+            len: dst,
+            records: out_records,
+        })
+    }
+}
+
+/// Result of pruning a packed edit section in place.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Pruned {
+    /// New packed section length in bytes.
+    pub len: usize,
+    /// Kept edit records (protected-only chunk headers are not records).
+    pub records: usize,
 }
 
 /// The most bytes the edits can take on the packed card: every record a world box.

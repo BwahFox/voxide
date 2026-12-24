@@ -1,8 +1,98 @@
-# Demo system — recording and attract playback (PS1 design)
+# Demo system — recording and attract playback (PS1)
 
-Status: design proposal, not implemented. This is the recommended shape for the
-demo system on the PS1 build. It fits the existing 0.8.1 engine, keeps VOXS v24
-and the memory-card layout unchanged, and needs no new large static buffer.
+Status: implemented in 0.9.0 on `exp/demo-system-0.9.0`. The format, guards,
+card writes, pruning, CD attract path and host builder below are live; VOXS v24
+and the memory-card layout are unchanged and no new large static buffer is
+used.
+
+Implementation notes (0.9.0):
+
+- `game/src/demo.rs` holds the pure core (VXDM v2 header/checksum, semantic
+  direction/speed stick codec, packed event-RLE and separate sim-tick RLE
+  codec, audio table, block budget, visited-chunk bitset), included by both PS1
+  and host tools. Live non-demo gameplay still uses raw sticks; recording maps
+  them through the current deadzones into the canonical codec and feeds the
+  decoded result to gameplay *and* the stream, so replay cannot desync. The
+  recording profile (look speeds, invert Y, sprint/sneak toggles, bobbing) is
+  stored in the header; settings and difficulty rows are locked while recording
+  and playback uses the recorded profile. Normal creative play stays on the
+  live virtual catalogue and does not stock `INV`; recording a creative demo
+  reloads the starting snapshot, materialises 64 of every creative-catalogue
+  tab item into `INV`, sets VOXS flag bit 5 (`FLAG_CREATIVE_INV`) and
+  re-serialises the snapshot so the demo carries the real inventory. A
+  snapshot with flag bit 5 (including old creative demo snapshots that were
+  stocked and marked) lists and uses its real saved inventory; normal saves
+  without the bit load with virtual creative. When the take ends, the live
+  session restores its pre-recording virtual-creative `INV`. Creative
+  placement/crafting/container paths keep stacks unlimited in both modes. The
+  CHEATS page (including GAME MODE) is locked while recording so the saved
+  creative-inventory layout cannot change mid-take. `demo-convert`
+  converts legacy VXDM v1 files or every demo on a card to v2 using exact
+  signed deadzone-scaled axes (`PROFILE_RAW_AXES`), avoiding semantic-codec
+  rounding drift on long v1 takes.
+- `game/src/demo_run.rs` holds the PS1 glue (record/play state, snapshot
+  restore over the shared loader, stop/block-budget screens, card/CD loaders,
+  overlay). `game/src/save.rs` has the hidden demo names, `save::demos`,
+  `plan_demo` staged writes, `serialize_into`/`load_payload` and
+  `prune_payload_in_place`; `edits.rs` has in-place packed edit pruning.
+- `tools/voxide-tools/src/bin/make-demo.rs` builds `DEMO*.VXD` from a packed
+  VOXS snapshot and a PXITAPE1/PXITAPE2 tape (validating the snapshot and
+  tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
+  `assets/demos/DEMO1.VXD`..`DEMO8.VXD` are the committed CD attract demos, one
+  recorded take per original example world (Castle Town, Metropolis, Grand
+  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
+  Dwarven Deep Mine), packaged by `make pack` with `--file`.
+  `tools/voxide-tools/src/bin/demo-convert.rs` converts v1 `.VXD` files or
+  cards (`BESLES-00000VXDEMO*`) in place to v2.
+- `TITLE_DEMO`/`TITLE_ATTRACT`/`TITLE_NOTICE` drive the title demo request,
+  continuous attract loop and warning banner; `loading::Kind::DemoPrep/
+  DemoSave/DemoCD` provide the loading text. The title's fifth button
+  (`ATTRACT MODE`) starts continuous playback: a natural demo end resets the
+  session and loads the next demo from the same pool directly, skipping the
+  title until real pad input (or a load/disc failure) returns to it.
+- Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and
+  player flight) are captured in the VXDM header flags when a recording
+  starts, restarted at the clean reload and applied on both card and CD
+  playback. Mode flags (creative, peaceful, flat, sky, time lock) already ride
+  in the snapshot. The CHEATS page refuses state changes while recording (it
+  would otherwise change simulation outside the input stream and desync
+  playback); configure cheats before starting the recording.
+- Frozen UI layout revisions: VXDM header byte 42 names a layout revision
+  (`0..99`, old demos byte 0 = historical 0.9.0 tables). `game/src/layoutfile.rs`
+  defines fixed 2672-byte `LAYOUT<n>.DAT` files holding the creative inventory
+  tabs and item order (+ tab tiles/names), furnace list, and crafting recipe
+  definitions/order/tabs/labels; `assets/layouts/LAYOUT0.txt` is the source
+  for `LAYOUT0.DAT` (packed by `make pack`), and `convert-layout` + `make
+  layout-check` generate/verify them. `game/src/layout.rs` compiles the current
+  revision into the image for normal gameplay and new recordings; on playback
+  it requires the game disc and loads only the demo's named revision from
+  `LAYOUT<n>.DAT` into the idle `save::JOB` scratch (no extra large buffer),
+  restoring the current revision when leaving the demo. Old revisions must be
+  kept in `assets/layouts/` so future inventory/recipe layout changes never
+  shift an old demo's grid or recipe positions. All card and CD demo playback
+  now requires the game disc (removal stops playback with the reinsert warning;
+  title attract excludes demos when the disc is absent).
+- Title attract with MUSIC at 0%: a muted title pick waits out the chosen
+  piece's nominal `length_ms` (converted to 60 Hz VBlanks) before firing the
+  same consume-once title-song-end event; muting a playing title piece starts
+  that timer for its remaining duration, and raising the volume while it is
+  pending starts a real title piece. World volume-0 scheduling still uses the
+  normal game delay immediately.
+- The release build uses `opt-level = 2`; the shipping PGO link has 13,992 B
+  free RAM (see `LIMITS.md`).
+- Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
+  fire and crops/saplings are deterministic from the clean snapshot start.
+  `reset_runtime_state` (main.rs) plus the module resets give recording start
+  and playback one cold state: world/weather/fire/mob/TNT RNG seeds, weather
+  lightning sub-step and rain probe, particle/drop/XP/tutorial/crafting/menu
+  transients, blast run counters and redstone/bow state are reset identically.
+  During recording and playback `slack` uses a fixed deterministic work budget
+  per frame instead of wall-clock spare time (so TNT detonation, blasts and
+  fire advance on the same frame in both passes), and chunk streaming uses a
+  deterministic slice count (recording-pause frames do not stream), while blast
+  finishing does not wait on edit-mesh timing. Live gameplay keeps its
+  clock-aware throttling. Gate journey record/playback of a night zombie attack
+  matched player health at every shared sim tick.
 
 ## Summary
 
@@ -34,7 +124,9 @@ matters on a 15-block card. Pruning means a demo started in a large edited world
 actually loads.
 
 CD demos use the same single-file format (`DEMO1.VXD..` in the game disc root)
-and are selected randomly when the title song finishes naturally.
+and share the title-song-end random pool with valid recorded card demos; the
+memory card is checked when the choice is made, and both pools require the game
+disc to be inserted.
 
 ## Goals and constraints
 
@@ -67,8 +159,9 @@ Required behaviour:
   after the demo ends, return to the title.
 - CD demo loading says `Loading world from CD...` and warns
   `Do not remove the CD from the drive!`.
-- Removing the game disc during a CD demo load or playback immediately returns
-  to the title with a warning.
+- Removing the game disc during any demo load or playback immediately returns
+  to the title with a warning, and all demo playback (card and CD) requires the
+  game disc to load the demo's frozen layout revision.
 - If the game disc is removed while recording, pause with a warning and offer to
   stop/save or delete leftover/partial demo data.
 - Jukebox is allowed during recording only for built-in game music; audio CDs
@@ -109,10 +202,11 @@ Therefore **starting a recording first cleans the world**:
    - `world::reload` the ring from the snapshot seed and edits;
    - restore player, inventory, containers, signs, weather, day, mode flags and
      wolves from the snapshot;
-   - clear transient entities and reset session RNGs
+   - clear transient entities and reset session state/RNGs
      (`mob::reset_session`, `tnt::reset_session`, `world::reset_session`,
      `weather::reset`/restore, `clear_world_entities`, `torch_forget`,
-     `redstone::reset`, `sleep::cancel`, `bow::reset`);
+     `redstone::reset`, `sleep::cancel`, `bow::reset`, `reset_runtime_state`
+     for particles/drops/XP/tutorial/crafting timers and `world_rand`);
    - set local `frame = 0` and `SIM_TICK = 0`.
 3. Start recording from that state.
 
@@ -120,7 +214,12 @@ This means recording begins with a brief reload (behind a small
 `PREPARING DEMO` loading screen) and does not carry in-flight arrows, dropped
 items, particles, TNT or wild mobs into the demo. That is a deliberate, honest
 trade-off: the demo starts from the same clean world a save/load would produce,
-and recording and playback cannot diverge at frame zero.
+and recording and playback cannot diverge at frame zero. Entities that appear
+during the take (wild mobs, skeletons' arrows, mob loot, particles, primed TNT,
+lightning and fire) are simulated deterministically from that clean seed, so a
+mob fight or explosion replays exactly; recording/playback also use the fixed
+demo slack budget and deterministic streaming described above so wall-clock
+frame pacing cannot shift TNT, fire, blasts or chunk residency between passes.
 
 For the same reason, record `sim_n` per frame and replay that value directly.
 Playback must not use wall-clock catch-up: one demo frame is one rendered frame,
@@ -138,15 +237,35 @@ Capture and replay this state for every gameplay frame:
 | Field | Size | Notes |
 | --- | ---: | --- |
 | `buttons` | `u16` | `ButtonState::bits()` |
-| `left_x`, `left_y` | `u8` each | raw pad bytes, centred at `0x80` |
-| `right_x`, `right_y` | `u8` each | raw pad bytes, centred at `0x80` |
-| `sim_n` | `u8` | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3) |
+| left stick | 2 bytes (`dir`, `speed`) | semantic stick state: direction sector `0..255`, speed `0..127` |
+| right stick | 2 bytes (`dir`, `speed`) | same semantic encoding |
+| `sim_n` | 1 byte per run | fixed 60 Hz sub-ticks this frame advanced (typically 1..=3; 0 for modal UI frames); RLE-compressed separately |
 
-**Quantise sticks before feeding the game while recording**: clear the low two
-bits of each stick byte (`raw & 0xFC`), which keeps `0x80` centred and gives 64
-levels. The game receives the quantised value during recording, so playback
-feeds the exact same value and stays deterministic. The low-bit jitter is not
-lost gameplay: deadzones and response curves already smooth it.
+**Stick encoding:** while recording, raw centred sticks are passed through the
+current radial deadzone with the game's scaled response (`scale_stick`, exactly
+matching `psx_pad::Deadzone::scaled`). A zero result is neutral `(0, 0)`;
+otherwise speed is the larger axis magnitude (`1..=127`) and direction is the
+nearest of 256 angle sectors (`1/256` turn each, computed with an integer
+octant atan table). Playback reconstructs the deadzone-scaled vector from
+`DIRS[dir] * speed / 127`. Recording feeds that decoded vector to gameplay and
+playback feeds the same vector, so the two passes cannot disagree; live
+non-demo gameplay still uses raw sticks and its live settings untouched.
+Because `update_player` skips the deadzone step for semantic demo input, the
+stream is deterministic even if control settings differ at playback time.
+Header profile fields (`look_speed_x/y`, `PROFILE_*` flags for invert Y,
+toggle sprint, toggle sneak and view bobbing) carry the remaining
+input-affecting settings; setting and difficulty rows are locked while
+recording (`LOCKED WHILE RECORDING`) and playback uses the header profile.
+
+Direction resolution is ~1.4 degrees and speed has 127 levels, so live
+recordings have compact sticks without making the controls feel stepped. The
+v1 `& 0xFC` raw quantization is gone; modal frames record neutral sticks and
+`sim_n = 0`. Converted legacy v1 demos set profile flag bit 4
+(`PROFILE_RAW_AXES`): their four stick bytes are exact signed deadzone-scaled
+axes (`left_x, left_y, right_x, right_y` as i8) instead of `(dir, speed)`
+pairs. `demo-convert` applies the deadzone once and stores those exact axes so
+old long recordings do not accumulate semantic-rounding drift (Sun Pyramid
+demo 2).
 
 Buttons and sticks are recorded from the polled pad only for frames that are
 part of the demo. Pause/recording-pause frames are not captured and must not
@@ -154,34 +273,36 @@ advance `frame` or consume a catch-up burst from the game clock while open.
 
 ### Event/RLE encoding
 
-Raw 6–7 bytes per frame would cap a one-block stream at roughly 44 s at 30 fps.
-Use change events instead:
+Raw per-frame input would cap a one-block stream at roughly 44 s at 30 fps.
+Use change events for buttons and semantic sticks, with a separate sim-tick
+run stream:
 
-- Keep the previous state, initially neutral (`buttons = 0`, sticks `0x80`,
-  `sim_n = 1`).
+- Event state: previous buttons and four stick bytes (initially `0`, neutral).
 - For each recorded frame:
-  - if the state equals the previous state, increment `skip`;
-  - otherwise emit:
-    - `skip` as an unsigned LEB128 varint (unchanged frames before this event);
-    - one `u8 mask` of changed fields:
-      - bit 0: `buttons` changed → `u16` new value XOR previous (LE);
-      - bit 1: `left_x` changed → `u8` new value;
-      - bit 2: `left_y` changed → `u8` new value;
-      - bit 3: `right_x` changed → `u8` new value;
-      - bit 4: `right_y` changed → `u8` new value;
-      - bit 5: `sim_n` changed → `u8` new value;
-      - bits 6–7: reserved, must be 0.
-  - update the previous state.
-- `frame_count` and `sim_ticks` live in the header, so the last state simply
-  holds until the end. The decoder must reject malformed varints, unknown mask
-  bits, truncation and streams that would exceed `frame_count`.
+  - if buttons and sticks equal the previous state, increment `skip`;
+  - otherwise emit one `u8 header`:
+    - bits `0..4`: changed-field mask:
+      - bit 0: `buttons` changed -> `u16` new value XOR previous (LE);
+      - bit 1: `left_dir`, bit 2: `left_speed`, bit 3: `right_dir`,
+        bit 4: `right_speed` -> `u8` each (absolute; speed must be `0..=127`,
+        and speed 0 requires dir 0);
+    - bits `5..7`: `skip` when `0..=6`; `7` is an escape followed by the skip
+      as an unsigned LEB128 varint. A no-op event, an escaped skip `< 7`,
+      unknown mask bits, malformed varints, truncation and skips past
+      `frame_count` are rejected.
+- `sim_n` is a separate run-length stream: each run is `value: u8` followed by
+  LEB128 of `run_len - 1`. Runs are decoded one value per emitted frame and
+  must cover exactly `frame_count` frames with no trailing bytes. Moving
+  `sim_n` out of the event stream means a frame-rate wobble (alternating
+  1/2-tick frames) no longer forces an input event on every frame.
+- `frame_count` and `sim_ticks` live in the header; the last event state holds
+  through trailing frames. The decoder rejects any stream that would exceed
+  `frame_count`, leave pending events/skips, or mismatch the tick total.
 
 This makes holding a direction, standing still, or holding a button cost almost
-nothing. An active walk/turn demo becomes a few bytes per input change rather
-than 6 bytes every frame. Start with this codec; if measurements show rapid
-analog turns still exceed one block too early, add nibble-packed stick deltas as
-a v2 codec (keep the same header and bump the version). Do not use a general
-purpose compressor: code size and RAM matter more than a few bytes here.
+nothing, and removes analog jitter inside the deadzone and around the canonical
+direction/speed grid. Do not use a general purpose compressor: code size and
+RAM matter more than a few bytes here.
 
 When the input buffer nears or reaches its cap, stop recording cleanly and open
 the recording-pause screen with `DEMO BUFFER FULL` and **SAVE** / **DISCARD**
@@ -204,7 +325,7 @@ disc as usual. Audio-CD entries are hidden/refused while recording, and
 the disc-removed recording pause. The side table is tiny and optional; if it
 fills, stop recording or disable further jukebox changes while keeping the take.
 
-## Demo file (v1)
+## Demo file (v2)
 
 ### Card name
 
@@ -223,31 +344,37 @@ feature, not a bug. Deleting a demo deletes its one file.
 
 ### Layout
 
-All integers little-endian. Header, 40 bytes:
+All integers little-endian. Header, 44 bytes:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | 0 | 4 | magic `VXDM` |
-| 4 | 2 | format version `1` |
-| 6 | 2 | flags (bit 0 = audio command table present) |
+| 4 | 2 | format version `2` |
+| 6 | 2 | flags (bit 0 = audio command table present, bit 1 = GOD MODE, bit 2 = HIDE HUD, bit 3 = flying, bit 4 = modal UI frames in the input stream) |
 | 8 | 4 | `frame_count` |
 | 12 | 4 | `sim_ticks` total |
-| 16 | 2 | `input_len` |
+| 16 | 2 | `input_len` (event-stream bytes) |
 | 18 | 2 | `audio_len` |
 | 20 | 4 | `snapshot_len` (pruned `VOXS` payload bytes) |
 | 24 | 4 | checksum (FNV-1a over header with checksum zeroed + body) |
 | 28 | 8 | world display name (for the demo list) |
 | 36 | 1 | demo slot (`0..98`, also in the file name) |
-| 37 | 3 | reserved (0) |
+| 37 | 1 | `look_speed_x` percent (25..=200) |
+| 38 | 1 | `look_speed_y` percent (25..=200) |
+| 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing, bit 4 raw signed axes (`PROFILE_RAW_AXES`, converted v1 demos) |
+| 40 | 2 | `sim_len` (sim-tick RLE bytes) |
+| 42 | 1 | frozen UI layout revision (`0..99`, `LAYOUT<n>.DAT`; old v2 demos have 0 = historical tables) |
+| 43 | 1 | reserved (0) |
 
 Body, in order:
 
 1. `input_len` bytes of event stream;
-2. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
-3. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
+2. `sim_len` bytes of sim-tick RLE stream;
+3. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
+4. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
 
-Total `40 + input_len + audio_len + snapshot_len` must fit `save::BUF`
-(`32,560 B`) and the chosen block budget. Use the exact card rule
+Total `44 + input_len + sim_len + audio_len + snapshot_len` must fit
+`save::BUF` (`32,560 B`) and the chosen block budget. Use the exact card rule
 (`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
 allowance) when preflighting:
 
@@ -257,8 +384,16 @@ allowance) when preflighting:
 - the file uses only the blocks its final length needs — the chosen allocation
   is a maximum budget, not zero-padded blocks.
 
-The input header checksum covers the final compact header + input + audio +
-snapshot.
+The input header checksum covers the final compact header + input + sim + audio
++ snapshot.
+
+Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
+the event stream, reserved bytes 37..39) is not read by the game; use
+`demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
+v2. The converter uses deadzones 18 (move) and 12 (look), the game defaults;
+`--move-dz`/`--look-dz` override them for a recording made with other settings,
+and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
+converted replay matches the v1 recording's integer gameplay input exactly.
 
 ### Snapshot handling (loaded like a normal world, pruned to visited chunks)
 
@@ -291,7 +426,7 @@ scratch (`46,288 B`), not in `BUF`:
   edit count and total payload length, and leave all non-edit sections
   unchanged. A record that spans a visited chunk is kept whole, so cross-chunk
   walls/lines/ribbons remain intact. Containers/signs are few and are kept whole
-  for v1.
+  for this format.
 - Unvisited chunks regenerate from the seed exactly as they did during recording
   because they were never loaded/edited, so the pruned snapshot reproduces the
   same played experience while shrinking Castle Town's 23 KB save to roughly the
@@ -308,7 +443,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
 - Serialize the full snapshot into `JOB` scratch to learn `snapshot_len` and
   compute how many blocks each candidate size needs with the exact
   `psx_mc::blocks_for(16 + total)`.
-- `min_blocks` is the smallest block count that fits `40 + snapshot_len + 256 B
+- `min_blocks` is the smallest block count that fits `44 + snapshot_len + 256 B
   audio cap + a minimal input budget` (e.g. 64 B); `max_blocks` is
   `min(4, free_blocks)` from the card.
 - Show a small allocation prompt on the pause/record dialog, e.g.
@@ -319,7 +454,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
 - Preflight that the card has at least the selected blocks free. The actual
   write on stop uses the exact blocks for the final file and gives back any
   unused part of the budget to the card.
-- `input_cap = blocks_payload_capacity(chosen_blocks) - 40 - 256 - snapshot_len`
+- `input_cap = blocks_payload_capacity(chosen_blocks) - 44 - 256 - snapshot_len`
   (clamped to `BUF`). Reserving the full snapshot size here guarantees the
   stop-time assembly always fits `BUF` and the chosen block budget even before
   pruning; pruning then shrinks the stored file/card blocks. A fresh-world
@@ -328,7 +463,7 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
   under a 4-block budget still reserves its full size while recording and lets
   pruning shrink the final file to the visited chunks afterwards.
 - Selecting more than 4 blocks would need either a larger scratch or writing
-  parts to the card during recording, which v1 deliberately avoids.
+  parts to the card during recording, which this format deliberately avoids.
 
 ### `BUF` / `JOB` use
 
@@ -338,24 +473,25 @@ after input only at stop:
 
 ```
 Recording start:  snapshot -> JOB -> normal load/restore world -> JOB keeps full snapshot
-During recording: [ 40 B header ][ input <= input_cap ][ 256 B audio ][ room for pruned snapshot <= snapshot_len ]
-At stop:          prune JOB snapshot -> copy after input/audio in BUF -> header/checksum -> write one file
-Playback:         read one file -> BUF -> parse header -> restore snapshot slice -> replay input slice
+During recording: [ 44 B header ][ events growing up + sim RLE growing down <= input_cap ][ 256 B audio ][ room for pruned snapshot <= snapshot_len ]
+At stop:          prune JOB snapshot -> move sim after events, audio after sim, snapshot after audio -> header/checksum -> write one file
+Playback:         read one file -> BUF -> parse header -> restore snapshot slice -> replay event + sim streams
 ```
 
 - At recording start, reserve the layout in `BUF` (header placeholder at 0,
-  input from 40, audio at `40 + input_cap`, snapshot room after), serialize the
+  input from 44, audio at `44 + input_cap`, snapshot room after), serialize the
   full snapshot into `JOB` scratch, clean reload the world from it like a normal
   load, and start capture. Total reserved layout is
-  `40 + input_cap + 256 + snapshot_len = chosen payload capacity <= BUF`.
-- While recording, input grows from offset 40 and audio commands go in the fixed
+  `44 + input_cap + 256 + snapshot_len = chosen payload capacity <= BUF`.
+- While recording, events grow from offset 44, the sim-tick RLE grows down from
+  the end of the input region, and audio commands go in the fixed
   reserve; no snapshot bytes are in `BUF` yet.
 - At stop, prune the `JOB` snapshot in place, copy the pruned bytes into `BUF`
-  after `40 + input_len + audio_len` (move audio down first with forward copies;
+  after `44 + input_len + sim_len + audio_len` (move sim and audio down with forward copies;
   destinations are below sources), fill the header/checksum, and write one
   contiguous file. Then `JOB` is free for the normal card job/other saves.
 - Playback reads the single file into `BUF`, parses the header, restores the
-  world from the snapshot slice at `40 + input_len + audio_len` through the
+  world from the snapshot slice at `44 + input_len + sim_len + audio_len` through the
   normal loader, leaves the input slice in place, and replays. `JOB` is not
   needed during playback.
 
@@ -385,7 +521,7 @@ Add a `RECORD DEMO` row to the pause menu (near SAVE WORLD). Selecting it:
    fit header + full snapshot + audio cap + minimal input even at 4 blocks, show
    `MEMORY CARD FULL` / `WORLD TOO LARGE FOR DEMO` and refuse before recording.
    Otherwise preflight the selected block count and derive `input_cap` as above.
-3. Require a single-region (endless) world (`world_regions() < 2`) for v1; the
+3. Require a single-region (endless) world (`world_regions() < 2`) for this format; the
    finite 128×128 multi-region format is retired and its edits live in separate
    files. Refuse others explicitly rather than record a different world.
 4. Clean reload the world from the snapshot payload in `JOB` behind a
@@ -424,7 +560,12 @@ stall playback:
 
 - **Jukebox:** record actions in the audio table; playback applies them and does
   not open the picker UI.
-- **Signs:** playback ignores the read action (no simulation state changes).
+- **Signs:** the read popup and placement editor run as modal UI frames in the
+  same input stream (`sim_n = 0`, between gameplay frames). Recording appends
+  one modal frame per UI poll; playback consumes those frames to drive the
+  same keyboard/popup UI and resumes the game when the recorded modal closes.
+  They edit only in-RAM sign state (never the memory card). Any real pad input
+  during playback still exits the demo immediately, including inside a modal.
 - **Pause/options/controls/cheats/world list/OSK:** never recorded. Pressing
   START during recording opens the normal pause tree with recording suspended
   (simulation paused and frame clock frozen, so no catch-up frames are captured
@@ -534,7 +675,9 @@ Call the shared `restore_snapshot` routine used by recording and playback:
   weather, day, wolves and edits;
 - `world::reload` around the snapshot player position, `finish_loading`,
   `regrow_from_edits`, `recenter`, unstuck as in `load_game`;
-- reset transient state/RNGs exactly as at the recording start;
+- reset transient state/RNGs exactly as at the recording start (including
+  entities, `world_rand`, weather lightning/rain-probe seeds, particle/drop/XP
+  and tutorial/crafting transients via `reset_runtime_state`);
 - start with `frame = 0`, `SIM_TICK = 0`, no menu open, and mark the session as
   demo playback so card writes/saves/format/delete and normal pause/exit menus
   are disabled.
@@ -563,11 +706,14 @@ its physics/mob/render logic:
    Keep the real pad separately for exit input.
 3. Keep `frame` incrementing once per demo frame, so `frame`-seeded RNG and
    interactions match the recording.
-4. Suppress modal interactions that cannot be replayed (jukebox UI, signs,
+4. Suppress modal interactions that cannot be replayed (jukebox UI,
    card/options/quit/exit); apply recorded jukebox commands from the side table.
-   Recorded main-loop input (walk/use/break/craft/inventory/chest) runs through
-   the normal code. Card writes/format/delete/save and world-exit paths remain
-   disabled for the whole playback.
+   Sign read/edit UI frames are recorded in the input stream and replayed
+   inside the modal (RAM only; no memory-card writes). Recorded main-loop input
+   (walk/use/break/craft/inventory/chest) runs through the normal code. Card
+   writes/format/delete/save and world-exit paths remain disabled for the whole
+   playback. Any real pad input immediately exits playback, including from a
+   sign modal.
 5. Draw the `DEMO` overlay through the normal UI path (small label, e.g. top-right
    or under the HUD); HUD stays as in the concept capture. Optional blinking is
    fine, but do not let overlay drawing alter simulation.
@@ -577,9 +723,10 @@ its physics/mob/render logic:
    `WORLD_DIRTY = false`; do not save the world.
 
 For a CD demo, poll the drive status periodically (e.g. every 15–30 vblanks).
-If the game disc is gone or swapped for an audio CD, abort immediately to the
-title with a warning. For a card demo, a missing game disc only affects optional
-jukebox/ambient music; it does not stop playback.
+For every demo (card and CD), if the game disc is gone or swapped for an audio
+CD, abort immediately to the title with a warning. Card playback also requires
+the game disc at load: its layout revision table is read from the disc together
+with the snapshot before the demo loop starts.
 
 No memory-card reads or writes occur inside the demo loop.
 
@@ -604,6 +751,18 @@ session) to locate `DEMO1.VXD..DEMO8.VXD` in the disc root and cache each
 `(lba, size)` plus count in a tiny static (8 × 8 B = 64 B). No disc data reads
 happen after boot until the title song ends and a demo is chosen.
 
+### Manual continuous attract mode
+
+The title screen's `ATTRACT MODE` button (fifth row under CREDITS) requests a
+continuous run of demos. It picks the first demo with the same pool/picker as
+title-song-end attract and sets `TITLE_ATTRACT`/`TITLE_DEMO`; after a demo ends
+naturally (not on real pad input), the gameplay loop calls `reset_session`,
+picks the next demo with `pick_title_attract` (which excludes the just-played
+entry when another exists) and loads it directly behind its normal loading
+screen, so there is no title screen between demos. Any real controller input
+still exits immediately to the title; load/disc failures set the normal title
+notice and return there. Title-song-end attract remains the one-demo trigger.
+
 ### Title-song-end hook
 
 Add a consume-once event in `music.rs` when a title-selected song finishes
@@ -611,8 +770,7 @@ naturally (`picked == 1`, `Event::Finished` or elapsed ≥ piece length in
 `poll`), not when the title is left or a jukebox stop occurs. `main_menu` checks
 it while at the title root with no card open and no player input that frame:
 
-- if CD demos are cached and the drive reports the game disc, pick one at random
-  and start CD demo loading;
+- check the memory card for valid recorded demos at choice time and include them in the pool with the cached CD demos (when the drive reports the game disc); pick one entry at random, excluding the demo that played last while another choice exists (last is remembered across quit-to-title and updated by manual plays too), and start CD demo loading;
 - if none are available, do nothing;
 - if the player is in SETTINGS/CONTROLS/CREDITS or pressing input, clear/ignore
   the event so the game does not hijack a menu.
@@ -642,7 +800,7 @@ Add loading kinds/lines:
   small screen or a mode of the existing list). Footer gets
   `TRIANGLE: DEMOS` when demos exist or always.
 - The list scans card directory entries with `demo_slot_of`, shows slot/blocks
-  and reads the 40-byte header of each valid demo (via `Card::read`/a first-block
+  and reads the 44-byte header of each valid demo (via `Card::read`/a first-block
   helper) for the stored world name and duration (`frame_count / 60` or
   `sim_ticks / 60`). Invalid/truncated demo files are shown as `BAD DEMO` or
   cleaned up.
@@ -691,7 +849,9 @@ Add loading kinds/lines:
 
 ## RAM / size budget
 
-- No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only.
+- No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only; a
+  disc-loaded frozen layout revision uses the idle `save::JOB` scratch during
+  playback (never during recording, where JOB holds the snapshot).
 - New statics are small: recording/playback state, decode cursor/previous
   state, visited-chunk bitset (~256 B), CD demo cache (<= 64 B), maybe card demo
   header scratch if not reusing stack; target well under 0.5 KiB of `.bss`.
@@ -755,7 +915,7 @@ Add loading kinds/lines:
 - Per-recording whole-file block budget selectable at start:
   `min_blocks..=min(4, free_blocks)`, default `min_blocks` (1 for normal
   worlds); actual file uses only the blocks it needs after snapshot pruning.
-- Audio cap `256 B`, header `40 B`, `input_cap = selected block capacity -
+- Audio cap `256 B`, header `44 B`, `input_cap = selected block capacity -
   40 - 256 - full_snapshot_len`; full snapshot lives in idle `save::JOB` scratch
   while recording, input in `BUF`.
 - Event/RLE input with quantised sticks (`raw & 0xFC`), varint skip, bitmask

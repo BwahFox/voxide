@@ -88,6 +88,11 @@ static mut BOOST_LEFT: u32 = 0;
 static mut QUIET_FRAMES: u32 = BOOST_REARM;
 static mut UNITS: u32 = 0;
 static mut STARTED: bool = false;
+/// Demo recording/playback: a fixed unit count per frame instead of wall-clock
+/// spare time, so TNT, fire and blasts advance on the same frame in the take
+/// and its replay whatever the console's timing.
+static mut DEMO: bool = false;
+const DEMO_UNITS: u32 = 32;
 /// Counter ticks this frame has used since `frame_begin`, summed over `mark`s.
 static mut USED: u32 = 0;
 static mut MARK_T: u16 = 0;
@@ -145,6 +150,7 @@ pub fn frame_begin() {
             STARTED = true;
             init();
         }
+        DEMO = crate::demo_run::input_semantic();
         // The frame that just ended: how long it took, and how much of that
         // was neither idle nor the blast's.
         let vb = interrupts::vblank_count();
@@ -293,7 +299,14 @@ impl Stopwatch {
 /// the frame's allowance lasts.
 pub fn room() -> bool {
     unsafe {
-        if UNITS == 0 || spent() < ALLOW {
+        if DEMO {
+            if UNITS < DEMO_UNITS {
+                UNITS += 1;
+                true
+            } else {
+                false
+            }
+        } else if UNITS == 0 || spent() < ALLOW {
             UNITS += 1;
             true
         } else {
@@ -306,7 +319,14 @@ pub fn room() -> bool {
 /// much of the allowance left, unless it is the frame's first unit.
 pub fn room_for(cycles: u32) -> bool {
     unsafe {
-        if UNITS == 0 || spent() + cycles / 8 <= ALLOW {
+        if DEMO {
+            if UNITS < DEMO_UNITS {
+                UNITS += 1;
+                true
+            } else {
+                false
+            }
+        } else if UNITS == 0 || spent() + cycles / 8 <= ALLOW {
             UNITS += 1;
             true
         } else {

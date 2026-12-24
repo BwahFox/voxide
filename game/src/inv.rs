@@ -322,11 +322,16 @@ fn chest_spot(idx: usize) -> Spot {
 #[optimize(size)]
 fn chest_move(idx: usize, item: u8, m: u16, to_chest: bool) -> u16 {
     unsafe {
-        let m = m.min(if to_chest {
-            INV[item as usize]
+        let unlimited = to_chest && crate::mode::virtual_creative();
+        let m = if unlimited {
+            m
         } else {
-            CHEST_INV[idx][item as usize]
-        });
+            m.min(if to_chest {
+                INV[item as usize]
+            } else {
+                CHEST_INV[idx][item as usize]
+            })
+        };
         if m == 0 {
             return 0;
         }
@@ -357,7 +362,11 @@ fn chest_place(idx: usize, to_chest: bool, want: u16) {
         let m = chest_move(idx, item, want.min(CARRY_N), to_chest);
         CARRY_N -= m;
         let left = if to_chest {
-            INV[item as usize]
+            if crate::mode::virtual_creative() {
+                CARRY_N
+            } else {
+                INV[item as usize]
+            }
         } else {
             CHEST_INV[idx][item as usize]
         };
@@ -442,14 +451,15 @@ fn draw_halves(font: &FontAtlas, x: i16, y: i16, halves: u16) -> i16 {
     end
 }
 
-/// Your smeltables and fuels, in FURN_ITEMS order.
+/// Your smeltables and fuels, in the active layout revision's furnace order.
 #[optimize(size)]
 fn furnace_list(out: &mut [u8; BLOCK_KINDS]) -> usize {
+    let items = crate::layout::furnace_items();
     let mut n = 0;
     let mut i = 0;
-    while i < FURN_ITEMS.len() {
-        if unsafe { INV[FURN_ITEMS[i] as usize] } > 0 {
-            out[n] = FURN_ITEMS[i];
+    while i < items.len() {
+        if unsafe { INV[items[i] as usize] } > 0 {
+            out[n] = items[i];
             n += 1;
         }
         i += 1;
@@ -776,7 +786,8 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, player: &Player) {
     dim_screen();
     panel(8, 3, 304, 207);
     draw_centered(font, 8, "CHEST", MC_INK);
-    tabs(font, 20, &TAB_TILES, tab);
+    let tiles = crate::layout::tab_tiles();
+    tabs(font, 20, &tiles, tab);
     ui_text(font, YOU_X, 43, "YOU", MC_INK);
     ui_text(font, BOX_X, 43, "CHEST", MC_INK);
     let (inv, boxed) = unsafe { (&INV, &CHEST_INV[idx]) };
@@ -1050,105 +1061,16 @@ const HOT_ROW: usize = ROWS;
 const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 
 const TABS: usize = 4;
-const TAB_NAME: [&str; TABS] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-const TAB_BLOCKS: [u8; 37] = [
-    GRASS,
-    DIRT,
-    STONE,
-    COBBLE,
-    SLAB,
-    STAIRS_N,
-    BRICK,
-    WOOD,
-    PLANK,
-    FENCE,
-    LEAVES,
-    SAND,
-    SNOW,
-    GLASS,
-    WOOL,
-    OBSIDIAN,
-    CINDERSTONE,
-    SINK_SAND,
-    LUMISTONE,
-    VOID_STONE,
-    CACTUS,
-    SAPLING,
-    LADDER,
-    DOOR_C,
-    CRAFT_TABLE,
-    CHEST,
-    FURNACE,
-    ENCHANT,
-    BED,
-    TORCH,
-    WIRE,
-    PISTON,
-    TNT,
-    // After TNT, so the journeys' cursor still lands on it.
-    RSTORCH,
-    LEVER,
-    JUKEBOX,
-    SIGN,
-];
-const TAB_ITEMS: [u8; 21] = [
-    BOW,
-    FISHING_ROD,
-    BUCKET,
-    WATER_BUCKET,
-    LAVA_BUCKET,
-    FLINT_STEEL,
-    VOID_EYE,
-    BONEMEAL,
-    BOTTLE,
-    POTION_SPEED,
-    POTION_STRENGTH,
-    POTION_REGEN,
-    POTION_FIRE,
-    ARMOR0,
-    ARMOR0 + 1,
-    ARMOR0 + 2,
-    ARMOR0 + 3,
-    ARMOR0 + 4,
-    ARMOR0 + 5,
-    ARMOR0 + 6,
-    ARMOR0 + 7,
-];
-const TAB_FOOD: [u8; 5] = [BREAD, COOKED_MEAT, RAW_MEAT, WHEAT_ITEM, SEEDS];
+
 /// True for the crafting materials the inventory lists under MATERIALS.
 #[optimize(size)]
 pub fn is_material(item: u8) -> bool {
-    TAB_MATERIALS.contains(&item)
+    crate::layout::tab_table(TABS - 1).contains(&item)
 }
-const TAB_MATERIALS: [u8; 18] = [
-    COAL_ORE,
-    IRON_ORE,
-    IRON_INGOT,
-    GOLD_ORE,
-    DIAMOND_ORE,
-    STICK,
-    STRING,
-    BONE,
-    GUNPOWDER,
-    ARROW,
-    CLAY,
-    SUGAR_CANE,
-    EMBER_CAP,
-    EMBER_ROD,
-    MAGMA_PASTE,
-    WAILER_TEAR,
-    VOID_PEARL,
-    POTION_AWKWARD,
-];
 
 #[optimize(size)]
 fn tab_table(tab: usize) -> &'static [u8] {
-    match tab {
-        0 => &TAB_BLOCKS,
-        1 => &TAB_ITEMS,
-        2 => &TAB_FOOD,
-        _ => &TAB_MATERIALS,
-    }
+    crate::layout::tab_table(tab)
 }
 
 #[optimize(size)]
@@ -1167,8 +1089,45 @@ fn listed(item: u8) -> bool {
 /// materials tab also collects anything owned that no tab lists, so no owned
 /// kind is ever invisible.
 #[optimize(size)]
+fn stock_table(table: &[u8]) {
+    unsafe {
+        let mut i = 0;
+        while i < table.len() {
+            let k = table[i] as usize;
+            if INV[k] < 64 {
+                INV[k] = 64;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Materialise the creative catalogue into the real INV array for a creative
+/// demo snapshot (called when recording starts or when loading a materialised
+/// snapshot), so future catalogue changes cannot shift an old demo's slots.
+/// Normal creative play keeps the live virtual catalogue; creative paths never
+/// consume these counts.
+#[optimize(size)]
+pub fn stock_creative() {
+    let mut t = 0;
+    while t < TABS {
+        stock_table(crate::layout::tab_table(t));
+        t += 1;
+    }
+    crate::mode::set_creative_inv(true);
+}
+
+/// A tab's kinds: the owned ones, or every table entry in the SELECT all
+/// view (survival only) or normal virtual creative. Materialised creative
+/// demo snapshots (`FLAG_CREATIVE_INV`) list their real saved inventory.
+#[optimize(size)]
 fn tab_list(tab: usize, all: bool, out: &mut [u8; BLOCK_KINDS]) -> usize {
-    tab_kinds(tab, all || crate::mode::creative(), unsafe { &INV }, out)
+    tab_kinds(
+        tab,
+        all || crate::mode::virtual_creative(),
+        unsafe { &INV },
+        out,
+    )
 }
 
 /// `tab_list` over any count table: the player's, or a chest's.
@@ -1259,7 +1218,7 @@ pub(crate) fn hotbar_slot_of(item: u8) -> Option<usize> {
 pub fn inventory_open(selected: u8) {
     let creative = crate::mode::creative();
     unsafe {
-        SHOW_ALL = creative;
+        SHOW_ALL = false;
         CARRY = AIR;
         NOTE_T = 0;
         ON_PLAYER = !creative;
@@ -1399,7 +1358,7 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
         player_input(pad, previous, player);
         return false;
     }
-    if pressed(button::SELECT) {
+    if pressed(button::SELECT) && !crate::mode::creative() {
         unsafe {
             SHOW_ALL = !SHOW_ALL;
             PAGE = 0;
@@ -1508,7 +1467,7 @@ fn item_spot(hot: bool, kind: u8) -> Spot {
         unsafe { INV[kind as usize] }
     };
     let full = kind != AIR
-        && (hot || ((count > 0 || crate::mode::creative()) && holdable(kind)));
+        && (hot || ((count > 0 || crate::mode::virtual_creative()) && holdable(kind)));
     spot(
         if hot { Zone::Hotbar } else { Zone::Grid },
         kind,
@@ -1619,12 +1578,6 @@ fn purpose(item: u8) -> &'static str {
     }
 }
 
-const TAB_TILES: [u8; TABS] = [
-    tex::T_GRASS_SIDE,
-    tex::T_I_BOW,
-    tex::T_I_BREAD,
-    tex::T_I_COAL,
-];
 const LABEL: (u8, u8, u8) = (0xE0, 0xE0, 0xE0);
 const GREY: (u8, u8, u8) = (0xA8, 0xA8, 0xA8);
 
@@ -1645,7 +1598,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
         return;
     }
     tabs(font, 20, &PAGE_TILES, tab + 1);
-    ui_text(font, GRID_X, 43, TAB_NAME[tab], MC_INK);
+    ui_text(font, GRID_X, 43, crate::layout::tab_name(tab), MC_INK);
     let mut pb = [0u8; 5];
     let mut pc = [0u8; 5];
     let p1 = number(page as u16 + 1, &mut pb);
@@ -1732,9 +1685,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
     } else if shown != AIR {
         let p = purpose(shown);
         ui_text(font, 42, 148, p, GREY);
-        if holdable(shown)
-            && (crate::mode::creative() || unsafe { INV[shown as usize] } > 0)
-        {
+        if holdable(shown) && unsafe { INV[shown as usize] } > 0 {
             let x = 42 + (p.len() as i16 + 1) * 8;
             match hotbar_slot_of(shown) {
                 Some(j) => {

@@ -53,8 +53,13 @@ pub enum Out {
     Loaded,
     /// Save was chosen: show the saving screen before calling `save::begin`.
     Save,
+    /// RECORD DEMO was chosen: run the block-budget/record preflight.
+    RecordDemo,
+    /// STOP RECORDING... was chosen while a recording is active/suspended.
+    StopRecording,
 }
 
+#[optimize(size)]
 fn at_title() -> bool {
     unsafe { AT_TITLE }
 }
@@ -122,11 +127,13 @@ fn open(title: bool) {
 }
 
 /// The cursor row of the open page.
+#[optimize(size)]
 pub fn cursor() -> usize {
     unsafe { CUR[PAGE as usize] as usize }
 }
 
 /// The open page's number, for the settings receipt.
+#[optimize(size)]
 pub fn page_id() -> u32 {
     unsafe { PAGE as u32 }
 }
@@ -135,6 +142,7 @@ pub fn cheat_cursor() -> usize {
     unsafe { CHEAT_CUR as usize }
 }
 
+#[optimize(size)]
 pub fn set_cheat_cursor(sel: usize) {
     unsafe { CHEAT_CUR = sel as u8 };
 }
@@ -154,6 +162,7 @@ pub fn back() -> bool {
     }
 }
 
+#[optimize(size)]
 fn toggle_tutorial() {
     unsafe {
         TUT_ENABLED = !TUT_ENABLED;
@@ -171,6 +180,7 @@ fn toggle_tutorial() {
 /// One frame of cursor, values and confirm on the open page. Returns the row
 /// that X chose when it needs the caller's context; value rows and the
 /// tutorial switch are handled here.
+#[optimize(size)]
 fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kind> {
     let page = unsafe { PAGE };
     let rows = rows(page);
@@ -201,6 +211,27 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
     };
     // A direction and Cross in the same poll must not toggle twice.
     let cross = pad.pressed_since(prev, button::CROSS);
+    let locked_change = match kind {
+        Kind::Set(i) => {
+            dir != 0
+                || (cross
+                    && matches!(
+                        i,
+                        tree::S_INVERT_Y
+                            | tree::S_BOBBING
+                            | tree::S_COORDS
+                            | tree::S_SPRINT_TOGGLE
+                            | tree::S_SNEAK_TOGGLE
+                    ))
+        }
+        Kind::Tutorial | Kind::Difficulty => dir != 0 || cross,
+        _ => false,
+    };
+    if crate::demo_run::recording() && locked_change {
+        unsafe { OPT_MSG = "LOCKED WHILE RECORDING" };
+        sfx::blip();
+        return None;
+    }
     match kind {
         Kind::Set(i)
             if dir != 0
@@ -285,6 +316,14 @@ pub fn input(
                 Out::None
             }
         }
+        Kind::RecordDemo => {
+            clear_msg();
+            if crate::demo_run::recording() {
+                Out::StopRecording
+            } else {
+                Out::RecordDemo
+            }
+        }
         Kind::SaveQuit => {
             // A failed save keeps the player in the menu with the reason
             // (save_step shows it); X again tries the save again.
@@ -321,6 +360,13 @@ pub fn input(
                 }
                 return Out::None;
             }
+            // Loading replaces the world and uses BUF/JOB: end a recording
+            // first (save demo or discard) or cancel the load.
+            if crate::demo_run::recording()
+                && !crate::demo_run::end_recording_for_card_action(fb, font)
+            {
+                return Out::None;
+            }
             let Some(slot) = crate::worldlist::pick_load(font, fb) else {
                 return Out::None;
             };
@@ -342,11 +388,13 @@ pub fn input(
 
 /// SAVE AND QUIT has finished its save and the game should go back to the
 /// title screen.
+#[optimize(size)]
 pub fn quit_ready() -> bool {
     unsafe { QUIT_READY }
 }
 
 /// The title screen is up again: the quit is over.
+#[optimize(size)]
 pub fn quit_done() {
     unsafe {
         QUIT_READY = false;
@@ -370,6 +418,7 @@ pub fn quit_after(outcome: &save::Outcome) {
 }
 
 /// A button hint on the panel: pill, then its action in dark ink.
+#[optimize(size)]
 fn hint(
     ink: &dyn Ink,
     font: &FontAtlas,
@@ -390,7 +439,12 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
     let page = unsafe { PAGE };
     let rows = rows(page);
     let sel = cursor();
-    ink.frame(font, tree::title_of(page, at_title()));
+    let title = if page == Page::Pause && crate::demo_run::recording() {
+        "RECORDING DEMO"
+    } else {
+        tree::title_of(page, at_title())
+    };
+    ink.frame(font, title);
     let mut hx = hint(ink, font, MENU_TEXT_X, "X", PS_CROSS, "SELECT");
     if tree::adjusts(page, at_title()) {
         hx = hint(ink, font, hx, "< >", PS_KEY, "ADJUST");
@@ -414,7 +468,12 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
         let y = MENU_ROWS_Y + (j * MENU_ROW_H) as i16 + air;
         ink.button(y - 3, j == sel);
         let color = if j == sel { MC_LABEL_SEL } else { MC_LABEL };
-        ink.text(font, MENU_TEXT_X, y, r.label, color);
+        let label = if r.kind == Kind::RecordDemo && crate::demo_run::recording() {
+            "STOP RECORDING..."
+        } else {
+            r.label
+        };
+        ink.text(font, MENU_TEXT_X, y, label, color);
         let mut buf = [0u8; 12];
         let value: Option<(usize, (u8, u8, u8))> = match r.kind {
             Kind::Set(i) => Some((setting_value(i, &mut buf), (0x70, 0xE0, 0x70))),
@@ -467,6 +526,7 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
     );
 }
 
+#[optimize(size)]
 fn append_dec(buf: &mut [u8], at: &mut usize, v: usize) {
     let mut digits = [0u8; psx_math::fmt::I32_DEC_MAX];
     let s = psx_math::fmt::i32_dec(&mut digits, v as i32).as_bytes();

@@ -26,6 +26,7 @@ pub struct Listed;
 pub struct Now;
 
 impl Ink for Listed {
+    #[optimize(size)]
     fn panel(&self, x: i16, y: i16, w: i16, h: i16) {
         dim_screen();
         inv::panel(x, y, w, h);
@@ -33,18 +34,21 @@ impl Ink for Listed {
     fn text(&self, font: &FontAtlas, x: i16, y: i16, s: &str, c: (u8, u8, u8)) {
         ui_text(font, x, y, s, c);
     }
+    #[optimize(size)]
     fn pill(&self, font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) -> i16 {
         ui_badge(font, x, y, key, tint)
     }
     fn frame(&self, font: &FontAtlas, title: &str) {
         menu_frame(font, title);
     }
+    #[optimize(size)]
     fn button(&self, y: i16, sel: bool) {
         mc_button(y, sel);
     }
 }
 
 impl Ink for Now {
+    #[optimize(size)]
     fn panel(&self, x: i16, y: i16, w: i16, h: i16) {
         // panel_now outlines outside its box; inv::panel inside it.
         panel_now(x + 2, y + 2, w - 4, h - 4);
@@ -52,6 +56,7 @@ impl Ink for Now {
     fn text(&self, font: &FontAtlas, x: i16, y: i16, s: &str, c: (u8, u8, u8)) {
         crate::text_now(font, x, y, s, c);
     }
+    #[optimize(size)]
     fn pill(&self, font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) -> i16 {
         badge_now(font, x, y, key, tint)
     }
@@ -65,6 +70,7 @@ impl Ink for Now {
             MC_INK,
         );
     }
+    #[optimize(size)]
     fn button(&self, y: i16, sel: bool) {
         row_button_now(y, sel);
     }

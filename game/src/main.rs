@@ -9,6 +9,7 @@
 #![no_main]
 #![allow(static_mut_refs)]
 #![feature(asm_experimental_arch)]
+#![feature(core_intrinsics)]
 #![feature(optimize_attribute)] // menu code is built for size (inv.rs) // psx_gte::mtc2!/mfc2! expand to MIPS asm
 
 extern crate psx_rt;
@@ -27,6 +28,8 @@ mod card_icon;
 mod cheat;
 mod controls;
 mod craft;
+mod demo;
+mod demo_run;
 #[cfg(feature = "edit-lab")]
 mod edit_lab;
 mod edits;
@@ -54,6 +57,8 @@ mod intro;
     feature = "torch-lab"
 )))]
 mod introdata;
+mod layout;
+mod layoutfile;
 mod light;
 mod loading;
 mod menu_tree;
@@ -356,6 +361,24 @@ const PISTON_HEAD: u8 = 104;
 const JUKEBOX: u8 = 105;
 /// Wooden sign: L2 reads its message; placing one opens the keyboard.
 const SIGN: u8 = 106;
+/// Colored wool blocks. White is WOOL (32); these 15 complete the standard
+/// color set and use the same wool tile with one extra CLUT each (tex.rs).
+/// Order matches `tex::WOOL_COLOR_RGB` (orange .. black).
+const ORANGE_WOOL: u8 = 107;
+const MAGENTA_WOOL: u8 = 108;
+const LIGHT_BLUE_WOOL: u8 = 109;
+const YELLOW_WOOL: u8 = 110;
+const LIME_WOOL: u8 = 111;
+const PINK_WOOL: u8 = 112;
+const GRAY_WOOL: u8 = 113;
+const LIGHT_GRAY_WOOL: u8 = 114;
+const CYAN_WOOL: u8 = 115;
+const PURPLE_WOOL: u8 = 116;
+const BLUE_WOOL: u8 = 117;
+const BROWN_WOOL: u8 = 118;
+const GREEN_WOOL: u8 = 119;
+const RED_WOOL: u8 = 120;
+const BLACK_WOOL: u8 = 121;
 
 #[inline]
 fn is_portal(b: u8) -> bool {
@@ -515,7 +538,7 @@ fn fire_odds(b: u8) -> (u8, u8) {
     match kind_of(b) {
         WOOD => (5, 5),
         PLANK | FENCE | CRAFT_TABLE => (5, 20),
-        LEAVES | WOOL => (30, 60),
+        LEAVES | WOOL | ORANGE_WOOL..=BLACK_WOOL => (30, 60),
         TNT => (15, 100),
         TALL_GRASS | FLOWER_R | FLOWER_Y => (60, 100),
         _ => (0, 0),
@@ -585,6 +608,40 @@ fn is_small_block(b: u8) -> bool {
 #[inline(always)]
 fn kind_of(b: u8) -> u8 {
     bstate::kind_of(b)
+}
+
+/// True for white or any colored wool kind.
+#[inline]
+fn is_wool(b: u8) -> bool {
+    let k = kind_of(b);
+    k == WOOL || (k >= ORANGE_WOOL && k <= BLACK_WOOL)
+}
+
+/// Wool color index (0 white .. 15 black), matching `tex::WOOL_COLOR_RGB`.
+#[inline]
+fn wool_color(b: u8) -> u8 {
+    let k = kind_of(b);
+    if k == WOOL {
+        0
+    } else if k >= ORANGE_WOOL && k <= BLACK_WOOL {
+        k - ORANGE_WOOL + 1
+    } else {
+        0
+    }
+}
+
+/// Material row for a wool kind: white uses the existing wool tile CLUT;
+/// colored wools use the extra rows past the atlas tiles.
+#[inline]
+fn wool_material(b: u8) -> u8 {
+    let k = kind_of(b);
+    if k == WOOL {
+        tex::T_WOOL
+    } else if k >= ORANGE_WOOL && k <= BLACK_WOOL {
+        tex::WOOL_MATERIAL_BASE + (k - ORANGE_WOOL)
+    } else {
+        tex::T_WOOL
+    }
 }
 
 /// Which stair id to place, given the yaw the player is facing. The high step
@@ -867,7 +924,7 @@ pub(crate) fn tier_full(p: &Player, out: u8, tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 52] = [
+const PLACEABLE: [u8; 67] = [
     GRASS,
     DIRT,
     STONE,
@@ -920,6 +977,21 @@ const PLACEABLE: [u8; 52] = [
     BUCKET,
     WATER_BUCKET,
     LAVA_BUCKET,
+    ORANGE_WOOL,
+    MAGENTA_WOOL,
+    LIGHT_BLUE_WOOL,
+    YELLOW_WOOL,
+    LIME_WOOL,
+    PINK_WOOL,
+    GRAY_WOOL,
+    LIGHT_GRAY_WOOL,
+    CYAN_WOOL,
+    PURPLE_WOOL,
+    BLUE_WOOL,
+    BROWN_WOOL,
+    GREEN_WOOL,
+    RED_WOOL,
+    BLACK_WOOL,
 ];
 
 // Spawn column, in world block coords.
@@ -1104,6 +1176,89 @@ static mut TITLE_PROBE: save::Probe = save::Probe::NoCard;
 /// The save the title offered could not be read back: shown under the buttons
 /// until the player opens the world list again.
 static mut TITLE_UNREADABLE: bool = false;
+/// A demo picked from the title (Triangle DEMOS list or title-song-end CD
+/// attract mode) starts in the gameplay pass below instead of a world.
+static mut TITLE_DEMO: bool = false;
+static mut TITLE_DEMO_SLOT: u8 = 0;
+static mut TITLE_DEMO_CD: bool = false;
+static mut TITLE_DEMO_INDEX: usize = 0;
+/// The title's ATTRACT MODE button asked for a continuous demo loop: natural
+/// demo ends chain straight into the next demo until real pad input.
+static mut TITLE_ATTRACT: bool = false;
+/// Short warning banner on the title after a stopped/removed-disc demo.
+static mut TITLE_NOTICE: &str = "";
+static mut TITLE_NOTICE_T: u16 = 0;
+
+#[inline(never)]
+#[optimize(size)]
+fn set_title_notice(msg: &'static str) {
+    unsafe {
+        TITLE_NOTICE = msg;
+        TITLE_NOTICE_T = 180;
+    }
+}
+
+/// Map a demo load failure to the title warning banner.
+#[inline(never)]
+#[optimize(size)]
+fn set_demo_load_notice(e: demo_run::LoadFailure) {
+    match e {
+        demo_run::LoadFailure::DiscRemoved => set_title_notice("DEMO STOPPED: INSERT GAME DISC"),
+        demo_run::LoadFailure::NoCard => set_title_notice("NO MEMORY CARD IN SLOT 1"),
+        demo_run::LoadFailure::BadDemo => set_title_notice("BAD DEMO"),
+    }
+}
+
+/// Record a picked demo in the title request globals for the next gameplay
+/// pass. `attract` keeps it chaining after each natural demo end.
+#[inline(never)]
+#[optimize(size)]
+fn request_demo(choice: demo_run::AttractDemo, attract: bool) {
+    unsafe {
+        TITLE_DEMO = true;
+        TITLE_ATTRACT = attract;
+        match choice {
+            demo_run::AttractDemo::Cd(index) => {
+                TITLE_DEMO_CD = true;
+                TITLE_DEMO_INDEX = index;
+            }
+            demo_run::AttractDemo::Card(slot) => {
+                TITLE_DEMO_CD = false;
+                TITLE_DEMO_SLOT = slot;
+            }
+        }
+    }
+}
+
+/// Pick a demo for the title button or continuous attract loop and report
+/// whether one was available (setting the warning notice when not).
+#[inline(never)]
+#[optimize(size)]
+fn request_attract(seed: u32, attract: bool, missing_disc_msg: &'static str) -> bool {
+    if let Some(choice) = demo_run::pick_title_attract(seed) {
+        request_demo(choice, attract);
+        return true;
+    }
+    if !music::disc_is_game() {
+        set_title_notice(missing_disc_msg);
+    } else {
+        set_title_notice("NO DEMOS AVAILABLE");
+    }
+    false
+}
+
+/// Natural end of a continuous-attract demo: pick the next demo unless real
+/// pad input arrived on this frame. Returns true when the next demo is queued.
+#[inline(never)]
+#[optimize(size)]
+fn attract_next_demo(frame: u32, real_prev: ButtonState) -> bool {
+    let state = poll_pad();
+    if demo_run::real_input(&state, real_prev) {
+        return false;
+    }
+    let seed = frame.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+    request_attract(seed, true, "DEMO STOPPED: REINSERT GAME DISC")
+}
 
 psx_telemetry::receipts! {
 /// The title row's state as a number for the gate receipt: none 0 (not on the
@@ -1420,9 +1575,9 @@ fn opaque(mut x: u32) -> u32 {
 // words are LIGHT-independent -> built once at boot ([0]=opaque, [1]=blended);
 // the tint-bearing colour command varies only by dir+LIGHT -> 12 words
 // refreshed per frame. emit_face then just stores raw words.
-static mut MAT_WIN: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
-static mut MAT_CLUT_HI: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
-static mut MAT_TPAGE_HI: [[u32; tex::TILE_COUNT]; 2] = [[0; tex::TILE_COUNT]; 2];
+static mut MAT_WIN: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
+static mut MAT_CLUT_HI: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
+static mut MAT_TPAGE_HI: [[u32; tex::MATERIAL_COUNT]; 2] = [[0; tex::MATERIAL_COUNT]; 2];
 // Face colour command per (see-through, direction, DEPTH BAND). The depth axis
 // is distance fog: without it the world just stops at FAR_Z against open sky,
 // which the imposter cards used to paper over badly and nothing has since.
@@ -1643,8 +1798,8 @@ fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
 fn init_mat_tables() {
     let bt = unsafe { &BLOCK_TEX };
     let mut t = 0;
-    while t < tex::TILE_COUNT {
-        let (tux, tuy) = tex::tile_uv(t as u8);
+    while t < tex::MATERIAL_COUNT {
+        let (tux, tuy) = tex::tile_uv(tex::material_tile(t as u8));
         let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
         let o = TextureMaterial::opaque(bt.clut[t], bt.tpage, (128, 128, 128))
             .with_texture_window(win)
@@ -1671,9 +1826,8 @@ fn init_mat_tables() {
     while b < 128 {
         let mut dir = 0;
         while dir < 6 {
-            let tile = face_tile(b as u8, dir) as usize;
-            let bl = is_transparent(b as u8) as usize;
-            unsafe { FACE_MAT[b][dir] = (bl * tex::TILE_COUNT + tile) as u8 };
+            let mat = face_material(b as u8, dir);
+            unsafe { FACE_MAT[b][dir] = mat };
             dir += 1;
         }
         b += 1;
@@ -2090,12 +2244,6 @@ static mut FURN_OUT: [u8; MAX_FURNACES] = [AIR; MAX_FURNACES];
 static mut FURN_OUT_N: [u16; MAX_FURNACES] = [0; MAX_FURNACES];
 static mut FURN_PROG: [u16; MAX_FURNACES] = [0; MAX_FURNACES];
 
-// Items the furnace can deposit into (UI list); coal/wood/planks are fuel,
-// the rest are inputs.
-const FURN_ITEMS: [u8; 8] = [
-    IRON_ORE, SAND, COBBLE, RAW_MEAT, CLAY, COAL_ORE, WOOD, PLANK,
-];
-
 /// Fuel value in item-smelts (0 = not a fuel). Coal 8 (Java), wood/planks 2.
 fn fuel_smelts(item: u8) -> u16 {
     match item {
@@ -2416,507 +2564,6 @@ const NO_PICK: Pick = Pick {
     pz: 0,
 };
 
-/// A crafting recipe (recipe-book style; a gamepad-friendly stand-in for the
-/// 2x2/3x3 grid -- same ingredient logic, far better UX on a D-pad).
-struct Recipe {
-    in_item: [u8; 2],
-    in_qty: [u16; 2],
-    n_in: u8,
-    out: u8,      // item id, or a CRAFT_* tool/armour sentinel
-    out_qty: u16, // count, or the tool tier when out is a CRAFT_* sentinel
-    label: &'static str,
-}
-
-const RECIPES: [Recipe; 60] = [
-    Recipe {
-        in_item: [PLANK, 0],
-        in_qty: [4, 0],
-        n_in: 1,
-        out: CRAFT_TABLE,
-        out_qty: 1,
-        label: "CRAFT TABLE",
-    },
-    Recipe {
-        in_item: [PLANK, 0],
-        in_qty: [6, 0],
-        n_in: 1,
-        out: DOOR_C,
-        out_qty: 3,
-        label: "DOOR",
-    },
-    Recipe {
-        in_item: [WOOD, 0],
-        in_qty: [1, 0],
-        n_in: 1,
-        out: PLANK,
-        out_qty: 4,
-        label: "PLANKS",
-    },
-    Recipe {
-        in_item: [PLANK, 0],
-        in_qty: [2, 0],
-        n_in: 1,
-        out: STICK,
-        out_qty: 4,
-        label: "STICKS",
-    },
-    Recipe {
-        in_item: [PLANK, 0],
-        in_qty: [8, 0],
-        n_in: 1,
-        out: CHEST,
-        out_qty: 1,
-        label: "CHEST",
-    },
-    // Java's jukebox: eight planks around a diamond.
-    Recipe {
-        in_item: [PLANK, DIAMOND_ORE],
-        in_qty: [8, 1],
-        n_in: 2,
-        out: JUKEBOX,
-        out_qty: 1,
-        label: "JUKEBOX",
-    },
-    // Java's sign: six planks and a stick make three signs.
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [6, 1],
-        n_in: 2,
-        out: SIGN,
-        out_qty: 3,
-        label: "SIGN",
-    },
-    // Java: 3 cobble -> 6 slabs, 4 planks + 2 sticks -> 3 fences.
-    Recipe {
-        in_item: [COBBLE, 0],
-        in_qty: [3, 0],
-        n_in: 1,
-        out: SLAB,
-        out_qty: 6,
-        label: "SLABS",
-    },
-    Recipe {
-        in_item: [COBBLE, 0],
-        in_qty: [6, 0],
-        n_in: 1,
-        out: STAIRS_N,
-        out_qty: 4,
-        label: "STAIRS",
-    },
-    Recipe {
-        in_item: [IRON_ORE, COAL_ORE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: FLINT_STEEL,
-        out_qty: 1,
-        label: "FLINT+STEEL",
-    },
-    // Brewing: bottle -> awkward -> effect, one ingredient per step (Java).
-    Recipe {
-        in_item: [GLASS, 0],
-        in_qty: [3, 0],
-        n_in: 1,
-        out: BOTTLE,
-        out_qty: 3,
-        label: "BOTTLES",
-    },
-    Recipe {
-        in_item: [BOTTLE, EMBER_CAP],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: POTION_AWKWARD,
-        out_qty: 1,
-        label: "AWKWARD POT",
-    },
-    Recipe {
-        in_item: [POTION_AWKWARD, SUGAR_CANE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: POTION_SPEED,
-        out_qty: 1,
-        label: "POT SPEED",
-    },
-    Recipe {
-        in_item: [VOID_PEARL, EMBER_ROD],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: VOID_EYE,
-        out_qty: 1,
-        label: "VOID EYE",
-    },
-    Recipe {
-        in_item: [POTION_AWKWARD, EMBER_ROD],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: POTION_STRENGTH,
-        out_qty: 1,
-        label: "POT STRENGTH",
-    },
-    Recipe {
-        in_item: [POTION_AWKWARD, WAILER_TEAR],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: POTION_REGEN,
-        out_qty: 1,
-        label: "POT REGEN",
-    },
-    Recipe {
-        in_item: [POTION_AWKWARD, MAGMA_PASTE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: POTION_FIRE,
-        out_qty: 1,
-        label: "POT FIRERES",
-    },
-    // Java: ember powder + slime ball. No slimes here, so a rod and gunpowder.
-    Recipe {
-        in_item: [EMBER_ROD, GUNPOWDER],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: MAGMA_PASTE,
-        out_qty: 1,
-        label: "MAGMA PASTE",
-    },
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [4, 2],
-        n_in: 2,
-        out: FENCE,
-        out_qty: 3,
-        label: "FENCES",
-    },
-    Recipe {
-        in_item: [COBBLE, 0],
-        in_qty: [8, 0],
-        n_in: 1,
-        out: FURNACE,
-        out_qty: 1,
-        label: "FURNACE",
-    },
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_PICK,
-        out_qty: 1,
-        label: "WOOD PICKAXE",
-    },
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_AXE,
-        out_qty: 1,
-        label: "WOOD AXE",
-    },
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [1, 2],
-        n_in: 2,
-        out: CRAFT_SHOVEL,
-        out_qty: 1,
-        label: "WOOD SHOVEL",
-    },
-    Recipe {
-        in_item: [PLANK, STICK],
-        in_qty: [2, 1],
-        n_in: 2,
-        out: CRAFT_SWORD,
-        out_qty: 1,
-        label: "WOOD SWORD",
-    },
-    Recipe {
-        in_item: [COBBLE, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_PICK,
-        out_qty: 2,
-        label: "STONE PICKAXE",
-    },
-    Recipe {
-        in_item: [COBBLE, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_AXE,
-        out_qty: 2,
-        label: "STONE AXE",
-    },
-    Recipe {
-        in_item: [COBBLE, STICK],
-        in_qty: [1, 2],
-        n_in: 2,
-        out: CRAFT_SHOVEL,
-        out_qty: 2,
-        label: "STONE SHOVEL",
-    },
-    Recipe {
-        in_item: [COBBLE, STICK],
-        in_qty: [2, 1],
-        n_in: 2,
-        out: CRAFT_SWORD,
-        out_qty: 2,
-        label: "STONE SWORD",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_PICK,
-        out_qty: 3,
-        label: "IRON PICKAXE",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_AXE,
-        out_qty: 3,
-        label: "IRON AXE",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, STICK],
-        in_qty: [1, 2],
-        n_in: 2,
-        out: CRAFT_SHOVEL,
-        out_qty: 3,
-        label: "IRON SHOVEL",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, STICK],
-        in_qty: [2, 1],
-        n_in: 2,
-        out: CRAFT_SWORD,
-        out_qty: 3,
-        label: "IRON SWORD",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_PICK,
-        out_qty: 4,
-        label: "DIAMOND PICKAXE",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, STICK],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: CRAFT_AXE,
-        out_qty: 4,
-        label: "DIAMOND AXE",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, STICK],
-        in_qty: [1, 2],
-        n_in: 2,
-        out: CRAFT_SHOVEL,
-        out_qty: 4,
-        label: "DIAMOND SHOVEL",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, STICK],
-        in_qty: [2, 1],
-        n_in: 2,
-        out: CRAFT_SWORD,
-        out_qty: 4,
-        label: "DIAMOND SWORD",
-    },
-    Recipe {
-        in_item: [SAND, COAL_ORE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: GLASS,
-        out_qty: 1,
-        label: "GLASS",
-    },
-    Recipe {
-        in_item: [WOOL, PLANK],
-        in_qty: [3, 3],
-        n_in: 2,
-        out: BED,
-        out_qty: 1,
-        label: "BED",
-    },
-    Recipe {
-        in_item: [COAL_ORE, 0],
-        in_qty: [1, 0],
-        n_in: 1,
-        out: WIRE,
-        out_qty: 4,
-        label: "WIRE",
-    },
-    Recipe {
-        in_item: [COAL_ORE, STICK],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: TORCH,
-        out_qty: 4,
-        label: "TORCH",
-    },
-    Recipe {
-        in_item: [STICK, 0],
-        in_qty: [7, 0],
-        n_in: 1,
-        out: LADDER,
-        out_qty: 3,
-        label: "LADDER",
-    },
-    Recipe {
-        in_item: [PLANK, IRON_INGOT],
-        in_qty: [3, 1],
-        n_in: 2,
-        out: PISTON,
-        out_qty: 1,
-        label: "PISTON",
-    },
-    Recipe {
-        in_item: [GUNPOWDER, SAND],
-        in_qty: [5, 4],
-        n_in: 2,
-        out: TNT,
-        out_qty: 1,
-        label: "TNT",
-    },
-    Recipe {
-        in_item: [WHEAT_ITEM, 0],
-        in_qty: [3, 0],
-        n_in: 1,
-        out: BREAD,
-        out_qty: 1,
-        label: "BREAD",
-    },
-    // Armour, Java's costs (minecraft.wiki/w/Armor): 5, 8, 7 and 4 of the material.
-    Recipe {
-        in_item: [IRON_INGOT, 0],
-        in_qty: [5, 0],
-        n_in: 1,
-        out: CRAFT_HELMET,
-        out_qty: 1,
-        label: "IRON HELMET",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, 0],
-        in_qty: [8, 0],
-        n_in: 1,
-        out: CRAFT_CHEST,
-        out_qty: 1,
-        label: "IRON CHEST",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, 0],
-        in_qty: [7, 0],
-        n_in: 1,
-        out: CRAFT_LEGS,
-        out_qty: 1,
-        label: "IRON LEGGINGS",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, 0],
-        in_qty: [4, 0],
-        n_in: 1,
-        out: CRAFT_BOOTS,
-        out_qty: 1,
-        label: "IRON BOOTS",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, 0],
-        in_qty: [5, 0],
-        n_in: 1,
-        out: CRAFT_HELMET,
-        out_qty: 2,
-        label: "DIA HELMET",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, 0],
-        in_qty: [8, 0],
-        n_in: 1,
-        out: CRAFT_CHEST,
-        out_qty: 2,
-        label: "DIAMOND CHEST",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, 0],
-        in_qty: [7, 0],
-        n_in: 1,
-        out: CRAFT_LEGS,
-        out_qty: 2,
-        label: "DIA LEGGINGS",
-    },
-    Recipe {
-        in_item: [DIAMOND_ORE, 0],
-        in_qty: [4, 0],
-        n_in: 1,
-        out: CRAFT_BOOTS,
-        out_qty: 2,
-        label: "DIA BOOTS",
-    },
-    Recipe {
-        in_item: [STICK, STRING],
-        in_qty: [3, 3],
-        n_in: 2,
-        out: BOW,
-        out_qty: 1,
-        label: "BOW",
-    },
-    Recipe {
-        in_item: [STICK, COAL_ORE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: ARROW,
-        out_qty: 4,
-        label: "ARROWS",
-    },
-    Recipe {
-        in_item: [IRON_INGOT, 0],
-        in_qty: [3, 0],
-        n_in: 1,
-        out: BUCKET,
-        out_qty: 1,
-        label: "BUCKET",
-    },
-    Recipe {
-        in_item: [BONE, 0],
-        in_qty: [1, 0],
-        n_in: 1,
-        out: BONEMEAL,
-        out_qty: 3,
-        label: "BONEMEAL",
-    },
-    Recipe {
-        in_item: [STICK, STRING],
-        in_qty: [3, 2],
-        n_in: 2,
-        out: FISHING_ROD,
-        out_qty: 1,
-        label: "FISH ROD",
-    },
-    Recipe {
-        in_item: [OBSIDIAN, DIAMOND_ORE],
-        in_qty: [4, 2],
-        n_in: 2,
-        out: ENCHANT,
-        out_qty: 1,
-        label: "ENCHANT TBL",
-    },
-    // Redstone: the torch inverts (a lit one is a source), the lever holds a switch.
-    Recipe {
-        in_item: [WIRE, STICK],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: RSTORCH,
-        out_qty: 1,
-        label: "REDSTONE TORCH",
-    },
-    Recipe {
-        in_item: [STICK, COBBLE],
-        in_qty: [1, 1],
-        n_in: 2,
-        out: LEVER,
-        out_qty: 1,
-        label: "LEVER",
-    },
-];
-
 // Category tabs, the console-edition answer to a long flat recipe list: the
 // legacy console UI grouped recipes into L1/R1-switched tabs and Bedrock's
 // PS4 UI keeps the same category tabs, so L1/R1 pages these. TRIANGLE hides
@@ -3063,7 +2710,7 @@ pub(crate) fn unstuck_player(player: &mut Player) {
 /// sticks, torches and the table itself wants the 3x3 bench, as in Java.
 fn needs_bench(i: usize) -> bool {
     !matches!(
-        RECIPES[i].out,
+        crate::layout::recipe(i).out,
         PLANK | STICK | TORCH | CRAFT_TABLE | BONEMEAL
     )
 }
@@ -3215,31 +2862,18 @@ fn draw_sleep_prompt(font: &FontAtlas) {
     ui_text(font, nx, y, "SLEEP", (0xF0, 0xF0, 0xF0));
 }
 
-/// Which tab a recipe lives on, by its output: gear (tools/armor/weapons and
-/// the held kit), food and brewing, small items, and everything placeable
-/// under blocks.
+/// Which tab a recipe lives on, from the active frozen layout revision.
+#[inline]
 fn recipe_tab(i: usize) -> usize {
-    match RECIPES[i].out {
-        CRAFT_PICK
-        | CRAFT_AXE
-        | CRAFT_SHOVEL
-        | CRAFT_SWORD
-        | CRAFT_HELMET..=CRAFT_BOOTS
-        | BOW
-        | ARROW
-        | FLINT_STEEL
-        | BUCKET
-        | FISHING_ROD => 1,
-        STICK | WIRE | TORCH | RSTORCH | BONEMEAL | VOID_EYE | MAGMA_PASTE => 2,
-        BREAD | BOTTLE | POTION_AWKWARD | POTION_SPEED | POTION_STRENGTH | POTION_REGEN
-        | POTION_FIRE => 3,
-        _ => 0,
-    }
+    crate::layout::recipe_tab(i)
 }
 
 #[inline(never)]
 fn can_craft(i: usize) -> bool {
-    let r = &RECIPES[i];
+    let r = crate::layout::recipe(i);
+    if crate::mode::virtual_creative() {
+        return true;
+    }
     let mut k = 0;
     while k < r.n_in as usize {
         if unsafe { INV[r.in_item[k] as usize] } < r.in_qty[k] {
@@ -3257,13 +2891,15 @@ fn craft(i: usize, player: &mut Player) {
         return;
     }
     mark_world_dirty();
-    let r = &RECIPES[i];
-    let mut k = 0;
-    while k < r.n_in as usize {
-        unsafe {
-            INV[r.in_item[k] as usize] -= r.in_qty[k];
+    let r = crate::layout::recipe(i);
+    if !crate::mode::creative() {
+        let mut k = 0;
+        while k < r.n_in as usize {
+            unsafe {
+                INV[r.in_item[k] as usize] -= r.in_qty[k];
+            }
+            k += 1;
         }
-        k += 1;
     }
     if is_tool_recipe(r.out) {
         let tier = r.out_qty as u8;
@@ -3360,10 +2996,16 @@ fn main() {
     // (usually nothing is left by the time a human has picked an option).
     world::boot_prepare(spawn_bx, spawn_bz);
     // One pass of this loop is one visit to the title screen and the world
-    // after it; SAVE AND QUIT TO TITLE ends the pass. (The body is not
-    // indented a level: the gameplay loop's source is left as it was.)
+    // after it; SAVE AND QUIT TO TITLE ends the pass. Continuous attract mode
+    // skips the title for its next pass and reuses the TITLE_DEMO loader.
+    // (The body is not indented a level: the gameplay loop's source is left as
+    // it was.)
+    let mut skip_title = false;
     loop {
-        main_menu(&mut fb, &font);
+        if !skip_title {
+            main_menu(&mut fb, &font);
+        }
+        skip_title = false;
         music::enter_world();
         tty::println("voxide: world ready");
         // The starter kit for both a fresh boot and however many NEW WORLD
@@ -3384,6 +3026,9 @@ fn main() {
         // reads as a fresh press and drops you into the world with the options menu
         // already open.
         let mut previous = poll_pad().buttons;
+        // Real pad edge state for demo playback cancel (kept separate from the
+        // recorded pad fed to gameplay).
+        let mut real_prev = previous;
         // Frames since the world opened. Monotonic: it counts loop iterations and
         // nothing else moves it.
         let mut frame: u32 = 0;
@@ -3420,6 +3065,10 @@ fn main() {
         let mut menu: u8 = 0; // 0 none, 1 crafting, 2 chest, 3 furnace
         let mut menu_sel = 0usize;
         let mut chest_idx = 0usize;
+        // Continuous attract mode (title ATTRACT MODE button): natural demo
+        // ends chain into the next demo; real pad input still exits to title.
+        let mut attract_loop = false;
+        let mut chain_next = false;
 
         // A saved world picked from the title's PLAY GAME list: the same load
         // the game menu runs. A save that will not read back sends the player
@@ -3430,6 +3079,7 @@ fn main() {
             if load_game(&mut player, &mut day, &mut fb, &font, slot).is_ok() {
                 portal_dwell = PORTAL_IMMUNE;
                 previous = poll_pad().buttons;
+                real_prev = previous;
             } else {
                 unsafe { TITLE_UNREADABLE = true };
                 quit_to_title(&mut fb, &font, frame);
@@ -3437,8 +3087,48 @@ fn main() {
             }
         }
 
+        // A title-picked card demo or title-song-end CD demo: load the single
+        // demo file and its snapshot, then enter playback with fresh clocks.
+        if unsafe { TITLE_DEMO } {
+            let cd = unsafe { TITLE_DEMO_CD };
+            let slot = unsafe { TITLE_DEMO_SLOT };
+            let index = unsafe { TITLE_DEMO_INDEX };
+            let attract = unsafe { TITLE_ATTRACT };
+            unsafe {
+                TITLE_DEMO = false;
+                TITLE_DEMO_CD = false;
+                TITLE_ATTRACT = false;
+            }
+            let loaded = if cd {
+                demo_run::load_cd_demo(index, &mut player, &mut day, &mut fb, &font)
+            } else {
+                demo_run::load_card_demo(slot, &mut player, &mut day, &mut fb, &font)
+            };
+            if loaded.is_ok() {
+                attract_loop = attract;
+                frame = 0;
+                unsafe { SIM_TICK = 0 };
+                menu = 0;
+                portal_dwell = 0;
+                previous = ButtonState::NONE;
+                real_prev = poll_pad().buttons;
+                prev_vbl = interrupts::vblank_count();
+                game_clock = psx_tick::FixedClock::new(
+                    psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)
+                        .with_cap(MAX_CATCHUP as u16),
+                    prev_vbl.wrapping_add(1),
+                );
+            } else {
+                if let Err(e) = loaded {
+                    set_demo_load_notice(e);
+                }
+                quit_to_title(&mut fb, &font, frame);
+                continue;
+            }
+        }
+
         // PLAY GAME or the world list may still be held after the title exits.
-        let mut confirm_held = previous.is_held(button::CROSS);
+        let mut menu_held = menu_tree::latch_buttons(previous);
         loop {
             // Stop any SFX voice whose sample has ended. Ahead of everything that
             // might start one, so a sound keyed this frame is not cut by the
@@ -3453,13 +3143,40 @@ fn main() {
             let dt = now_vbl.wrapping_sub(prev_vbl).max(1);
             prev_vbl = now_vbl;
             let fps = (60 / dt).min(99);
+            // Demo playback takes its sim_n from the recorded frame, never the
+            // wall clock; an exhausted stream ends the demo and returns to title.
+            let play_frame = if demo_run::playing() {
+                demo_run::next_playback_frame()
+            } else {
+                None
+            };
+            if demo_run::playing() && play_frame.is_none() {
+                if attract_loop {
+                    // Natural end of a continuous-attract demo: queue the next
+                    // demo for the next pass's TITLE_DEMO loader, skipping the
+                    // title menu. Real pad input leaves chain_next false.
+                    chain_next = attract_next_demo(frame, real_prev);
+                }
+                break;
+            }
+            let rec_paused = demo_run::recording()
+                && (menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS);
             // Fixed-timestep count: every game-time system (player, mobs,
             // survival, world timers, fluids, particles, drops) advances this many
             // sim ticks this frame, one per elapsed vblank, so game time runs at
             // units::SIM_HZ whatever the frame rate. `lockstep` (A/B validation
             // builds only) runs one sim tick per poll, so two builds of different
             // speed reach identical state at every poll.
-            let sim_n = if cfg!(feature = "lockstep") {
+            let sim_n = if let Some(st) = play_frame {
+                st.sim_n as u32
+            } else if rec_paused {
+                // Recording is suspended while a pause page is open: the frame
+                // clock and input stream stay frozen and no catch-up accrues.
+                let now = interrupts::vblank_count();
+                game_clock.realign(now.wrapping_add(1));
+                game_clock.end_frame();
+                0
+            } else if cfg!(feature = "lockstep") {
                 1
             } else {
                 // Wait for a tick rather than invent one: a frame shorter than a
@@ -3484,6 +3201,50 @@ fn main() {
             let mut pad = state.buttons;
             let mut lstick = state.sticks.left_centered();
             let mut rstick = state.sticks.right_centered();
+            let mut rec_state: Option<demo::FrameState> = None;
+            if demo_run::playing() {
+                // Any real pad input instantly cancels playback; gameplay
+                // receives the recorded buttons/sticks and sim_n.
+                if demo_run::real_input(&state, real_prev) {
+                    break;
+                }
+                real_prev = state.buttons;
+                if demo_run::playing() && frame % 20 == 0 && !music::disc_is_game() {
+                    set_title_notice("DEMO STOPPED: REINSERT GAME DISC");
+                    break;
+                }
+                if let Some(st) = play_frame {
+                    pad = ButtonState::from_bits(st.buttons);
+                    let (lv, rv) = if demo_run::raw_axes() {
+                        st.raw_axis_vectors()
+                    } else {
+                        st.stick_vectors()
+                    };
+                    lstick = lv;
+                    rstick = rv;
+                    demo_run::apply_audio_at(frame);
+                }
+            } else if demo_run::recording() {
+                // Map live sticks through the deadzones into the canonical
+                // direction/speed codec, then feed gameplay the decoded
+                // result so recording and playback see identical input.
+                let l = state.sticks.left_centered();
+                let r = state.sticks.right_centered();
+                let st = demo::FrameState::from_raw_sticks(
+                    pad.bits(),
+                    l.0,
+                    l.1,
+                    r.0,
+                    r.1,
+                    unsafe { SET_MOVE_DZ },
+                    unsafe { SET_LOOK_DZ },
+                    sim_n,
+                );
+                let (lv, rv) = st.stick_vectors();
+                lstick = lv;
+                rstick = rv;
+                rec_state = Some(st);
+            }
             if save::busy() {
                 save_step(&mut pad, previous);
                 if menus::quit_ready() {
@@ -3495,6 +3256,18 @@ fn main() {
                     frame = frame.wrapping_add(1);
                     continue;
                 }
+            }
+            if demo_run::recording()
+                && menu == 0
+                && frame != 0
+                && frame % 30 == 0
+                && !music::disc_is_game()
+            {
+                menu = MENU_OPTIONS;
+                menu_sel = 0;
+                player.bob_amp = 0;
+                menus::open_pause();
+                unsafe { OPT_MSG = "GAME DISC REMOVED" };
             }
             let go = menu == 0 && pad.pressed_since(previous, button::SELECT);
             regions::step(&mut player, go, day, &mut fb, &font);
@@ -3527,6 +3300,9 @@ fn main() {
             }
 
             let was_in_menu = menu != 0;
+            // Capture menu/modal ownership before a confirmation, menu close or
+            // modal button can leak into the world on the same or next poll.
+            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut menu_held);
             // Bedrock PS layout: SQUARE toggles crafting, TRIANGLE the inventory.
             // Each opener only acts from the world or its own menu -- SQUARE means
             // "withdraw" inside the chest/furnace panels. Only the pause menu
@@ -3545,18 +3321,32 @@ fn main() {
                 sfx::blip();
             }
             // START opens the options menu, and closes whatever menu is open
-            // (the death screen excepted -- only respawn leaves it).
-            if menu != MENU_DEAD && pad.pressed_since(previous, button::START) {
-                menu = if menu == 0 { MENU_OPTIONS } else { 0 };
-                menu_sel = 0;
-                if menu == MENU_OPTIONS {
-                    player.bob_amp = 0; // level the frozen world behind the pause menu
-                    menus::open_pause();
+            // (the death screen excepted -- only respawn leaves it). From the
+            // world use the menu-owned latch so closing a modal with Start
+            // cannot reopen pause; inside a menu Start still closes it.
+            // Playback blocks the pause tree entirely; during recording it only
+            // suspends and a missing game disc blocks resuming.
+            let start_pad = if menu == 0 { world_pad } else { pad };
+            if menu != MENU_DEAD
+                && !demo_run::playing()
+                && start_pad.pressed_since(previous, button::START)
+            {
+                if menu != 0
+                    && matches!(menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS)
+                    && demo_run::recording()
+                    && !music::disc_is_game()
+                {
+                    unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                } else {
+                    menu = if menu == 0 { MENU_OPTIONS } else { 0 };
+                    menu_sel = 0;
+                    if menu == MENU_OPTIONS {
+                        player.bob_amp = 0; // level the frozen world behind the pause menu
+                        menus::open_pause();
+                    }
                 }
             }
 
-            // Capture menu ownership before a confirmation can close it.
-            let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut confirm_held);
             if menu != 0 {
                 let n = match menu {
                     1 => 0,        // the crafting strip navigates itself (craft.rs)
@@ -3649,7 +3439,11 @@ fn main() {
                     } else if menu == MENU_OPTIONS {
                         // Up one level; from the first page, out of the menu.
                         if menus::back() {
-                            menu = 0;
+                            if demo_run::recording() && !music::disc_is_game() {
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            } else {
+                                menu = 0;
+                            }
                         }
                     } else {
                         menu = 0;
@@ -3665,7 +3459,13 @@ fn main() {
                         &font,
                     ) {
                         menus::Out::None => {}
-                        menus::Out::Close => menu = 0,
+                        menus::Out::Close => {
+                            if demo_run::recording() && !music::disc_is_game() {
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            } else {
+                                menu = 0;
+                            }
+                        }
                         menus::Out::Controls => menu = MENU_CONTROLS,
                         menus::Out::Cheats => {
                             menu = MENU_CHEAT;
@@ -3674,21 +3474,71 @@ fn main() {
                         menus::Out::ResetChunk => {
                             if reset_chunk_select(&mut player, &font, &mut fb) {
                                 menu = 0;
-                                previous = poll_pad().buttons;
+                                if demo_run::recording() {
+                                    previous = demo_run::prev_buttons();
+                                } else {
+                                    let now = poll_pad().buttons;
+                                    previous = now;
+                                    menu_held = menu_tree::latch_buttons(now);
+                                }
                             }
                         }
                         // A save made at the Void arrival point loads standing in
                         // the rebuilt return portal: be immune until you step
                         // out, as on arrival.
                         menus::Out::Loaded => portal_dwell = PORTAL_IMMUNE,
+                        menus::Out::RecordDemo => {
+                            if demo_run::start_recording_flow(
+                                &mut player,
+                                &mut day,
+                                &mut fb,
+                                &font,
+                            ) {
+                                menu = 0;
+                                menu_sel = 0;
+                                portal_dwell = 0;
+                                cast_t = 0;
+                                swing = 0;
+                                dig_t = 0;
+                                mine_active = false;
+                                mine_progress = 0;
+                                mine_cool = 0;
+                                frame = 0;
+                                unsafe { SIM_TICK = 0 };
+                                previous = ButtonState::NONE;
+                                menu_held = ButtonState::NONE;
+                                real_prev = poll_pad().buttons;
+                                prev_vbl = interrupts::vblank_count();
+                                game_clock = psx_tick::FixedClock::new(
+                                    psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)
+                                        .with_cap(MAX_CATCHUP as u16),
+                                    prev_vbl.wrapping_add(1),
+                                );
+                                continue;
+                            }
+                        }
+                        menus::Out::StopRecording => {
+                            if !demo_run::stop_screen(false, &mut fb, &font) {
+                                menu = 0;
+                                previous = poll_pad().buttons;
+                                real_prev = previous;
+                                menu_held = menu_tree::latch_buttons(previous);
+                            }
+                        }
                         menus::Out::Save => {
-                            // Put the saving screen up before the synchronous
-                            // edit compaction / payload pack can block the CPU.
-                            present_saving(&mut fb, &font);
-                            save::begin(&player, day);
-                            previous = pad;
-                            frame = frame.wrapping_add(1);
-                            continue;
+                            if demo_run::recording()
+                                && !demo_run::end_recording_for_card_action(&mut fb, &font)
+                            {
+                                previous = pad;
+                            } else {
+                                // Put the saving screen up before the synchronous
+                                // edit compaction / payload pack can block the CPU.
+                                present_saving(&mut fb, &font);
+                                save::begin(&player, day);
+                                previous = pad;
+                                frame = frame.wrapping_add(1);
+                                continue;
+                            }
                         }
                     }
                 } else if menu == MENU_CHEAT {
@@ -3809,6 +3659,23 @@ fn main() {
                 );
             }
             let paused = menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS;
+            // Record only gameplay frames: pause pages stay out of the input
+            // stream and freeze the frame clock (sim_n == 0).
+            let record_this_frame = demo_run::recording() && !paused && sim_n > 0;
+            if record_this_frame {
+                let full = demo_run::input_near_full()
+                    || match rec_state {
+                        Some(st) => !demo_run::record_frame(st),
+                        None => true,
+                    };
+                if full {
+                    let _ = demo_run::stop_screen(true, &mut fb, &font);
+                    previous = poll_pad().buttons;
+                    real_prev = previous;
+                    menu_held = menu_tree::latch_buttons(previous);
+                    continue;
+                }
+            }
             if !paused && menu != MENU_DEAD {
                 // In a GUI the pad drives the GUI, not the player.
                 let (spad, sprev, sl, sr) = if menu == 0 && !sleep::active() {
@@ -3911,6 +3778,9 @@ fn main() {
                 if !mode::time_locked() {
                     day += DAY_LEN - day % DAY_LEN;
                 }
+            }
+            if record_this_frame && demo_run::recording() {
+                demo_run::note_position(player.x, player.z, world::dimension());
             }
 
             if VISTA_VIEW {
@@ -4067,12 +3937,52 @@ fn main() {
                         }
                     } else if tb == JUKEBOX {
                         used = true;
-                        jukebox::open(&font, &mut fb);
-                        previous = poll_pad().buttons;
+                        // Playback suppresses the modal picker; recorded
+                        // jukebox commands were applied for this frame already.
+                        if !demo_run::playing() {
+                            jukebox::open(&font, &mut fb, frame);
+                            if demo_run::recording() {
+                                previous = demo_run::prev_buttons();
+                            } else {
+                                let now = poll_pad().buttons;
+                                previous = now;
+                                menu_held = menu_tree::latch_buttons(now);
+                            }
+                            if demo_run::recording() && !music::disc_is_game() {
+                                menu = MENU_OPTIONS;
+                                menu_sel = 0;
+                                player.bob_amp = 0;
+                                menus::open_pause();
+                                unsafe { OPT_MSG = "GAME DISC REMOVED" };
+                            }
+                        }
                     } else if bstate::is_sign(tb) {
                         used = true;
-                        sign::read(&font, &mut fb, bstate::sign_slot(tb));
-                        previous = poll_pad().buttons;
+                        // Sign UI is part of the recorded modal input stream;
+                        // it edits RAM only and never writes the memory card.
+                        // A real pad press during playback exits the demo.
+                        if !sign::read(&font, &mut fb, bstate::sign_slot(tb), pad) {
+                            break;
+                        }
+                        let now = poll_pad().buttons;
+                        if demo_run::playing() {
+                            let last = demo_run::prev_buttons();
+                            previous = last;
+                            menu_held = menu_tree::latch_buttons(last);
+                            real_prev = now;
+                        } else if demo_run::recording() {
+                            let last = demo_run::prev_buttons();
+                            previous = last;
+                            menu_held = menu_tree::latch_buttons(last);
+                        } else {
+                            previous = now;
+                            menu_held = menu_tree::latch_buttons(now);
+                        }
+                        // Modal time must not become a catch-up burst in the
+                        // recorded/world clock.
+                        prev_vbl = interrupts::vblank_count();
+                        game_clock.realign(prev_vbl.wrapping_add(1));
+                        game_clock.end_frame();
                     } else if bstate::is_bed(tb) {
                         used = true;
                         use_bed(pick.bx, pick.by, pick.bz, day);
@@ -4420,9 +4330,29 @@ fn main() {
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
                             } else if player.selected == SIGN {
+                                // Editor frames are recorded/replayed like the
+                                // read popup; the in-RAM sign only, no card write.
                                 let b = get_block_i32(px, py, pz);
-                                sign::edit(&font, &mut fb, bstate::sign_slot(b));
-                                previous = poll_pad().buttons;
+                                if !sign::edit(&font, &mut fb, bstate::sign_slot(b), pad) {
+                                    break;
+                                }
+                                let now = poll_pad().buttons;
+                                if demo_run::playing() {
+                                    let last = demo_run::prev_buttons();
+                                    previous = last;
+                                    menu_held = menu_tree::latch_buttons(last);
+                                    real_prev = now;
+                                } else if demo_run::recording() {
+                                    let last = demo_run::prev_buttons();
+                                    previous = last;
+                                    menu_held = menu_tree::latch_buttons(last);
+                                } else {
+                                    previous = now;
+                                    menu_held = menu_tree::latch_buttons(now);
+                                }
+                                prev_vbl = interrupts::vblank_count();
+                                game_clock.realign(prev_vbl.wrapping_add(1));
+                                game_clock.end_frame();
                             }
                         } else {
                             sfx::blip(); // nothing placed (empty stack or blocked cell)
@@ -4613,7 +4543,13 @@ fn main() {
             // where a slow frame performed more streaming and became slower still.
             telemetry::stage_begin(ST_MESH);
             world::set_view(cam.x, cam.z, cam.sy, cam.cy);
-            advance_streaming(true);
+            // Demo recording and playback use a deterministic streaming budget
+            // (and recording-pause frames do not stream at all), so chunk
+            // residency advances identically on both passes regardless of frame
+            // pacing. Live gameplay keeps the clock-aware throttling.
+            if !(demo_run::recording() && rec_paused) {
+                advance_streaming(!demo_run::input_semantic());
+            }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
             telemetry::stage_begin(ST_R_TAIL);
@@ -4657,6 +4593,7 @@ fn main() {
                 cheat::draw_hud(&font, &player, fps);
             }
             draw_menu(&font, menu, menu_sel, chest_idx, player);
+            demo_run::draw_overlay(&font);
             ui_brightness();
             // Particles, the pick outline, the held item, rain, tints, the HUD and
             // any open menu all live in OT slot 0 -- the slot the DMA walker
@@ -4665,7 +4602,13 @@ fn main() {
             telemetry::stage_end(ST_R_TAIL);
             frame_present(&mut fb);
             previous = pad;
-            frame = frame.wrapping_add(1);
+            // Recording-pause frames neither advance the frame clock nor enter
+            // the input stream; playback always advances one recorded frame.
+            if !(demo_run::recording() && !record_this_frame) {
+                frame = frame.wrapping_add(1);
+            } else if demo_run::recording() && menu == 0 {
+                previous = demo_run::prev_buttons();
+            }
             if !mode::time_locked()
                 && !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS)
             {
@@ -4673,9 +4616,15 @@ fn main() {
             }
         }
         // SAVE AND QUIT TO TITLE: let the frame the GPU is still drawing finish,
-        // then back to a fresh title screen and the next pass.
+        // then back to a fresh title screen and the next pass. Continuous
+        // attract mode resets the session and skips the title for its next demo.
         screen::Screen::resume();
-        quit_to_title(&mut fb, &font, frame);
+        if chain_next {
+            reset_session();
+            skip_title = true;
+        } else {
+            quit_to_title(&mut fb, &font, frame);
+        }
     }
 }
 
@@ -4713,6 +4662,7 @@ fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn reset_session() {
+    demo_run::reset_session();
     save::set_world(newworld::DEFAULT_REGIONS);
     mode::reset();
     clear_world_entities(); // drops, blast kick, TNT, blast queue
@@ -4720,7 +4670,6 @@ fn reset_session() {
     mob::reset_session();
     tnt::reset_session();
     world::reset_session();
-    sfx::reset_weather();
     equip::reset();
     grid::reset();
     menus::reset_session();
@@ -4730,8 +4679,21 @@ fn reset_session() {
     inv::inventory_open_grid();
     inv::inventory_open(AIR);
     inv::container_open();
+    reset_runtime_state();
+}
+
+/// Simulation state that is not in the VOXS snapshot: entity pools, world and
+/// weather RNG seeds, timers, tutorial progress and menu transients. Reset to
+/// one cold value for a new world AND for every demo snapshot restore, so a
+/// recording and its playback start from identical entity/world simulation
+/// state and stay in lockstep without recording entity streams.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn reset_runtime_state() {
     unsafe {
+        WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
+        DROP_ITEM = [AIR; MAX_DROPS];
         DROP_FLY = [0; MAX_DROPS];
         DROP_AGE = [0; MAX_DROPS];
         DROP_DELAY = [0; MAX_DROPS];
@@ -4761,8 +4723,12 @@ fn reset_session() {
         TOOL_DUR_SHOWN = 0;
         HUD_NAME_T = 0;
         HUD_NAME_LAST = 0xFF;
+        SNEAK_LATCH = false;
         SIM_TICK = 0; // the clock blast seeds and animations read, 0 at a cold boot
     }
+    tut_reset();
+    craft::reset();
+    sfx::reset_weather();
 }
 
 /// Title screen: a slow camera orbit over the spawn world with the logo and a
@@ -4810,13 +4776,17 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     music::enter_title();
     unsafe {
         TITLE_LOAD = false;
+        TITLE_DEMO = false;
+        TITLE_DEMO_CD = false;
+        TITLE_ATTRACT = false;
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
     // The splash picks a new random line each cycle, seeded by this visit to
     // the title so two sessions do not show the same order.
     let splash_seed = interrupts::vblank_count();
-    // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits.
+    // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits,
+    // 4 = attract mode (continuous demos until pad input).
     // Back from a save that would not read, the cursor waits on PLAY GAME.
     let mut sel = 0usize;
     let mut credits = 0u8; // the credits card is up, and its page (1 music, 2 the rest)
@@ -4880,11 +4850,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             let up = pad.pressed_since(prev, button::UP);
             let down = pad.pressed_since(prev, button::DOWN);
             if up {
-                sel = (sel + 3) % 4;
+                sel = (sel + 4) % 5;
                 sfx::blip();
             }
             if down {
-                sel = (sel + 1) % 4;
+                sel = (sel + 1) % 5;
                 sfx::blip();
             }
             go = !up
@@ -4893,6 +4863,23 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         }
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;
+        // Title attract: when the title-selected song ends naturally, no card
+        // is open and nobody is pressing anything, pick from the CD demos and
+        // the valid recorded demos on the memory card (checked at choice time).
+        let title_ended = music::take_title_ended();
+        if title_ended
+            && !controls
+            && credits == 0
+            && !settings
+            && pad.bits() == 0
+        {
+            let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+            if let Some(choice) = demo_run::pick_title_attract(seed) {
+                request_demo(choice, false);
+                sfx::confirm();
+                return;
+            }
+        }
         if go && sel == 0 {
             unsafe {
                 TITLE_UNREADABLE = false;
@@ -4904,6 +4891,15 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                     unsafe {
                         TITLE_LOAD_SLOT = slot;
                         TITLE_LOAD = true;
+                    }
+                    sfx::confirm();
+                    return;
+                }
+                worldlist::Action::PlayDemo(slot) => {
+                    unsafe {
+                        TITLE_DEMO_SLOT = slot;
+                        TITLE_DEMO_CD = false;
+                        TITLE_DEMO = true;
                     }
                     sfx::confirm();
                     return;
@@ -4945,6 +4941,13 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if go && sel == 3 {
             credits = 1;
             sfx::confirm();
+        } else if go && sel == 4 {
+            let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+            if request_attract(seed, true, "INSERT GAME DISC") {
+                sfx::confirm();
+                return;
+            }
+            sfx::blip();
         }
 
         psx_telemetry::receipts! {
@@ -5015,16 +5018,30 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 128, "CONTROLS", sel == 1, true);
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
-            if sel == 0 && unsafe { TITLE_UNREADABLE } {
-                text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
+            menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
+            let notice = if unsafe { TITLE_NOTICE_T > 0 } {
+                unsafe { TITLE_NOTICE }
+            } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
+                "SAVE CANNOT BE READ"
+            } else {
+                ""
+            };
+            if !notice.is_empty() {
+                let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
+                text_now(font, x, 210, notice, (0xFF, 0xB8, 0x68));
             }
-            music::draw_disc_notice(font, 200);
+            music::draw_disc_notice(font, 220);
             draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
+        unsafe {
+            if TITLE_NOTICE_T > 0 {
+                TITLE_NOTICE_T -= 1;
+            }
+        }
         t = t.wrapping_add(1);
     }
 }
@@ -5250,6 +5267,9 @@ fn load_shared_settings() {
 }
 
 fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
+    if demo_run::playing() {
+        return;
+    }
     unsafe {
         SETTINGS_PROFILE.move_deadzone = SET_MOVE_DZ as u8;
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
@@ -5959,11 +5979,11 @@ fn spawn_player() -> Player {
 }
 
 /// A random number for world timers (weather, crops, saplings, lightning).
+static mut WORLD_RAND: u32 = 0x2545_F491;
 fn world_rand() -> u32 {
-    static mut SEED: u32 = 0x2545_F491;
     unsafe {
-        SEED = psx_fx::LcgRng::step(SEED);
-        SEED >> 8
+        WORLD_RAND = psx_fx::LcgRng::step(WORLD_RAND);
+        WORLD_RAND >> 8
     }
 }
 
@@ -6148,6 +6168,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
             }
             OPT_MSG = match &o {
                 save::Outcome::Saved => "SAVED",
+                save::Outcome::DemoSaved => "DEMO SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
                 save::Outcome::NoCard => "NO MEMORY CARD IN SLOT 1",
                 save::Outcome::CardChanged => CARD_CHANGED,
@@ -6525,6 +6546,95 @@ fn reset_chunks_now(
     }
 }
 
+/// Rebuild the live world from an already-parsed save payload (card load or
+/// demo snapshot restore): reload the ring on the seed, restore clocks,
+/// weather, containers/edits already parsed into the globals, and recentre.
+#[inline(never)]
+#[optimize(size)]
+fn restore_world_state(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+    dim: u8,
+    meta: &save::WorldMeta,
+) {
+    mode::apply_flags(meta.flags);
+    player.fly = false;
+    player.fly_tap = 0;
+    // Transient player fields not in the VOXS snapshot: deterministic cold
+    // values for both recording start and playback.
+    player.pitch = 0;
+    player.pitch_frac = 0;
+    player.yaw_frac = 0;
+    player.x_frac = 0;
+    player.z_frac = 0;
+    player.vy = 0;
+    player.vy_frac = 0;
+    player.on_ground = true;
+    player.fall_peak = player.y;
+    player.air = MAX_AIR;
+    player.burn = 0;
+    player.hurt_cd = 0;
+    player.last_hurt = 0;
+    player.hazard_t = 0;
+    player.regen_tick = 0;
+    player.heal_frac = 0;
+    player.sprinting = false;
+    player.sneaking = false;
+    player.sprint_latch = false;
+    player.was_fwd = false;
+    player.sprint_tap = 0;
+    player.attack_t = 0;
+    player.bob = 0;
+    player.bob_amp = 0;
+    player.hurt_tilt = 0;
+    player.eff_speed = 0;
+    player.eff_strength = 0;
+    player.eff_regen = 0;
+    player.eff_fire = 0;
+    let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
+    mob::reset();
+    clear_world_entities();
+    world::reload(dim, meta.seed, bx, bz, |done, total| {
+        draw_loading(fb, font, done, total)
+    });
+    finish_loading(fb, font);
+    let (wbx, wbz) = if SPAWN_GREEN {
+        world::pick_spawn(SPAWN_BX, SPAWN_BZ)
+    } else {
+        (SPAWN_BX, SPAWN_BZ)
+    };
+    let (rx, rz) = meta.respawn.unwrap_or((wbx, wbz));
+    unsafe {
+        WORLD_BX = wbx;
+        WORLD_BZ = wbz;
+        RESPAWN_BX = rx;
+        RESPAWN_BZ = rz;
+    }
+    *day = meta.day;
+    weather::restore(meta.weather);
+    regrow_from_edits();
+    world::recenter(bx, bz);
+    if dim == world::DIM_VOID {
+        build_return_portal(0, world::surface_y(0, 0), 0);
+    } else if dim == world::DIM_INFERNO {
+        let by = world_to_block_y(player.y);
+        if !portal_near(bx, by, bz) {
+            build_return_portal(bx, by, bz);
+        }
+    }
+    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+    clear_last_death();
+    unsafe {
+        SNEAK_LATCH = false;
+        WORLD_DIRTY = false;
+    }
+    unstuck_player(player);
+    player.vy = 0;
+    player.fall_peak = player.y;
+}
+
 /// Load the card save and put the world in the state it describes: the
 /// dimension it was saved in (a loading screen when that differs from this
 /// one), then its edits, raw-set with the touched chunks remeshed, then the
@@ -6541,73 +6651,14 @@ fn load_game(
 ) -> Result<(), save::LoadError> {
     settle_gpu();
     music::jukebox_stop();
-    // Put the loading screen on the display before the card read and the
-    // edit-store unpack, which can take a while on a large boxed save.
     loading::set_kind(loading::Kind::Load);
     present_loading(fb, font, 0, 1);
     let mut failure = save::LoadError::Missing;
     let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
         return Err(failure);
     };
-    mode::apply_flags(meta.flags);
-    player.fly = false;
-    player.fly_tap = 0;
-    let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
-    // Always rebuild the ring on the save's seed: the loaded edit log is the
-    // world now. The session's mobs, drops and fuses go with the old one.
-    mob::reset();
-    clear_world_entities();
-    world::reload(dim, meta.seed, bx, bz, |done, total| {
-        draw_loading(fb, font, done, total)
-    });
-    finish_loading(fb, font);
-    // The world spawn follows the seed (it is picked from the terrain noise
-    // alone), so a save made on another seed than this session's gets its
-    // own. A save from before respawn points were kept respawns there, as a
-    // Java world with no bed set does.
-    let (wbx, wbz) = if SPAWN_GREEN {
-        world::pick_spawn(SPAWN_BX, SPAWN_BZ)
-    } else {
-        (SPAWN_BX, SPAWN_BZ)
-    };
-    let (rx, rz) = meta.respawn.unwrap_or((wbx, wbz));
-    unsafe {
-        WORLD_BX = wbx;
-        WORLD_BZ = wbz;
-        RESPAWN_BX = rx;
-        RESPAWN_BZ = rz;
-    }
-    *day = meta.day;
-    weather::restore(meta.weather);
-    // The reload already stamped every loaded chunk from EDITS; re-running
-    // save::apply_edits() here remeshed the whole ring a second time and was
-    // the long freeze after the loading bar finished.
-    regrow_from_edits();
-    world::recenter(bx, bz);
-    // Set the Void up as a portal arrival does: its return portal on the
-    // island's centre (saves before return portals were logged edits do not
-    // have it), then the dragon, unless it is slain. In the Inferno an older
-    // save has no return portal either, and its arrival point is unknown: if
-    // no portal stands near, build one where the player stands. Either way
-    // the way home is there.
-    if dim == world::DIM_VOID {
-        build_return_portal(0, world::surface_y(0, 0), 0);
-    } else if dim == world::DIM_INFERNO {
-        let by = world_to_block_y(player.y);
-        if !portal_near(bx, by, bz) {
-            build_return_portal(bx, by, bz);
-        }
-    }
-    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
-    clear_last_death();
+    restore_world_state(player, day, fb, font, dim, &meta);
     worldlist::note_world(slot);
-    unsafe {
-        SNEAK_LATCH = false;
-        WORLD_DIRTY = false;
-    }
-    unstuck_player(player);
-    player.vy = 0;
-    player.fall_peak = player.y;
     Ok(())
 }
 
@@ -7232,7 +7283,12 @@ fn camera_from_player(p: Player) -> Camera {
     // Two peaks per stride: the vertical bob runs at twice the sway's rate, as
     // in Java. 26 world units of travel is roughly one step.
     let ph = ((p.bob / 3) & 0x0FFF) as u16;
-    let amp = if unsafe { SET_BOBBING } {
+    let bob_on = if demo_run::input_semantic() {
+        demo_run::bobbing()
+    } else {
+        unsafe { SET_BOBBING }
+    };
+    let amp = if bob_on {
         p.bob_amp.min(256) as i32
     } else {
         0
@@ -7311,20 +7367,37 @@ fn update_player(
     // clears the threshold on one axis and not the other, so the look snapped
     // to a cardinal instead of going where it was pushed. A stick's centre
     // drift is radial, so the region that ignores it has to be a circle.
-    let (rx, ry) = Deadzone::new(unsafe { SET_LOOK_DZ })
-        .scaled(right.0, right.1)
-        .map_or((0, 0), |(x, y)| (x as i32, y as i32));
+    let semantic = demo_run::input_semantic();
+    let (rx, ry) = if semantic {
+        (right.0 as i32, right.1 as i32)
+    } else {
+        Deadzone::new(unsafe { SET_LOOK_DZ })
+            .scaled(right.0, right.1)
+            .map_or((0, 0), |(x, y)| (x as i32, y as i32))
+    };
     // Response CURVE, not a flat divisor: half linear, half quadratic, so aim
     // stays precise near centre (placing blocks with a stick) and a full push
     // turns at LOOK_YAW_Q8 / LOOK_PITCH_Q8 (117 / 98 deg/s at LOOK SPEED 100%).
     // Turning is EXCLUSIVELY on the right stick -- the left stick and d-pad only
     // ever move/strafe, never yaw.
-    let lp = unsafe { SET_LOOK_PCT };
-    let lpy = unsafe { SET_LOOK_PCT_Y };
+    let lp = if semantic {
+        demo_run::look_speed_x()
+    } else {
+        unsafe { SET_LOOK_PCT }
+    };
+    let lpy = if semantic {
+        demo_run::look_speed_y()
+    } else {
+        unsafe { SET_LOOK_PCT_Y }
+    };
     let curve = |v: i32| v * (127 + v.abs()) / 254; // -127..127, same sign
     let yaw_q8 = LOOK_YAW_Q8 * curve(rx) / 127 * lp / 100;
     let mut pitch_q8 = -(LOOK_PITCH_Q8 * curve(ry) / 127 * lpy / 100);
-    if unsafe { SET_INVERT_Y } {
+    if if semantic {
+        demo_run::invert_y()
+    } else {
+        unsafe { SET_INVERT_Y }
+    } {
         pitch_q8 = -pitch_q8;
     }
     let yq = yaw_q8 + player.yaw_frac;
@@ -7356,9 +7429,13 @@ fn update_player(
     }
 
     // --- move: LEFT stick = character (forward/back + strafe), camera-relative analog ---
-    let (lx, ly) = Deadzone::new(unsafe { SET_MOVE_DZ })
-        .scaled(left.0, left.1)
-        .map_or((0, 0), |(x, y)| (x as i32, y as i32));
+    let (lx, ly) = if semantic {
+        (left.0 as i32, left.1 as i32)
+    } else {
+        Deadzone::new(unsafe { SET_MOVE_DZ })
+            .scaled(left.0, left.1)
+            .map_or((0, 0), |(x, y)| (x as i32, y as i32))
+    };
     // Input as a fraction of full speed, -127..127 an axis. The stick's radial
     // deadzone already caps its length at 127; the D-pad's diagonal is scaled
     // by 1/sqrt(2) the same way, as Java normalises WASD.
@@ -7389,8 +7466,13 @@ fn update_player(
     // while flying, exactly as on console), or toggle it with the accessibility
     // option. Java walks you at ~30% speed and refuses to step off a ledge; it
     // beats sprint, so you cannot sprint-sneak.
+    let sneak_toggle = if semantic {
+        demo_run::sneak_toggle()
+    } else {
+        unsafe { SET_SNEAK_TOGGLE }
+    };
     let sneak_held = unsafe {
-        if SET_SNEAK_TOGGLE {
+        if sneak_toggle {
             if pad.pressed_since(previous, button::CIRCLE) {
                 SNEAK_LATCH = !SNEAK_LATCH;
             }
@@ -7417,8 +7499,13 @@ fn update_player(
         player.sprint_tap = player.sprint_tap.saturating_sub(1);
     }
     player.was_fwd = fwd_now;
+    let sprint_toggle = if semantic {
+        demo_run::sprint_toggle()
+    } else {
+        unsafe { SET_SPRINT_TOGGLE }
+    };
     if pad.pressed_since(previous, button::L3) {
-        player.sprint_latch = if unsafe { SET_SPRINT_TOGGLE } {
+        player.sprint_latch = if sprint_toggle {
             !player.sprint_latch
         } else {
             true
@@ -7428,7 +7515,7 @@ fn update_player(
     // (minecraft.wiki/w/Sprinting). Flight is creative's and needs no food.
     // With toggle sprint on, stopping forward keeps the latch until L3 flips
     // it off (food or sneak still ends it).
-    if (!fwd_now && !unsafe { SET_SPRINT_TOGGLE }) || (player.food <= 6 && !player.fly) {
+    if (!fwd_now && !sprint_toggle) || (player.food <= 6 && !player.fly) {
         player.sprint_latch = false;
     }
     let sprinting = !sneaking && player.sprint_latch && fwd_now && !bow::drawing();
@@ -8301,13 +8388,13 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     // sides take the item's icon instead, the face Java shows.
     let side = match selected {
         FURNACE | GLASS | PISTON => icon_tile(selected),
-        _ => face_tile(selected, 4),
+        _ => face_material(selected, 4),
     };
     let tiles = (
-        face_tile(selected, 2),
+        face_material(selected, 2),
         side,
-        if side == face_tile(selected, 4) {
-            face_tile(selected, 0)
+        if side == face_material(selected, 4) {
+            face_material(selected, 0)
         } else {
             side
         },
@@ -8379,11 +8466,15 @@ fn held_box(
         )
     };
     let uv = |u: i16, v: i16| (u as u8, v as u8);
-    let face = |verts: [(i16, i16); 4], uvs: [(u8, u8); 4], tile: u8, shade: u8| {
-        let (u, v) = tex::tile_uv(tile);
+    let face = |verts: [(i16, i16); 4], uvs: [(u8, u8); 4], material: u8, shade: u8| {
+        let (u, v) = tex::tile_uv(tex::material_tile(material));
         let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
-        let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, (shade, shade, shade))
-            .with_texture_window(win);
+        let mat = TextureMaterial::opaque(
+            bt.clut[material as usize],
+            bt.tpage,
+            (shade, shade, shade),
+        )
+        .with_texture_window(win);
         ui_quad_textured(verts, uvs, mat);
     };
     face(
@@ -9028,9 +9119,10 @@ const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 192; // quads a frame across plants, shapes and dust; ponytail cap
+const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
-/// meadow's tufts, drawn first in chunk order, must not starve a door.
+/// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
+/// 192 for cross plants, enough for a full dense crop field in view.
 const SHAPE_RESERVE: usize = 64;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
@@ -9055,6 +9147,7 @@ fn plant_tile(blk: u8) -> u8 {
 /// quads per cell with a transparent (texel-0) background. Runs after the world
 /// pass (so it resets TR = 0) and before OT.submit, so terrain occludes plants.
 #[inline(never)]
+#[optimize(speed)]
 fn render_plants(cam: &Camera) {
     if !CROSS_PLANTS {
         return;
@@ -9136,14 +9229,15 @@ fn render_plants(cam: &Camera) {
         let (y0, y1) = (wy, wy + BLOCK);
         let (z0, z1) = (wz, wz + BLOCK);
         // Two vertical quads on the cell diagonals. Corner order
-        // (top-left, top-right, bottom-left, bottom-right) matches the UVs below.
-        let crosses = [
-            [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)], // '\' diagonal
-            [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)], // '/' diagonal
-        ];
+        // (top-left, top-right, bottom-left, bottom-right) matches the UVs.
         let mut c = 0;
         while c < ncross {
-            let Some(p) = project_quad_gte(cam, &crosses[c]) else {
+            let verts = if c == 0 {
+                [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)]
+            } else {
+                [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)]
+            };
+            let Some(p) = project_quad_gte(cam, &verts) else {
                 c += 1;
                 continue;
             };
@@ -9508,6 +9602,7 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
 /// One textured world quad into the plant pool and the OT, `bias` units nearer
 /// than its own depth (decals lie on a surface that sorts about as deep).
 #[inline(never)]
+#[optimize(speed)]
 fn push_world_quad(
     cam: &Camera,
     verts: &[(i32, i32, i32); 4],
@@ -9526,11 +9621,13 @@ fn push_world_quad(
     if depth <= 0 || depth >= FAR_Z {
         return;
     }
-    let bt = unsafe { BLOCK_TEX };
     let (tux, tuy) = tex::tile_uv(tile);
-    let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
-    let mat =
-        TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint).with_texture_window(win);
+    let mat = {
+        let bt = unsafe { BLOCK_TEX };
+        TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint).with_texture_window(
+            TextureWindow::power_of_two_tile(tux, tuy, 16, 16),
+        )
+    };
     let packet = QuadTexturedMaterial::with_material(
         [
             (q[0].x, q[0].y),
@@ -9557,6 +9654,7 @@ fn push_world_quad(
 /// tinted from dark red (no power) to bright red (15) as Java does; a step up
 /// climbs the side of the block it stands against.
 #[inline(never)]
+#[optimize(size)]
 fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
     let (bx, by, bz) = (
         world_to_block_x(wx),
@@ -9576,7 +9674,6 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
     let y = wy + 1;
     let (x0, x1, z0, z1) = (wx, wx + BLOCK, wz, wz + BLOCK);
     let (mx, mz) = (wx + BLOCK / 2, wz + BLOCK / 2);
-    let lone = links == [0; 4];
     push_world_quad(
         cam,
         &[(x0, y, z0), (x1, y, z0), (x0, y, z1), (x1, y, z1)],
@@ -9635,7 +9732,6 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
         }
         d += 1;
     }
-    let _ = lone;
 }
 
 // ---- Particles: short-lived debris on block break and explosions ----
@@ -9819,6 +9915,52 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) -> usize {
         i += 1;
     }
     MAX_DROPS
+}
+
+/// Lift any dropped item touching the block just placed at (bx, by, bz) up
+/// onto its top (and on past any blocks above) so placing a block over a drop
+/// never buries it. Settles the drop there.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn push_drops_up(bx: i32, by: i32, bz: i32) {
+    let x0 = block_to_world_x(bx);
+    let x1 = x0 + BLOCK;
+    let y0 = by * BLOCK;
+    let y1 = y0 + BLOCK;
+    let z0 = block_to_world_z(bz);
+    let z1 = z0 + BLOCK;
+    let mut i = 0usize;
+    while i < MAX_DROPS {
+        unsafe {
+            if DROP_ITEM[i] != AIR && DROP_FLY[i] == 0 {
+                let dx = DROP_X[i] >> 2;
+                let dy = DROP_Y[i] >> 2;
+                let dz = DROP_Z[i] >> 2;
+                if dx + DROP_HALF_W > x0
+                    && dx - DROP_HALF_W < x1
+                    && dz + DROP_HALF_W > z0
+                    && dz - DROP_HALF_W < z1
+                    && dy + DROP_H > y0
+                    && dy < y1
+                {
+                    let mut top = y1;
+                    let mut guard = 0;
+                    while guard < world::CH + 4
+                        && aabb_collides_dims(dx, top, dz, DROP_HALF_W, DROP_H)
+                    {
+                        top += BLOCK;
+                        guard += 1;
+                    }
+                    DROP_Y[i] = top << 2;
+                    DROP_VX[i] = 0;
+                    DROP_VY[i] = 0;
+                    DROP_VZ[i] = 0;
+                    DROP_REST[i] = true;
+                }
+            }
+        }
+        i += 1;
+    }
 }
 
 /// SELECT: toss one of the held stack forward as a drop. Creative keeps the
@@ -10078,6 +10220,9 @@ fn render_particles(cam: &Camera) {
 }
 
 fn block_particle_color(b: u8) -> (u8, u8, u8) {
+    if is_wool(b) {
+        return tex::WOOL_COLOR_RGB[wool_color(b) as usize];
+    }
     match kind_of(b) {
         GRASS => (96, 150, 72),
         DIRT => (122, 86, 56),
@@ -10789,10 +10934,10 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                                 dir += 1;
                                 continue;
                             }
-                            let tile = face_tile(block, dir) as usize;
-                            let win = unsafe { MAT_WIN[0][tile] };
-                            let cl_hi = unsafe { MAT_CLUT_HI[0][tile] };
-                            let tp_hi = unsafe { MAT_TPAGE_HI[0][tile] };
+                            let mat = face_material(block, dir) as usize;
+                            let win = unsafe { MAT_WIN[0][mat] };
+                            let cl_hi = unsafe { MAT_CLUT_HI[0][mat] };
+                            let tp_hi = unsafe { MAT_TPAGE_HI[0][mat] };
                             // Same light as the greedy mesh: exact column sky top,
                             // placed-torch tier, and the owning chunk's non-torch
                             // emitters (lava/fire/lumistone). The table takes
@@ -11167,22 +11312,24 @@ fn face_verts(lx: i32, by: i32, lz: i32, dir: usize, w: usize, h: usize) -> [(i3
 }
 
 /// Packet material for a face: whether it blends (0 opaque, 1 blended) and
-/// its row in the flattened [blend][tile] MAT_* tables. One table load instead
-/// of face_tile's switch (an out-of-line call per face) plus is_transparent.
+/// its row in the flattened [blend][material] MAT_* tables. The material is
+/// precomputed per (block, dir); blend is only water and glass.
 #[inline(always)]
 fn face_mat(block: u8, dir: usize) -> (usize, usize) {
     // SAFETY: block < 128 (a 7-bit field), dir < 6.
     let mi = unsafe { *(FACE_MAT.as_ptr() as *const u8).add(block as usize * 6 + dir) } as usize;
-    ((mi >= tex::TILE_COUNT) as usize, mi)
+    let bl = is_transparent(block) as usize;
+    (bl, bl * tex::MATERIAL_COUNT + mi)
 }
 
-/// [block][dir] -> blend * TILE_COUNT + face_tile(block, dir); built at boot.
+/// [block][dir] -> material row (0..tex::MATERIAL_COUNT); built at boot.
+/// Colored wool reaches rows past the atlas tile indices (own CLUT, same tile).
 static mut FACE_MAT: [[u8; 6]; 128] = [[0; 6]; 128];
 
-/// Flat [blend][tile] reads of the MAT_* word tables (index from face_mat).
+/// Flat [blend][material] reads of the MAT_* word tables (index from face_mat).
 #[inline(always)]
 fn mat_words(mi: usize) -> (u32, u32, u32) {
-    // SAFETY: mi < 2 * TILE_COUNT by construction of FACE_MAT.
+    // SAFETY: mi < 2 * MATERIAL_COUNT by construction of face_mat.
     unsafe {
         (
             *(MAT_WIN.as_ptr() as *const u32).add(mi),
@@ -11461,14 +11608,18 @@ fn emit_face(
 /// whole face, which punches a gap in terrain you are standing against.
 ///
 /// `None` when every corner is at/behind the eye: there is nothing to draw.
-fn clip_quad_near(cam: &Camera, d: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
+fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
     let mut cx4 = [0i32; 4];
     let mut cy4 = [0i32; 4];
     let mut cz4 = [0i32; 4];
     let mut front: Option<usize> = None;
     let mut i = 0;
     while i < 4 {
-        let (dx, dy, dz) = d[i];
+        let (dx, dy, dz) = (
+            verts[i].0 - cam.x,
+            verts[i].1 - cam.y,
+            verts[i].2 - cam.z,
+        );
         let x1 = ((dx * cam.cy) - (dz * cam.sy)) >> 12;
         let z1 = ((dx * cam.sy) + (dz * cam.cy)) >> 12;
         cx4[i] = x1;
@@ -11487,8 +11638,9 @@ fn clip_quad_near(cam: &Camera, d: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
         if z < NEAR_Z {
             let num = NEAR_Z - z;
             let den = cz4[f] - z; // > 0: cz4[f] >= NEAR_Z > z
-            x += (cx4[f] - x) * num / den;
-            y += (cy4[f] - y) * num / den;
+            // SAFETY: den > 0 and the numerator difference stays in range.
+            x += (cx4[f] - x) * unsafe { core::intrinsics::unchecked_div(num, den) };
+            y += (cy4[f] - y) * unsafe { core::intrinsics::unchecked_div(num, den) };
             z = NEAR_Z;
         }
         let zc = if z > FAR_Z { FAR_Z } else { z };
@@ -11710,16 +11862,11 @@ fn project_quad_gte(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj;
 /// eye) and the USE_GTE=false A/B route. Deliberately NOT inlined so the hot
 /// GTE path stays small enough to live inside emit_face.
 #[inline(never)]
+#[optimize(speed)]
 fn project_quad_sw(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
     #[cfg(feature = "emulator-telemetry")]
     telemetry::counter(62, 1);
-    let d = [
-        (verts[0].0 - cam.x, verts[0].1 - cam.y, verts[0].2 - cam.z),
-        (verts[1].0 - cam.x, verts[1].1 - cam.y, verts[1].2 - cam.z),
-        (verts[2].0 - cam.x, verts[2].1 - cam.y, verts[2].2 - cam.z),
-        (verts[3].0 - cam.x, verts[3].1 - cam.y, verts[3].2 - cam.z),
-    ];
-    clip_quad_near(cam, &d)
+    clip_quad_near(cam, verts)
 }
 
 fn project_world(cam: &Camera, p: (i32, i32, i32)) -> Option<Proj> {
@@ -11775,8 +11922,8 @@ fn project_dir(cam: &Camera, dx: i32, dy: i32, dz: i32) -> Option<(i16, i16, i32
     let z1 = (dx * cam.sy + dz * cam.cy) >> 12;
     let y2 = (dy * cam.cp - z1 * cam.sp) >> 12;
     let z2 = (dy * cam.sp + z1 * cam.cp) >> 12;
-    if z2 < 320 {
-        return None; // behind the eye, or within ~85deg of the view edge
+    if z2 <= 0 {
+        return None; // behind the eye
     }
     let sx = CX as i32 + x1 * PROJ_H / z2;
     let sy = CY as i32 - y2 * PROJ_H / z2;
@@ -11997,11 +12144,16 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
     // Anchor the pale haze to the REAL horizon line instead of the bottom of the
     // screen. Looking level, the old gradient spent three quarters of its range
     // on rows the terrain covers, so the visible skyline was nearly pure zenith
-    // and met the ground with no haze at all.
-    let hy = if cam.cp.abs() > 64 {
-        (CY as i32 + cam.sp * PROJ_H / cam.cp).clamp(-200, 440)
+    // and met the ground with no haze at all. Looking straight up or down has
+    // no horizon on screen: send the line off past the view (the old fallback
+    // pinned it at mid-screen, painting ground haze below it and cutting the
+    // sun and moon in half).
+    let hy = if cam.cp > 32 {
+        (CY as i32 + cam.sp * PROJ_H / cam.cp).clamp(-2048, 2048)
+    } else if cam.sp > 0 {
+        2048
     } else {
-        CY as i32
+        -2048
     };
 
     // Sun azimuth: the disc always sits in the x=0 plane, so its horizontal
@@ -12040,12 +12192,6 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
             ((a.2 as u16 + b.2 as u16) / 2) as u8,
         )
     };
-    let rows: [i16; 4] = [
-        0,
-        (hy / 2).clamp(0, h as i32) as i16,
-        hy.clamp(0, h as i32) as i16,
-        h,
-    ];
     // BELOW the horizon line the sky is GROUND HAZE, not more horizon blue.
     // Terrain covers most of that region, but not all of it: a sightline
     // grazing a dune crest onto ground beyond FAR_Z reveals whatever is
@@ -12058,10 +12204,43 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
     // slivers sit in that range or below, so they land on the haze itself,
     // which is within a few percent of the sunlit sand beside them.
     let haze = ground_haze(light);
+    // Colour of the sky gradient at screen row `y` for one horizon column.
+    // Evaluated at the clipped band edges (not just at the clamped stops), so
+    // when the true horizon is off-screen the visible rows stay on the proper
+    // zenith→mid or col→haze slope instead of jumping to the clamped stop.
+    let sky_at = |y: i32, c: (u8, u8, u8)| -> (u8, u8, u8) {
+        let m = mid(zenith, c);
+        if y >= hy + 14 {
+            haze
+        } else if y >= hy {
+            let t = (y - hy).clamp(0, 14);
+            (
+                lerp_u8(c.0 as i32, haze.0 as i32, t, 14),
+                lerp_u8(c.1 as i32, haze.1 as i32, t, 14),
+                lerp_u8(c.2 as i32, haze.2 as i32, t, 14),
+            )
+        } else if y >= hy / 2 {
+            let den = (hy - hy / 2).max(1);
+            let t = (y - hy / 2).clamp(0, den);
+            (
+                lerp_u8(m.0 as i32, c.0 as i32, t, den),
+                lerp_u8(m.1 as i32, c.1 as i32, t, den),
+                lerp_u8(m.2 as i32, c.2 as i32, t, den),
+            )
+        } else {
+            let den = (hy / 2).max(1);
+            let t = y.clamp(0, den);
+            (
+                lerp_u8(zenith.0 as i32, m.0 as i32, t, den),
+                lerp_u8(zenith.1 as i32, m.1 as i32, t, den),
+                lerp_u8(zenith.2 as i32, m.2 as i32, t, den),
+            )
+        }
+    };
     let rows: [i16; 5] = [
-        rows[0],
-        rows[1],
-        rows[2],
+        0,
+        (hy / 2).clamp(0, h as i32) as i16,
+        hy.clamp(0, h as i32) as i16,
         (hy + 14).clamp(0, h as i32) as i16,
         h,
     ];
@@ -12076,30 +12255,10 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
         while c < SKY_COLS {
             let x0 = (c as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
             let x1 = ((c + 1) as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
-            // Per-row colour: zenith at the top, the column's (possibly warmed)
-            // horizon colour at the skyline, ground haze below it.
-            let top = match r {
-                0 => zenith,
-                1 => mid(zenith, col[c]),
-                2 => col[c],
-                _ => haze,
-            };
-            let topr = match r {
-                0 => zenith,
-                1 => mid(zenith, col[c + 1]),
-                2 => col[c + 1],
-                _ => haze,
-            };
-            let bot = match r {
-                0 => mid(zenith, col[c]),
-                1 => col[c],
-                _ => haze,
-            };
-            let botr = match r {
-                0 => mid(zenith, col[c + 1]),
-                1 => col[c + 1],
-                _ => haze,
-            };
+            let top = sky_at(y0 as i32, col[c]);
+            let topr = sky_at(y0 as i32, col[c + 1]);
+            let bot = sky_at(y1 as i32, col[c]);
+            let botr = sky_at(y1 as i32, col[c + 1]);
             ui_tri_gouraud([(x0, y0), (x1, y0), (x0, y1)], [top, topr, bot]);
             ui_tri_gouraud([(x1, y0), (x0, y1), (x1, y1)], [topr, bot, botr]);
             c += 1;
@@ -12697,12 +12856,39 @@ fn icon_tile(item: u8) -> u8 {
     }
 }
 
-/// A 16x16 atlas tile as a UI sprite, tinted (128 = as authored).
+/// A 16x16 atlas tile as a UI sprite, tinted (128 = as authored). Tile
+/// indices below TILE_COUNT are also their material row.
+#[inline(never)]
+fn draw_material(x: i16, y: i16, material: u8, tint: (u8, u8, u8)) {
+    let bt = unsafe { &BLOCK_TEX };
+    // SAFETY: material is a tile or a colored-wool material row below
+    // tex::MATERIAL_COUNT; callers only pass those.
+    let clut = unsafe { *bt.clut.get_unchecked(material as usize) };
+    let mat = TextureMaterial::opaque(clut, bt.tpage, tint);
+    ui_sprite(
+        x,
+        y,
+        16,
+        16,
+        tex::tile_uv(tex::material_tile(material)),
+        mat,
+    );
+}
+
 #[inline(never)]
 fn draw_tile(x: i16, y: i16, tile: u8, tint: (u8, u8, u8)) {
-    let bt = unsafe { BLOCK_TEX };
-    let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint);
-    ui_sprite(x, y, 16, 16, tex::tile_uv(tile), mat);
+    draw_material(x, y, tile, tint);
+}
+
+/// The material row an item's inventory icon draws with (colored wool needs
+/// its own CLUT; every other icon tile is an ordinary row).
+#[inline]
+fn icon_material(item: u8) -> u8 {
+    if is_wool(item) {
+        wool_material(item)
+    } else {
+        icon_tile(item)
+    }
 }
 
 #[inline(never)]
@@ -12713,7 +12899,7 @@ fn draw_icon(x: i16, y: i16, item: u8, lum: u8) {
         let s = |v: u8| (v as u16 * lum as u16 / 128).min(255) as u8;
         tint = (s(c.0), s(c.1), s(c.2));
     }
-    draw_tile(x, y, icon_tile(item), tint);
+    draw_material(x, y, icon_material(item), tint);
 }
 
 /// Stack count in the bottom-right of the 17px slot at (x, y), in the 3x5
@@ -13452,13 +13638,13 @@ fn rect(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
 // widgets from `widgets.png`: a black outline, a light top/left bevel, a dark
 // bottom/right bevel, and a two-tone grey face that goes lighter on hover.
 
-/// Row geometry shared by every menu. 8px glyphs on a 16px pitch leaves 2px of
-/// air between buttons.
-const MENU_ROW_H: usize = 16;
+/// Row geometry shared by every menu. 8px glyphs on a 13px button with a 14px
+/// pitch leaves 1px of air while fitting the eight-row pause page.
+const MENU_ROW_H: usize = 14;
 const MENU_ROWS_Y: i16 = 44;
 const MENU_BTN_X: i16 = 34;
 const MENU_BTN_W: i16 = 252;
-const MENU_BTN_H: i16 = 14;
+const MENU_BTN_H: i16 = 13;
 /// Text inset: past the outline and bevel, with room to breathe.
 const MENU_TEXT_X: i16 = MENU_BTN_X + 8;
 /// Scroll marker, clear of the button's right edge.
@@ -14195,7 +14381,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
-        WOOL => 80,
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         LADDER | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
         ENCHANT | OBSIDIAN => 120_000,
@@ -14491,6 +14677,17 @@ fn is_transparent(block: u8) -> bool {
     is_water(block) || block == GLASS
 }
 
+/// The material row a face draws with: ordinary faces are their tile, while
+/// colored wool uses an extra row (same wool tile, its own CLUT).
+#[inline]
+fn face_material(block: u8, dir: usize) -> u8 {
+    if is_wool(block) {
+        wool_material(block)
+    } else {
+        face_tile(block, dir)
+    }
+}
+
 fn face_tile(block: u8, dir: usize) -> u8 {
     if bstate::is_sign(block) {
         return tex::T_SIGN;
@@ -14580,7 +14777,7 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         WATER_BUCKET => tex::T_WATER,    // filled-bucket icons (never placed as ids)
         LAVA_BUCKET => tex::T_LAVA,
         PLANK => tex::T_PLANK,       // horizontal boards
-        WOOL => tex::T_WOOL,         // white fuzzy wool
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => tex::T_WOOL, // wool tile; color comes from CLUT
         LADDER => tex::T_LADDER,     // rails + rungs
         COBBLE => tex::T_COBBLE,     // mortar-grid cobblestone
         ENCHANT => tex::T_DIAMOND,   // mystical blue (reuses the diamond tile)
@@ -14895,7 +15092,29 @@ const ARMOR_NAMES: [&str; 8] = [
     "DIAMOND BOOTS",
 ];
 
+const WOOL_NAMES: [&str; 16] = [
+    "WOOL",
+    "ORANGE WOOL",
+    "MAGENTA WOOL",
+    "LIGHT BLUE WOOL",
+    "YELLOW WOOL",
+    "LIME WOOL",
+    "PINK WOOL",
+    "GRAY WOOL",
+    "LIGHT GRAY WOOL",
+    "CYAN WOOL",
+    "PURPLE WOOL",
+    "BLUE WOOL",
+    "BROWN WOOL",
+    "GREEN WOOL",
+    "RED WOOL",
+    "BLACK WOOL",
+];
+
 fn block_name(block: u8) -> &'static str {
+    if is_wool(block) {
+        return WOOL_NAMES[wool_color(block) as usize];
+    }
     match kind_of(block) {
         GRASS => "GRASS",
         DIRT => "DIRT",
@@ -14952,7 +15171,6 @@ fn block_name(block: u8) -> &'static str {
         BREAD => "BREAD",
         BOW => "BOW",
         ARROW => "ARROW",
-        WOOL => "WOOL",
         LADDER => "LADDER",
         BUCKET => "BUCKET",
         WATER_BUCKET => "WATERBKT",
@@ -15298,17 +15516,23 @@ fn furn_remove(x: i32, y: i32, z: i32) {
 
 fn furn_deposit(i: usize, item: u8) {
     unsafe {
+        let creative = crate::mode::creative();
+        let have = INV[item as usize] > 0 || crate::mode::virtual_creative();
         let f = fuel_smelts(item);
         if f > 0 {
-            if INV[item as usize] > 0 {
-                INV[item as usize] -= 1;
+            if have {
+                if !creative {
+                    INV[item as usize] -= 1;
+                }
                 FURN_FUEL[i] = FURN_FUEL[i].saturating_add(f); // coal 8 smelts, wood/planks 1.5
             }
         } else if smelt_result(item) != AIR
-            && INV[item as usize] > 0
+            && have
             && (FURN_IN[i] == AIR || FURN_IN[i] == item)
         {
-            INV[item as usize] -= 1;
+            if !creative {
+                INV[item as usize] -= 1;
+            }
             FURN_IN[i] = item;
             FURN_IN_N[i] = FURN_IN_N[i].saturating_add(1);
         }
@@ -15360,7 +15584,7 @@ fn block_hardness100(block: u8) -> i32 {
         LEVER => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,
-        WOOL => 80,
+        WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
         WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs

@@ -76,9 +76,19 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   archipelago of floating grass-topped stone islands with open sky between
   them; falling off the edge drops you into the void and respawns you at the
   island spawn point.
-- Creative mode puts a short cooldown between broken blocks, gives fresh
-  catalogue picks a full stack, and copies stacks into chests without emptying
-  your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
+- Creative mode keeps the classic virtual catalogue: every catalogue item is
+  available with unlimited placement/crafting/copying without filling your saved
+  inventory first, gives a fresh pick a full stack, and copies stacks into
+  chests without emptying your own. Switching to creative from the cheats menu
+  does not stock your inventory. Peaceful worlds stop hostile mobs spawning or
+  hurting the player.
+- **Colored wool**: all 16 wool colors are placeable and appear in the BLOCKS
+  inventory tab (after the sign) and in the creative catalogue. Survival
+  dyes one white wool with an existing colored material at a crafting table:
+  orange = magma paste, magenta = regen potion, light blue = glass, yellow =
+  wheat, lime = sapling, pink = raw meat, gray = stone, light gray = iron
+  ingot, cyan = diamond ore, purple = obsidian, blue = clay, brown = dirt,
+  green = cactus, red = brick, black = coal ore. White wool itself is `WOOL`.
 - **OPTIONS > GAMEPLAY > RESET CHUNK...** lists the loaded chunks in the 5x5
   ring around you that hold edits or are protected, with their coordinates and
   edit counts. Square marks or unmarks chunks (the footer shows `MARKED: n`),
@@ -94,6 +104,9 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
   back without leaving the title screen.
+- **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
+  list them, play one with Cross or delete it with Square. Recorded demos use
+  one hidden card file each (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`).
 
 ## Build
 
@@ -140,13 +153,13 @@ Keep each BIN/CUE pair together. For smoke tests, build the separate
 `make smoke FRONTEND=/absolute/path/to/frontend`. `PSOXIDE_FROM` is an
 explicit source override for SDK development and demo-disc integration.
 
-Release builds from GitHub use no `SYSTEM_AREA` and the repository does not
-include `assets/intro/INTRO.XA`, so downloadable builds ship **without the
-PlayStation license/splash screen and without the Purring Cat Studios intro
-soundtrack** (the intro logo plays silently). For a local build with the PS
-license screen, pass a retail disc to `./build.sh --logo path/to/disc.cue`.
-Local copies of `assets/intro/INTRO.XA` and `build/system-area.bin` are ignored
-by git and never committed.
+Release builds from GitHub use no `SYSTEM_AREA`, so downloadable builds ship
+**without the Sony PlayStation license/splash screen**. The Purring Cat
+Studios boot intro and its non-copyrighted soundtrack (`PCSLOGO2001.sb3`,
+cooked to the tracked `assets/intro/INTRO.XA`) are included in clean builds.
+For a local build with the PS license screen, pass a retail disc to
+`./build.sh --logo path/to/disc.cue`. Local `build/system-area.bin` copies are
+ignored by git and never committed.
 
 ## Controls
 
@@ -196,7 +209,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
 - L3 or double-tap forward: sprint (drops when forward stops; TOGGLE SPRINT
   turns L3 into a toggle)
 - Start: the game menu -- BACK TO GAME, OPTIONS..., CONTROLS (every button on
-  a two-page card), SAVE WORLD, LOAD WORLD and SAVE AND QUIT TO TITLE.
+  a two-page card), SAVE WORLD, RECORD DEMO, LOAD WORLD and SAVE AND QUIT TO
+  TITLE.
   OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
   view bobbing, show coordinates), MUSIC & SOUNDS (music and SFX volumes),
   STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone)
@@ -206,10 +220,11 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   for a second Cross press. Cross enters a page or does the row, left/right changes a value,
   Circle goes up one page (and closes the menu from the first), Start closes it
   from anywhere. Each page remembers its row
-- Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS and CREDITS;
-  Cross confirms. PLAY GAME opens the worlds list, where you can load a named
-  save or create a new world; CONTROLS and CREDITS open their cards; SETTINGS
-  opens the same OPTIONS pages as the game menu, minus CHEATS
+- Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS, CREDITS and
+  ATTRACT MODE; Cross confirms. PLAY GAME opens the worlds list, where you can
+  load a named save or create a new world; CONTROLS and CREDITS open their
+  cards; SETTINGS opens the same OPTIONS pages as the game menu, minus CHEATS;
+  ATTRACT MODE chains demos directly until any controller input
 
 Settings are never written on their own. Changes to the sticks, volumes,
 brightness, screen position, UI safe area, view bobbing and the tutorial switch
@@ -256,6 +271,52 @@ keeps running from RAM and swaps back the same way for the soundtrack or a
 restart. Audio CDs show numbered tracks, not song names. The soundtrack list
 is hidden unless the game disc is in the drive (with an audio CD inserted only
 its tracks are listed, and with no disc the picker says `INSERT DISC`).
+
+### Demos
+
+Press Start and choose RECORD DEMO to record a deterministic input replay. The
+game requires the game disc and a formatted card, then asks how many card
+blocks (1 to 4) the demo may use; Cross starts from a clean reload of the
+current world (behind `PREPARING DEMO`) and shows a small `REC` label. Active
+cheats such as HIDE HUD, GOD MODE and flight are captured with the recording
+and restored during playback; the CHEATS menu and settings/difficulty rows are
+locked while recording so mid-take changes cannot desync the replay, and the
+input stream stores compact semantic stick direction/speed states plus a
+separate run-length sim-tick stream. Normally creative mode keeps the live
+virtual catalogue; recording a creative demo materialises the actual inventory
+snapshot (64 of every creative catalogue item, marked by VOXS flag bit 5) only
+for the demo while creative placement/crafting still gives unlimited items;
+materialised snapshots use their real saved inventory, and normal creative play
+keeps virtual mode. Each demo header also carries a frozen UI-layout revision
+byte; the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
+the game disc, reads only the revision a recording/demo names, and keeps old
+revisions so future changes to creative inventory/crafting layout never shift
+an existing demo's grid or recipe positions. While
+recording, Start opens the menu with the take suspended and the row changes to
+STOP RECORDING..., which offers resume, save or discard. Saving prunes the
+starting snapshot to the chunks the take visited and writes one hidden
+`BESLES-00000VXDEMO01..99` card file. If the game disc is removed, recording
+pauses with `GAME DISC REMOVED` until the disc returns or the take is saved or
+discarded. The jukebox only offers built-in soundtrack pieces during recording
+and replays the chosen play/stop actions; audio CDs are blocked.
+
+Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
+demo, Square deletes it after confirmation, Circle backs out. The title
+screen's `ATTRACT MODE` button starts continuous attract playback: when one
+demo ends naturally the game loads the next demo directly (never returning to
+the title between demos) until any real controller input returns to the title.
+The game disc must be inserted for all demo playback (both card and CD demos;
+the layout tables live on the disc). If it is removed during playback the demo
+stops with a reinsert warning; title attract only offers demos while the game
+disc is in the drive. Playback shows a small `DEMO` label, disables all card writes/saves,
+formatting and pause/exit menus, and ends normally or on any real controller
+input by returning to the title without saving. Sign reading and the sign editor replay their recorded
+modal input frames (so the popup/typing UI and text play back automatically),
+but sign edits stay in RAM and nothing is written to the memory card. When the title song ends naturally, the game checks
+the memory card and picks one demo at random from every valid recorded card
+demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root; CD
+demos load behind `Loading world from CD...` and `Do not remove the CD from
+the drive!`.
 
 ### Signs
 
@@ -307,6 +368,9 @@ breakdown and links; the short version:
   plus seven CC0 OpenGameArt tracks by Brandon75689, Augmentality, Brandon
   Morris, Écrivain, cynicmusic / The Cynic Project, and Tsorthan Grove; all are
   converted to XA-ADPCM and credited on the credits card. See "Music" below.
+- **Boot intro** is adapted from Purring Cat Studios' `PCSLOGO2001.sb3`: its
+  white logo and its own non-copyrighted `Purring Cat Studios` recording,
+  cooked to `assets/intro/INTRO.XA` for the PS1 build.
 - **Block textures** are the "16x16 Block Texture Set" from OpenGameArt.
 - **Sound effects** come from [Kenney](https://kenney.nl) (Impact Sounds, RPG
   Audio, Interface Sounds) and from freesound.org, where the recordings are by
@@ -359,6 +423,48 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**0.9.0**: demo recording and playback -- record from the pause menu with a
+1..4 block card budget, hidden `BESLES-00000VXDEMO01..99` single files with
+semantic direction/speed sticks, event + sim-tick RLE input, optional audio and
+a pruned VOXS snapshot, Triangle DEMOS list with play/delete, CD `DEMO*.VXD`
+title attract with CD loading/removal warnings, and full playback sandboxing;
+existing demos were converted to VXDM v2 (all example-card demos now fit 2
+blocks each); the CD attract set holds one recorded demo per original example
+world (`DEMO1..DEMO8`). Mobs, arrows, drops, particles, TNT, lightning and fire replay
+deterministically from the same cold start (mob fights and explosions stay in
+sync with the recording), dense wheat/crop fields render completely again (the
+per-frame plant quad pool and per-chunk plant/shape list were raised for the
+Greenvale farm), legacy v1 demos convert with exact signed axes so long takes
+do not drift (Sun Pyramid demo 2 fixed), title attract avoids repeating the
+last demo when another exists, and locked setting rows only beep on an attempted
+change, not on highlight. The title's `ATTRACT MODE` button chains demos
+directly until real controller input; title-song-end attract still starts after
+a song ends, and both work with MUSIC at 0% (a silent title piece runs out its
+nominal length before handing over), while muting a playing title piece
+schedules that timer for the remaining duration. All 16 wool colors are now placeable (15 new colored
+wool kinds, extra per-color CLUT rows, creative catalogue and crafting-table dye
+recipes using existing colored materials), and placing a block over a dropped
+item pushes the drop up onto the block's top surface instead of burying it.
+Normal creative stays virtual (switching from the cheats menu no longer fills
+the inventory with 64 of everything); only demo snapshots materialise the
+catalogue and mark VOXS flag bit 5, so old saves without it load virtual and
+the save layout stays v24. Demo headers now also freeze the creative/crafting
+UI layout revision (`LAYOUT<n>.DAT` on the disc; `convert-layout` builds them
+from `LAYOUT<n>.txt`), so a future randomised inventory or recipe layout keeps
+old demos on their original grid and recipe positions; all demo playback and
+recording require the game disc, and only the relevant revision is loaded into
+`save::JOB` scratch. The boot intro is now adapted from `PCSLOGO2001.sb3`:
+the white Purring Cat Studios logo fades in and out with a slight zoom on black
+over 4.07 s, with the project's own non-copyrighted 3.24 s soundtrack baked to
+the tracked `assets/intro/INTRO.XA` (the old cat-face/Petscop intro is gone and
+the soundtrack now ships in public builds). Snow now spreads to open dirt like grass; closing a
+menu no longer leaks the closing button into the world (closing a chest no
+longer sneaks); and looking straight up keeps a clean sky dome instead of
+painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
+`opt-level = 2`; shipping link: **13,992 B free RAM** (updated after the entity-sync,
+menu, plant-render, demo-fix, colored-wool, drop-push, virtual-creative and frozen-layout changes;
+see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,

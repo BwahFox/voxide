@@ -148,6 +148,77 @@ direction was dropped.
 - Memory is still tight; the linker map is the source of truth for `.bss` and
   `.boot` headroom.
 
+- 0.9.0 work: demo recording/playback (`docs/DEMO-SYSTEM.md`): pure codec/header/
+  budget/visited core in `game/src/demo.rs`, PS1 glue in `game/src/demo_run.rs`,
+  `save::BUF` + idle `JOB` scratch reuse, packed-edit pruning in `edits.rs`,
+  hidden `VXDM` v1 card files `BESLES-00000VXDEMO01..99`, Triangle DEMOS menu,
+  CD `DEMO1..8.VXD` boot scan and title-song-end attract (pool includes valid
+  card demos checked when the choice is made), jukebox side-table,
+  recording guards/stop/block-budget screens, and full playback sandboxing.
+  `tools/voxide-tools` gained `make-demo` (snapshot+tape -> `.VXD`, optional
+  card image) and `validate_payload`; `assets/demos/DEMO1.VXD..DEMO8.VXD` (one
+  recorded demo per original example world) are packaged by `make pack`. VOXS
+  stays v24. Snow now spreads to open dirt like grass (5/20,
+  grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
+  the world on the closing poll (menu-owned latch through release). Release
+  codegen moved to `opt-level = 2`; refreshed PGO layout leaves 37,384 B free
+  in the shipping link (unprofiled off build has more). Gate checks cover card
+  demo play/cancel/natural end/no second attract, delete, record-save-play, and
+  card fixtures stay unchanged during playback. Sign read/edit UI frames are
+  recorded with `sim_n = 0` and replayed inside the modal during playback
+  (in-RAM only, no card write); any real button or stick input exits the demo,
+  including from a sign modal. Older demos without the modal-frames flag skip
+  sign UI rather than stalling. Modal close buttons stay latched through
+  release so they do not leak into the world or re-open pause.
+  Initial HIDE HUD/GOD/flight cheats are stored in VXDM header flags (mode
+  flags stay in VOXS) and restored on recording start and playback; the CHEATS
+  page is locked while recording to avoid unrecorded state changes.
+  Also fixed two 0.8.0 console bugs: closing a menu no longer leaks its button
+  (Circle sneak, Cross jump, Start, Square) into the world until release; looking straight up sends the
+  sky horizon off-view instead of pinning it at mid-screen (no ground haze
+  over the lower half, no sun/moon clipping) and stops `project_dir` culling
+  overhead clouds by absolute depth.
+- 0.9.0 remaining features: colored wool (15 new kinds 107..121 using 15
+  extra material rows and CLUT rows at VRAM x=640..655/y=256..270, appended to
+  TAB_BLOCKS/PLACEABLE/creative catalogue, 15 craft-table recipes from existing
+  colored materials) and placing a block over a dropped item now lifts the drop
+  to the placed block's top surface. Follow-up fixed creative mode: normal
+  creative stays virtual (no stock on mode switch/load/new world), while a demo
+  recording materialises the catalogue into its snapshot with VOXS flag bit 5
+  and restores the pre-recording INV when the take ends (flag bit 5, not a
+  format bump, marks materialised demo snapshots; old saves load virtual).
+  PGO layout refreshed; shipping link has 13,992 B free RAM.
+- Boot intro updated to `PCSLOGO2001.sb3`: new white vector logo texture
+  (247x51) with fade-in/zoom/hold/fade-out on black over 4.07 s; the new
+  non-copyrighted `Purring Cat Studios` 3.24 s MP3 is cooked to
+  `assets/intro/INTRO.XA` (tracked/committed now), replacing the old
+  9.53 s cat-face/Petscop-soundtrack intro. `INTRO.json` updated with the new
+  manifest; AGENTS/README/release notes no longer treat INTRO.XA as local-only.
+- Demo layout freeze: VXDM header byte 42 stores a layout revision byte
+  (old v2 demos byte 0 map to revision 0); `game/src/layoutfile.rs` defines
+  fixed 2672-byte `LAYOUT<n>.DAT` descriptors (creative inventory tabs and
+  order, furnace list, crafting recipes/tabs/labels), `assets/layouts/LAYOUT0.*`
+  freeze the 0.9.0 tables, `convert-layout` + `make layout-check` maintain
+  them, and `game/src/layout.rs` reads only the demo's revision from the disc
+  into `save::JOB` scratch (requiring the game disc for recording and all demo
+  playback; card demo playback and title attract now also require the disc).
+  `inv.rs`/`craft.rs`/main read the active revision instead of hard-coded
+  tables.
+- Intro logo data compacted to a 1-bpp row mask + RLE (734 B vs 1797 B) with
+  upload-time expansion to 4bpp; saves boot-only space without changing the
+  rendered logo.
+- Title `ATTRACT MODE` button: fifth title row below CREDITS starts continuous
+  demo attract; natural demo ends reset session and load the next card/CD demo
+  directly (no title between), while real pad input or failure returns to
+  title. `TITLE_ATTRACT` carries the request; title notices moved below the
+  fifth button. Verified with a gate journey through two back-to-back CD demos
+  and a real Start press returning to the title.
+- Music 0% attract fix: title picks at volume 0 track `silent_title` and wait
+  `ms_to_vblanks(length_ms(track))` before setting `title_ended` and starting
+  the normal post-song game delay, so title attract still runs with MUSIC 0%;
+  muting a playing title piece uses its remaining duration, and unmuting while
+  the silent timer is pending starts a real title piece. World 0% behavior and
+  receipts are unchanged.
 - 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit

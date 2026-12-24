@@ -1,20 +1,22 @@
-//! Purring Cat Studios boot intro, adapted from PCSLOGO2000.sb3.
+//! Purring Cat Studios boot intro, adapted from PCSLOGO2001.sb3.
 //!
-//! The Scratch project's timeline, in 60 Hz VBlanks:
-//! * 0..6.0 s: black screen, a white cat-face silhouette with black features
-//!   grows from 0.1% to 34.1% (170 30 Hz steps), then grows by 50% a step for
-//!   the last ten steps until it fills the screen.
-//! * 6.0..6.4 s: the backdrop snaps to white and the cat hides.
-//! * 6.4..8.4 s: the full "PURRING CAT STUDIOS" logo holds on white.
-//! * 8.4..9.23 s: the logo fades to white (ghost effect 4 a step, 25 steps).
-//! * 9.23..9.53 s: a short white-to-black fade hands over to the original
-//!   project's Bonnie Studios credit splash.
+//! The Scratch project's timeline, in 60 Hz VBlanks (Scratch runs at 30 Hz,
+//! so each step is two VBlanks):
+//! * 0..0.83 s: black screen; the white "PURRING CAT STUDIOS" logo fades in
+//!   from transparent (ghost effect 100 -> 0, 25 steps) while the sprite
+//!   slowly zooms from 100% to 102.5% (size +0.1% a step).
+//! * 0.83 s: the project's own `Purring Cat Studios` MP3 starts, the back-
+//!   drop is set to black and the logo zooms on for 0.4 s to about 103.8%.
+//! * 1.23..3.23 s: the logo holds.
+//! * 3.23..4.07 s: the logo fades out (ghost effect 0 -> 100, 25 steps) on
+//!   black, synced to the end of the 3.24 s MP3.
 //!
-//! The soundtrack (`INTRO.XA`, from the project's WAV) streams from the disc
-//! through the drive's XA decoder, like the game music. A fresh Cross, Circle
-//! or Start after the first 8 frames skips the intro and stops the song.
+//! The soundtrack (`INTRO.XA`, cooked from the project's non-copyrighted MP3)
+//! streams from the disc through the drive's XA decoder, like the game music.
+//! A fresh Cross, Circle or Start after the first 8 frames skips the intro and
+//! stops the song.
 //!
-//! The code and textures live in boot-only sections (like psx-splash): once
+//! The code and texture live in boot-only sections (like psx-splash): once
 //! the intro returns they are free for the stack to reuse, so the intro costs
 //! no resident RAM. It reuses the VRAM columns psx-splash clears afterwards.
 
@@ -34,26 +36,27 @@ use psx_vram::{Clut, TextureDepth, TexturePage, VramRect};
 
 const TPAGE: TexturePage = TexturePage::new(896, 0, TextureDepth::Bit4);
 const CLUT: Clut = Clut::new(768, 256);
-/// Index 0 transparent, 1 white, 2 near-black. The logo is drawn from index 1
-/// tinted from black to white, so the same palette serves both textures.
+/// Index 0 transparent, 1 white. The logo is drawn from index 1 tinted from
+/// black (invisible on the black backdrop) to white.
 const PALETTE: [u16; 4] = [0x0000, 0x7FFF, 0x0421, 0x0000];
-const NEUTRAL: (u8, u8, u8) = (0x80, 0x80, 0x80);
 
-const BLACK_FRAMES: i32 = 360; // 6.0 s at 60 Hz
-const GAP_FRAMES: i32 = 24; // 0.4 s white
-const LOGO_FRAMES: i32 = 120; // 2.0 s
-const FADE_FRAMES: i32 = 50; // 25 30 Hz steps of ghost +4
-const OUT_FRAMES: i32 = 18; // 0.3 s white -> black handover
-const TOTAL: i32 = BLACK_FRAMES + GAP_FRAMES + LOGO_FRAMES + FADE_FRAMES + OUT_FRAMES;
+/// Scratch's 100% sprite size in Q12 (100 * 4096).
+const SIZE_100_Q12: i32 = 100 * 4096;
+/// One 30 Hz Scratch step of `change size by 0.1`: 0.1 * 4096, rounded.
+const SIZE_STEP_Q12: i32 = 410;
+/// The second Scratch script is stopped after 38 steps, leaving size 103.8%.
+const SIZE_STOP_STEP: i32 = 38;
+
+const FADE_IN_FRAMES: i32 = 50; // 25 30 Hz steps of ghost -4
+const SOUND_DELAY_FRAMES: i32 = 24; // 0.4 s wait after sound_play
+const HOLD_FRAMES: i32 = 120; // 2.0 s hold
+const FADE_OUT_FRAMES: i32 = 50; // 25 30 Hz steps of ghost +4
+const TOTAL: i32 =
+    FADE_IN_FRAMES + SOUND_DELAY_FRAMES + HOLD_FRAMES + FADE_OUT_FRAMES; // 4.07 s
 
 const SKIP_GRACE: i32 = 8;
 const SKIP: u16 = button::CROSS | button::CIRCLE | button::START;
 const VBLANK_SPINS: u32 = 4_000_000;
-/// Cat face percent in Q12 (0.1% = 410, 0.2% = 819).
-const CAT_START_Q12: i32 = 410;
-const CAT_STEP_Q12: i32 = 819;
-const CAT_STOP_Q12: i32 = 34 * 4096;
-const CAT_MAX_TICK: i32 = 180;
 
 /// Decode one RLE row into `out`; returns true when it filled the row.
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.decode_row")]
@@ -95,11 +98,13 @@ fn decode_row(src: &[u8], out: &mut [u8]) -> bool {
 fn upload_rows(
     page_y: u16,
     halfwords_wide: u16,
+    mask_row: usize,
     raw_bytes: usize,
     rows: usize,
     data: &[u8],
     lengths: &[u8],
 ) {
+    let mut mask = [0u8; 32];
     let mut buf = [0u8; 128];
     let mut pos = 0usize;
     let mut row = 0usize;
@@ -110,12 +115,28 @@ fn upload_rows(
         }
         let src = &data[pos..pos + n];
         pos += n;
-        let mut i = 0;
-        while i < raw_bytes {
-            buf[i] = 0;
-            i += 1;
+        decode_row(src, &mut mask[..mask_row]);
+        let mut x = 0usize;
+        let mut o = 0usize;
+        while x < raw_bytes * 2 {
+            let mut lo = 0u8;
+            let mut hi = 0u8;
+            let mut k = 0usize;
+            while k < 4 {
+                let bit = x + k;
+                let v = (mask[bit >> 3] >> (bit & 7)) & 1;
+                if k < 2 {
+                    lo |= v << (k * 4);
+                } else {
+                    hi |= v << ((k - 2) * 4);
+                }
+                k += 1;
+            }
+            buf[o] = lo;
+            buf[o + 1] = hi;
+            o += 2;
+            x += 4;
         }
-        decode_row(src, &mut buf[..raw_bytes]);
         psx_vram::upload_bytes(
             VramRect::new(
                 TPAGE.x(),
@@ -129,20 +150,13 @@ fn upload_rows(
     }
 }
 
-/// Upload both 4bpp textures into the page psx-splash later reuses, and the CLUT.
+/// Upload the logo texture into the page psx-splash later reuses, and the CLUT.
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.upload")]
 fn upload_art() {
     upload_rows(
         TPAGE.y(),
-        introdata::CAT_W,
-        introdata::CAT_ROW_BYTES,
-        introdata::CAT_H as usize,
-        &introdata::CAT_DATA,
-        &introdata::CAT_ROW_LEN,
-    );
-    upload_rows(
-        TPAGE.y() + introdata::CAT_H,
         introdata::LOGO_W,
+        introdata::LOGO_MASK_ROW,
         introdata::LOGO_ROW_BYTES,
         introdata::LOGO_H as usize,
         &introdata::LOGO_DATA,
@@ -181,99 +195,62 @@ fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WO
     reader.read_at(lba, sector)
 }
 
-/// Start the intro soundtrack at the user's MUSIC volume. None when the disc
-/// has no INTRO.XA.
+/// Start the intro soundtrack at the user's MUSIC volume. It starts muted:
+/// the project plays the sound only after the 0.83 s fade-in, so the caller
+/// unmutes it when the timeline reaches that point. None when the disc has no
+/// INTRO.XA.
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.start_audio")]
-fn start_audio() -> Option<Player> {
+fn start_audio() -> Option<(Player, u8)> {
     let song = find_song()?;
     psx_spu::set_cd_volume(CdVolume::MAX, CdVolume::MAX);
     psx_spu::enable_cd_audio(true);
     let mut player = Player::new(unsafe { Cd::steal() });
     let level = crate::music_plan::mixer_level(crate::music::volume_pct() as u8);
-    player.set_volume(level, level);
+    player.set_volume(0, 0);
     if player.play(song, false).is_err() {
         player.stop_and_wait();
         return None;
     }
-    Some(player)
+    Some((player, level))
 }
 
-/// Size of the cat face in Q12 percent after `tick` 30 Hz steps.
-#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.cat_size")]
-fn cat_size(tick: i32) -> i32 {
-    let mut size = CAT_START_Q12;
-    let mut n = 0;
-    while n < tick && n < CAT_MAX_TICK {
-        if size <= CAT_STOP_Q12 {
-            size += CAT_STEP_Q12;
-        } else {
-            size += size / 2;
-        }
-        n += 1;
-    }
-    size
-}
-
-/// Draw the cat face at `size_q12` percent, clipped to the screen and with its
-/// UVs adjusted so the GPU never sees a coordinate outside its 11-bit range.
-#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.draw_cat")]
-fn draw_cat(gpu: &mut Gpu, size_q12: i32) {
-    if size_q12 <= 0 {
+/// Draw the full white logo on the black backdrop, scaled by the Scratch
+/// sprite size (`size_q12`, where 100% is `SIZE_100_Q12`) and tinted from
+/// black (invisible, 0) to white (0x80).
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.draw_logo")]
+fn draw_logo(gpu: &mut Gpu, size_q12: i32, tint: u8) {
+    if tint == 0 || size_q12 <= 0 {
         return;
     }
-    let w = size_q12 * 198 / 409600;
-    let h = size_q12 * 180 / 409600;
+    let u = i32::from(introdata::LOGO_U);
+    let v = i32::from(introdata::LOGO_V);
+    let scale = |n: i32| n * size_q12 / SIZE_100_Q12;
+    let w = scale(u);
+    let h = scale(v);
     if w <= 0 || h <= 0 {
         return;
     }
-    let left = 160 - w / 2;
-    let top = 120 - h / 2;
-    let right = left + w;
-    let bottom = top + h;
-    let x0 = left.max(0);
-    let y0 = top.max(0);
-    let x1 = right.min(320);
-    let y1 = bottom.min(240);
+    // The costume's Scratch pivot puts its top-left at LOGO_X/LOGO_Y at 100%
+    // and scales the logo about the stage centre.
+    let left = 160 - scale(160 - i32::from(introdata::LOGO_X));
+    let top = 120 - scale(120 - i32::from(introdata::LOGO_Y));
+    let x0 = left.max(0) as i16;
+    let y0 = top.max(0) as i16;
+    let x1 = (left + w).min(320) as i16;
+    let y1 = (top + h).min(240) as i16;
     if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let uw = i32::from(introdata::CAT_U);
-    let vh = i32::from(introdata::CAT_V);
-    let u0 = ((x0 - left) * uw / w) as u8;
-    let u1 = ((x1 - left) * uw / w) as u8;
-    let v0 = ((y0 - top) * vh / h) as u8;
-    let v1 = ((y1 - top) * vh / h) as u8;
-    let material = TextureMaterial::opaque(CLUT.uv_word(), TPAGE.uv_word(0), NEUTRAL);
-    gpu.draw(&QuadTexturedMaterial::with_material(
-        [
-            (x0 as i16, y0 as i16),
-            (x1 as i16, y0 as i16),
-            (x0 as i16, y1 as i16),
-            (x1 as i16, y1 as i16),
-        ],
-        [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
-        material,
-    ));
-}
-
-/// Draw the full logo over the white background, tinted from black (`tint`
-/// 0) to invisible white (0x80).
-#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_intro.draw_logo")]
-fn draw_logo(gpu: &mut Gpu, tint: u8) {
-    if tint >= 0x80 {
-        return;
-    }
-    let x0 = introdata::LOGO_X;
-    let y0 = introdata::LOGO_Y;
-    let x1 = x0 + introdata::LOGO_U as i16;
-    let y1 = y0 + introdata::LOGO_V as i16;
-    let v0 = introdata::CAT_H;
-    let v1 = v0 + introdata::LOGO_V as u16;
     let material =
         TextureMaterial::opaque(CLUT.uv_word(), TPAGE.uv_word(0), (tint, tint, tint));
     gpu.draw(&QuadTexturedMaterial::with_material(
         [(x0, y0), (x1, y0), (x0, y1), (x1, y1)],
-        [(0, v0 as u8), (introdata::LOGO_U, v0 as u8), (0, v1 as u8), (introdata::LOGO_U, v1 as u8)],
+        [
+            (0, 0),
+            (introdata::LOGO_U, 0),
+            (0, introdata::LOGO_V),
+            (introdata::LOGO_U, introdata::LOGO_V),
+        ],
         material,
     ));
 }
@@ -290,9 +267,10 @@ pub fn play(gpu: &mut Gpu, buffers: &mut DoubleBuffer, brightness: Brightness) {
     let mut audio = start_audio();
     // The drive takes a moment to seek to INTRO.XA and start decoding. Hold
     // the black first frame until the song is actually streaming, so the
-    // music's 6 s swell lands on the white flash instead of after it.
+    // project's 0.4 s wait + 2 s hold + fade lands on a started decode (the
+    // player is still muted during the 0.83 s fade-in).
     let mut skip = false;
-    if let Some(player) = audio.as_mut() {
+    if let Some((player, _)) = audio.as_mut() {
         let mut wait = 0u32;
         let mut wait_prev = crate::read_pad().buttons;
         while !player.is_streaming() && wait < 60 {
@@ -327,29 +305,25 @@ pub fn play(gpu: &mut Gpu, buffers: &mut DoubleBuffer, brightness: Brightness) {
         }
         previous = now;
 
-        if let Some(player) = audio.as_mut() {
+        if let Some((player, level)) = audio.as_mut() {
             let _ = player.poll();
+            if frame == FADE_IN_FRAMES {
+                player.set_volume(*level, *level);
+            }
         }
 
-        if frame < BLACK_FRAMES {
-            buffers.clear(gpu, (0, 0, 0));
-            let tick = frame / 2;
-            draw_cat(gpu, cat_size(tick));
-        } else if frame < BLACK_FRAMES + GAP_FRAMES {
-            buffers.clear(gpu, (255, 255, 255));
-        } else if frame < BLACK_FRAMES + GAP_FRAMES + LOGO_FRAMES {
-            buffers.clear(gpu, (255, 255, 255));
-            draw_logo(gpu, 0);
-        } else if frame < BLACK_FRAMES + GAP_FRAMES + LOGO_FRAMES + FADE_FRAMES {
-            buffers.clear(gpu, (255, 255, 255));
-            let step = (frame - (BLACK_FRAMES + GAP_FRAMES + LOGO_FRAMES)) / 2;
-            let tint = (step * 0x80 / 25) as u8;
-            draw_logo(gpu, tint);
+        buffers.clear(gpu, (0, 0, 0));
+        let step = (frame / 2).min(SIZE_STOP_STEP);
+        let size_q12 = SIZE_100_Q12 + step * SIZE_STEP_Q12;
+        let tint = if frame < FADE_IN_FRAMES {
+            (frame * 0x80 / (FADE_IN_FRAMES - 1)) as u8
+        } else if frame < FADE_IN_FRAMES + SOUND_DELAY_FRAMES + HOLD_FRAMES {
+            0x80
         } else {
-            let left = TOTAL - frame;
-            let grey = ((left * 255) / OUT_FRAMES).clamp(0, 255) as u8;
-            buffers.clear(gpu, (grey, grey, grey));
-        }
+            let out = frame - (FADE_IN_FRAMES + SOUND_DELAY_FRAMES + HOLD_FRAMES);
+            0x80 - (out * 0x80 / (FADE_OUT_FRAMES - 1)) as u8
+        };
+        draw_logo(gpu, size_q12, tint);
 
         if let Some(overlay) = brightness.overlay(Resolution::R320X240) {
             gpu.draw(&overlay);
@@ -362,8 +336,8 @@ pub fn play(gpu: &mut Gpu, buffers: &mut DoubleBuffer, brightness: Brightness) {
         frame += 1;
     }
     // Stop the song and hand the drive back quiet for the credit splash and
-    // the game's music lookup. The remaining tail of the track is silent.
-    if let Some(mut player) = audio {
+    // the game's music lookup.
+    if let Some((mut player, _)) = audio {
         player.stop_and_wait();
     }
 }

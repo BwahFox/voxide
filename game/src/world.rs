@@ -254,13 +254,14 @@ static mut POOL_NFACE: [u16; POOL] = [0; POOL];
 // Optional per-plane rectangle bounds. The face start/end range remains the
 // authority for emptiness; a zero bound falls back to per-face culling.
 static mut POOL_PLANE_BOUNDS: [[u32; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
-// Cross-sprite plant cells recorded per meshed chunk (see is_cross_plant). Each
-// entry packs local coords + block: lx | ly<<4 | lz<<10 | blk<<14. Scanned once
-// per mesh in commit_mesh (plants are sparse), iterated by for_plants.
-// ponytail: 96/chunk ceiling. A player tiling a whole 16x16 chunk with crops
-// hits it and the overflow just isn't drawn -- a farm that dense is an edge
-// case; bump MAX_PLANTS if it bites.
-const MAX_PLANTS: usize = 128;
+// Cross-sprite plant cells and small shaped blocks recorded per meshed chunk
+// (see is_cross_plant/is_small_block). Each entry packs local coords + block:
+// lx | ly<<4 | lz<<10 | blk<<14. Scanned once per mesh in commit_mesh,
+// iterated by for_plants. Shapes are listed first so a dense farm cannot
+// starve a fence or door. 192/chunk holds the Greenvale fields (104 ripe wheat
+// plus ~26 fence/torch entries in the busiest chunk) with headroom; a player
+// tiling a whole 16x16 chunk with 256 plants still hits the ceiling.
+const MAX_PLANTS: usize = 192;
 static mut POOL_PLANTS: [[u32; MAX_PLANTS]; POOL] = [[0; MAX_PLANTS]; POOL];
 static mut POOL_NPLANT: [u16; POOL] = [0; POOL];
 static mut MESH_PLANTS: [u32; MAX_PLANTS] = [0; MAX_PLANTS];
@@ -2308,17 +2309,17 @@ pub fn get(wx: i32, wy: i32, wz: i32) -> u8 {
     }
 }
 
-/// Grass spreading: one pass over the 25 loaded chunk slots takes about a
+/// Grass/snow spreading: one pass over the 25 loaded chunk slots takes about a
 /// minute (25 * 16,384 / 114 = 3,593 sim ticks at 60 Hz). Every dirt cell is
 /// visited once per pass and rolls 5/20 to become grass when any of its six
-/// neighbours is grass.
+/// neighbours is grass, or snow when one is snow. Leaves decay on the same pass.
 const GRASS_CELLS_PER_TICK: u32 = 114;
 const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
 static mut GRASS_CURSOR: u32 = 0;
 
 #[inline(never)]
 #[optimize(size)]
-fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
+fn has_neighbour(wx: i32, wy: i32, wz: i32, kind: u8) -> bool {
     let mut dy = -1;
     while dy <= 1 {
         let mut dz = -1;
@@ -2326,7 +2327,7 @@ fn has_grass_neighbour(wx: i32, wy: i32, wz: i32) -> bool {
             let mut dx = -1;
             while dx <= 1 {
                 if (dx != 0 || dy != 0 || dz != 0)
-                    && get(wx + dx, wy + dy, wz + dz) == GRASS
+                    && get(wx + dx, wy + dy, wz + dz) == kind
                 {
                     return true;
                 }
@@ -2421,9 +2422,16 @@ pub fn grass_tick() {
             if above != AIR && !is_cross_plant(above) {
                 continue;
             }
-            if has_grass_neighbour(wx, ly, wz) && crate::world_rand() % 20 < 5 {
-                if crate::record_edit(wx, ly, wz, GRASS) {
-                    set(wx, ly, wz, GRASS);
+            let to = if has_neighbour(wx, ly, wz, GRASS) {
+                GRASS
+            } else if has_neighbour(wx, ly, wz, SNOW) {
+                SNOW
+            } else {
+                AIR
+            };
+            if to != AIR && crate::world_rand() % 20 < 5 {
+                if crate::record_edit(wx, ly, wz, to) {
+                    set(wx, ly, wz, to);
                 }
             }
         }
@@ -2697,7 +2705,10 @@ pub fn blast_reset() {
         BJ_LIVE = false;
         BLAST_DONE = 0;
         BLAST_REMESH = 0;
+        BLAST_REMESH_AGE = 0;
         RUN_LEN = 0;
+        RUN_LAST = 0;
+        BURST_TICK = 0;
     }
 }
 
@@ -2847,8 +2858,12 @@ pub fn blast_tick() {
             }
             // Every column is broken. A player-edit mesh in flight snapshots its
             // chunk and would clear the dirty flag we set, so wait for it
-            // (briefly) before marking the chunks.
-            if edit_backlog() && BJ_WAIT < BLAST_APPLY_WAIT {
+            // (briefly) before marking the chunks. Demo recording/playback have
+            // deterministic streaming, so finish on the same frame in both.
+            if !crate::demo_run::input_semantic()
+                && edit_backlog()
+                && BJ_WAIT < BLAST_APPLY_WAIT
+            {
                 BJ_WAIT += 1;
                 return;
             }
@@ -3900,6 +3915,7 @@ pub fn reset_session() {
         EDIT_SKY_CHANGED = false;
         FIRE_RNG = 0x2545_F491;
         RAINING = false;
+        GRASS_CURSOR = 0;
     }
 }
 

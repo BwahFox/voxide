@@ -24,7 +24,7 @@ fn room(s: &save::Space) -> usize {
     if !s.card {
         return 0;
     }
-    psx_mc::DATA_BLOCKS.saturating_sub(s.other + s.settings.max(1))
+    psx_mc::DATA_BLOCKS.saturating_sub(s.other + s.demos + s.settings.max(1))
 }
 
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
@@ -34,15 +34,15 @@ fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
 
 /// The card as its 15 blocks, two rows.
 fn draw_card(s: &save::Space, wanted: usize) {
-    let free = psx_mc::DATA_BLOCKS.saturating_sub(s.other + s.settings);
+    let free = psx_mc::DATA_BLOCKS.saturating_sub(s.other + s.demos + s.settings);
     for i in 0..psx_mc::DATA_BLOCKS {
         let (x, y) = (64 + (i % 8) as i16 * 24, 96 + (i / 8) as i16 * 24);
-        let after = i.wrapping_sub(s.other + s.settings);
+        let after = i.wrapping_sub(s.other + s.demos + s.settings);
         let c = if !s.card {
             (0x30, 0x30, 0x30)
-        } else if i < s.other {
+        } else if i < s.other + s.demos {
             (0x90, 0x90, 0x90)
-        } else if i < s.other + s.settings {
+        } else if i < s.other + s.demos + s.settings {
             (0x40, 0x70, 0xE0)
         } else if after < wanted.min(free) {
             (0x50, 0xC0, 0x40)

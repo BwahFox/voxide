@@ -14,9 +14,41 @@ const TILES_PER_ROW: usize = 16;
 // Eight rows of 16 (seven until the armour icons, five before the second icon set). The atlas sits at VRAM
 // (384,0); a 4bpp page is 256x256 texels, so the page could hold SIXTEEN rows
 // (256 tiles). The binding limit is the CLUT band below at y=256: two CLUTs
-// per tile stack one row apart, so 128 tiles fill y=256..511 exactly. Everything
-// here stays clear of the framebuffers (x<320) and the font page (x=320).
+// per tile stack one row apart, so 128 tiles fill y=256..511 exactly. Colored
+// wool uses 15 extra CLUT rows to the right of the page at x=640..655,
+// y=256..270, clear of the framebuffers (x<320), font page (x=320) and portal
+// bank strip. Everything here stays clear of those.
 pub const TILE_COUNT: usize = 128;
+
+/// Colored wool uses the one wool tile with its own CLUT per color. White is
+/// the tile's own CLUT, so the other 15 colors are extra material rows past
+/// `TILE_COUNT` (materials still use the wool tile's UVs). The atlas has no
+/// spare tile row, and the CLUT band has room to the right of the texture page.
+pub const WOOL_COLORS: usize = 16;
+pub const EXTRA_WOOLS: usize = WOOL_COLORS - 1;
+pub const MATERIAL_COUNT: usize = TILE_COUNT + EXTRA_WOOLS;
+pub const WOOL_MATERIAL_BASE: u8 = TILE_COUNT as u8;
+/// Bright representative RGB per wool color, in standard color order:
+/// white, orange, magenta, light blue, yellow, lime, pink, gray, light gray,
+/// cyan, purple, blue, brown, green, red, black.
+pub const WOOL_COLOR_RGB: [(u8, u8, u8); WOOL_COLORS] = [
+    (252, 253, 255),
+    (238, 142, 58),
+    (198, 102, 196),
+    (124, 188, 238),
+    (238, 214, 84),
+    (126, 204, 68),
+    (238, 160, 176),
+    (112, 116, 120),
+    (182, 186, 190),
+    (58, 158, 174),
+    (132, 82, 196),
+    (74, 104, 214),
+    (128, 90, 60),
+    (84, 148, 64),
+    (192, 74, 66),
+    (58, 58, 62),
+];
 const ATLAS_W: usize = TILE * TILES_PER_ROW; // 256 texels wide
 
 // Tile indices into the shared page. Row 0 = tiles 0..15, row 1 = 16..31.
@@ -220,18 +252,22 @@ const TPAGE_X: u16 = 384;
 const TPAGE_Y: u16 = 0;
 const CLUT_X: u16 = 384;
 const CLUT_Y: u16 = 256;
+/// Extra colored-wool CLUT rows sit right of the 4bpp block page (which ends
+/// at x=639), clear of the portal's bank strip at row 430.
+const WOOL_CLUT_X: u16 = 640;
+const WOOL_CLUT_Y: u16 = 256;
 
 #[derive(Copy, Clone)]
 pub struct BlockTex {
-    pub clut: [u16; TILE_COUNT],       // one opaque CLUT per tile
-    pub clut_alpha: [u16; TILE_COUNT], // same colours with the STP (blend) bit set
+    pub clut: [u16; MATERIAL_COUNT],       // one opaque CLUT per material
+    pub clut_alpha: [u16; MATERIAL_COUNT], // same colours with the STP (blend) bit set
     pub tpage: u16,
 }
 
 impl BlockTex {
     pub const EMPTY: Self = Self {
-        clut: [0; TILE_COUNT],
-        clut_alpha: [0; TILE_COUNT],
+        clut: [0; MATERIAL_COUNT],
+        clut_alpha: [0; MATERIAL_COUNT],
         tpage: 0,
     };
 }
@@ -1021,6 +1057,34 @@ fn tallgrass_texel(x: i32, y: i32) -> u8 {
         slot += 1;
     }
     best
+}
+
+/// Colored wool palette: the same six light/mid shades and dark fleck as the
+/// white tile, scaled from the color's bright representative. White (color 0)
+/// keeps the tile's existing palette so its look is unchanged.
+#[optimize(size)]
+fn wool_palette(color: usize) -> [(u8, u8, u8); 16] {
+    if color == 0 || color >= WOOL_COLORS {
+        return palette_for(T_WOOL);
+    }
+    let base = WOOL_COLOR_RGB[color];
+    let mut p = [(0u8, 0u8, 0u8); 16];
+    let mut i = 0;
+    while i < 15 {
+        let f = 192 + (i * 63) / 14;
+        p[i] = (
+            (base.0 as usize * f / 255) as u8,
+            (base.1 as usize * f / 255) as u8,
+            (base.2 as usize * f / 255) as u8,
+        );
+        i += 1;
+    }
+    p[15] = (
+        (base.0 as usize * 156 / 255) as u8,
+        (base.1 as usize * 156 / 255) as u8,
+        (base.2 as usize * 156 / 255) as u8,
+    );
+    p
 }
 
 /// Palette index (into this tile's own CLUT) for texel (x,y). Hand-authored to
@@ -3570,6 +3634,17 @@ pub fn tile_uv(tile: u8) -> (u8, u8) {
     )
 }
 
+/// The atlas tile a material draws with. Extra colored-wool materials share
+/// the white wool tile and differ only in their CLUT.
+#[inline]
+pub fn material_tile(material: u8) -> u8 {
+    if (material as usize) < TILE_COUNT {
+        material
+    } else {
+        T_WOOL
+    }
+}
+
 /// Build the atlas + CLUT and upload both to VRAM. Call once at boot.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 pub fn upload() -> BlockTex {
@@ -3617,8 +3692,12 @@ pub fn upload() -> BlockTex {
     let mut bt = BlockTex::EMPTY;
     bt.tpage = tpage.uv_word(0);
     let mut t = 0;
-    while t < TILE_COUNT {
-        let pal = palette_for(t as u8);
+    while t < MATERIAL_COUNT {
+        let pal = if t < TILE_COUNT {
+            palette_for(t as u8)
+        } else {
+            wool_palette(t - TILE_COUNT + 1)
+        };
         let mut clut = [0u8; 32];
         let mut clut_a = [0u8; 32];
         let mut i = 0;
@@ -3632,12 +3711,21 @@ pub fn upload() -> BlockTex {
             clut_a[i * 2 + 1] = (a >> 8) as u8;
             i += 1;
         }
-        let ny = CLUT_Y + t as u16;
-        let ay = CLUT_Y + TILE_COUNT as u16 + t as u16;
-        upload_bytes(VramRect::new(CLUT_X, ny, 16, 1), &clut);
-        upload_bytes(VramRect::new(CLUT_X, ay, 16, 1), &clut_a);
-        bt.clut[t] = Clut::new(CLUT_X, ny).uv_word();
-        bt.clut_alpha[t] = Clut::new(CLUT_X, ay).uv_word();
+        if t < TILE_COUNT {
+            let ny = CLUT_Y + t as u16;
+            let ay = CLUT_Y + TILE_COUNT as u16 + t as u16;
+            upload_bytes(VramRect::new(CLUT_X, ny, 16, 1), &clut);
+            upload_bytes(VramRect::new(CLUT_X, ay, 16, 1), &clut_a);
+            bt.clut[t] = Clut::new(CLUT_X, ny).uv_word();
+            bt.clut_alpha[t] = Clut::new(CLUT_X, ay).uv_word();
+        } else {
+            // Colored wool is opaque only; reuse the opaque CLUT for alpha
+            // material word construction and park the rows clear of the page.
+            let cy = WOOL_CLUT_Y + (t - TILE_COUNT) as u16;
+            upload_bytes(VramRect::new(WOOL_CLUT_X, cy, 16, 1), &clut);
+            bt.clut[t] = Clut::new(WOOL_CLUT_X, cy).uv_word();
+            bt.clut_alpha[t] = bt.clut[t];
+        }
         t += 1;
     }
     upload_portal_banks();

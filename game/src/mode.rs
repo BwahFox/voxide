@@ -8,20 +8,45 @@ pub const FLAG_FLAT: u8 = 2;
 pub const FLAG_PEACEFUL: u8 = 4;
 pub const FLAG_SKY: u8 = 8;
 pub const FLAG_TIME_LOCK: u8 = 16;
+/// The creative catalogue has been materialised into the actual inventory
+/// (VOXS snapshot); later versions must not re-stock it from a changed
+/// creative layout.
+pub const FLAG_CREATIVE_INV: u8 = 32;
 /// All flags this build understands (older loaders masked with 7).
-pub const FLAG_MASK: u8 = FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK;
+pub const FLAG_MASK: u8 = FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV;
 
 static mut CREATIVE: bool = false;
 static mut FLAT: bool = false;
 static mut PEACEFUL: bool = false;
 static mut SKY: bool = false;
 static mut TIME_LOCK: bool = false;
+static mut CREATIVE_INV: bool = false;
 
 /// Creative mode: flight, no damage or hunger, instant mining, unlimited
 /// blocks and the whole item catalogue in the inventory.
 #[inline]
 pub fn creative() -> bool {
     unsafe { CREATIVE }
+}
+
+/// Whether this save's creative inventory has already been stocked into the
+/// real INV array (and must not be re-stocked from a newer catalogue).
+#[inline]
+pub fn creative_inv() -> bool {
+    unsafe { CREATIVE_INV }
+}
+
+/// True when creative play is using the live catalogue (normal gameplay):
+/// the creative screen lists every catalogue entry even with no saved count,
+/// and nothing is materialised into `INV` until the player takes an item.
+/// Demo snapshots set `FLAG_CREATIVE_INV` and use their real saved inventory.
+#[inline]
+pub fn virtual_creative() -> bool {
+    creative() && !creative_inv()
+}
+
+pub fn set_creative_inv(on: bool) {
+    unsafe { CREATIVE_INV = on };
 }
 
 /// The flat world generator (an overworld of grass over dirt over bedrock).
@@ -84,6 +109,7 @@ pub fn flags() -> u8 {
         | (peaceful() as u8) * FLAG_PEACEFUL
         | (sky() as u8) * FLAG_SKY
         | (time_locked() as u8) * FLAG_TIME_LOCK
+        | (creative_inv() as u8) * FLAG_CREATIVE_INV
 }
 
 pub fn apply_flags(flags: u8) {
@@ -96,6 +122,7 @@ pub fn apply_flags(flags: u8) {
             SKY = false;
         }
         TIME_LOCK = flags & FLAG_TIME_LOCK != 0;
+        CREATIVE_INV = flags & FLAG_CREATIVE_INV != 0;
     }
 }
 

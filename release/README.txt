@@ -1,14 +1,53 @@
-VoXide Deluxe (PSX)  -  v0.8.1
+VoXide Deluxe (PSX)  -  v0.9.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
 
 This public release is built from the repository without the Sony PlayStation
-license/splash screen and without the Purring Cat Studios intro soundtrack;
-the intro logo plays silently.
+license/splash screen. It includes the Purring Cat Studios boot intro and its
+non-copyrighted soundtrack from PCSLOGO2001.
 
-New in v0.8.1:
+New in v0.9.0:
+- Demo recording and playback: Start > RECORD DEMO records a deterministic
+  input replay with a 1..4 memory-card block budget, saves one hidden
+  BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
+  Triangle on the WORLDS screen (with delete). The game disc must be inserted
+  for recording and all playback; frozen UI layout revisions (LAYOUT0.DAT,
+  LAYOUT1.DAT, ...) live on the disc so future creative/crafting layout changes
+  do not shift old demos, and only the demo's revision is loaded. Playback is
+  sandboxed from all card/save/exit actions and ends normally or on a real
+  Start/Cross/Circle.
+- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root carry one
+  recorded demo per original example world (Castle Town, Metropolis, Grand
+  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
+  Dwarven Deep Mine) and share the title-song-end random pool with recorded
+  card demos. The title's ATTRACT MODE button chains demos directly from one to
+  the next, skipping the title until any real controller input.
+- Title attract works with MUSIC at 0%: a muted title piece times out after its
+  nominal duration instead of leaving the title screen permanently idle.
+- Long title-screen error banners (such as `DEMO STOPPED: REINSERT GAME DISC`)
+  are centered under the menu instead of running off the right edge.
+- Recording captures active HIDE HUD / GOD MODE / flight cheats and restores
+  them on playback; cheats are locked while a take is recording.
+- Entities stay synced in demos: mobs, arrows, drops, particles, TNT, lightning
+  and fire replay deterministically from the same cold start for recording and
+  playback (mob fights and explosions stay identical), with locked setting rows
+  only beeping when a change is actually attempted.
+- Snow now spreads to open dirt the same way grass does.
+- Closing a menu no longer leaks its closing button into the world (closing a
+  chest no longer triggers sneak).
+- Looking straight up keeps a clean sky dome (no horizon/ground haze across
+  the lower screen and no clipped sun/moon).
+- Wheat/crop fields render completely (larger per-frame plant quad pool and per-chunk plant/shape list).
+- Legacy v1 demo conversion now uses exact signed stick axes, fixing drift/desync on long converted takes (Sun Pyramid demo 2 reconverted); title attract avoids repeating the last demo when another is available.
+- New Purring Cat Studios boot intro from PCSLOGO2001: the white logo fades in with a slight zoom on black, holds, and fades out over 4.07 s, with the project's own non-copyrighted 3.24 s soundtrack included on the disc (`assets/intro/INTRO.XA`). Skip still works with Cross/Circle/Start.
+- Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative catalogue, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
+- Normal creative play keeps the classic virtual catalogue; switching to creative from the cheats menu no longer fills the inventory with 64 of everything. Only creative demo recordings materialise the catalogue into their snapshot and mark VOXS flag bit 5, so existing demos stay stable while normal saves remain virtual.
+- Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
+- PS1 size pass: release opt-level 2; shipping link has 13,992 B free RAM.
+
+Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real
   hardware when BRIGHTNESS was not DEFAULT, across boot, save, load and portal
   loading screens.
@@ -173,7 +212,9 @@ To run:
 Music: Mulula VGM Loops, Simple Piano Music Vol 1, CC BY 4.0,
 https://mululavgmloops.itch.io/, plus CC0 OpenGameArt tracks by Brandon75689,
 Augmentality, Brandon Morris, Écrivain, cynicmusic / The Cynic Project, and
-Tsorthan Grove. Full credits and licenses: assets/pack/CREDITS.md in the repo.
+Tsorthan Grove. Boot intro adapted from Purring Cat Studios' `PCSLOGO2001.sb3`
+(its white logo and non-copyrighted `Purring Cat Studios` recording).
+Full credits and licenses: assets/pack/CREDITS.md in the repo.
 
 Game code is GPL-2.0-or-later. VoXide is an original implementation inspired by
 Minecraft; it ships no Mojang assets and is not affiliated with Mojang or

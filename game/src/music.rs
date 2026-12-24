@@ -126,6 +126,11 @@ struct Music {
     need_disc: bool,
     last_elapsed: u32,
     stall: u8,
+    /// The last title-selected song finished naturally (consume once).
+    title_ended: bool,
+    /// A title pick at music volume 0 is waiting out the chosen piece's
+    /// nominal duration before it counts as ended (for title attract).
+    silent_title: bool,
     jb: Jukebox,
 }
 
@@ -150,6 +155,8 @@ static mut MUSIC: Music = Music {
     need_disc: false,
     last_elapsed: 0,
     stall: 0,
+    title_ended: false,
+    silent_title: false,
     jb: Jukebox {
         menu: false,
         active: false,
@@ -224,16 +231,69 @@ pub fn set_volume_pct(percent: i32) {
     if x.volume == 0 {
         x.need_disc = false;
         if x.phase == Phase::Playing {
-            // Java stops a song the slider takes to zero, and the delay to the
-            // next one starts.
-            stop_song(now);
+            if x.picked == 1 && x.track != NO_TRACK {
+                // On the title, a muted piece still runs out its remaining
+                // nominal time before attract mode can trigger.
+                let remain = length_ms(x.track).saturating_sub(x.player.elapsed_millis());
+                x.player.stop();
+                x.last_elapsed = 0;
+                x.stall = 0;
+                x.track = NO_TRACK;
+                x.silent_title = true;
+                let d = ms_to_vblanks(remain.max(1));
+                wait(now, d);
+            } else {
+                // Java stops a song the slider takes to zero, and the delay to
+                // the next one starts.
+                stop_song(now);
+            }
         }
+    } else if x.silent_title {
+        // Raised from zero while a silent title pick was waiting: start a real
+        // title piece now instead of letting the silent timer end it.
+        x.silent_title = false;
+        start(true);
+        return;
     }
     publish();
 }
 
 pub fn volume_pct() -> i32 {
     m().volume as i32
+}
+
+/// Root names of the CD demo files, scanned once at boot.
+const CD_DEMO_NAMES: [&str; 8] = [
+    "DEMO1.VXD",
+    "DEMO2.VXD",
+    "DEMO3.VXD",
+    "DEMO4.VXD",
+    "DEMO5.VXD",
+    "DEMO6.VXD",
+    "DEMO7.VXD",
+    "DEMO8.VXD",
+];
+/// Boot-cached extents of the root's CD demos (at most 8).
+static mut CD_DEMO_LBA: [u32; 8] = [0; 8];
+static mut CD_DEMO_SIZE: [u32; 8] = [0; 8];
+static mut CD_DEMO_COUNT: usize = 0;
+
+/// Number of `DEMO<n>.VXD` files found on the game disc at boot.
+#[inline]
+pub fn cd_demo_count() -> usize {
+    unsafe { CD_DEMO_COUNT }
+}
+
+/// `(lba, size)` of cached CD demo `i`, if present.
+#[inline]
+pub fn cd_demo_extent(i: usize) -> Option<(u32, u32)> {
+    unsafe {
+        if i < CD_DEMO_COUNT && CD_DEMO_SIZE[i] != 0 {
+            Some((CD_DEMO_LBA[i], CD_DEMO_SIZE[i]))
+        } else {
+            None
+        }
+    }
 }
 
 /// Find the song file on the disc and switch the SPU's CD input on. Call
@@ -269,13 +329,40 @@ fn find_song_files() -> [Option<File>; FILES] {
     if !reader.prepare() {
         return files;
     }
-    let mut found = [None; FILES];
+    // One root-directory pass finds both the songs and DEMO<n>.VXD.
+    let mut names = [""; FILES + 8];
+    let mut k = 0;
+    while k < FILES {
+        names[k] = SONG_NAMES[k];
+        k += 1;
+    }
+    let mut d = 0;
+    while d < 8 {
+        names[FILES + d] = CD_DEMO_NAMES[d];
+        d += 1;
+    }
+    let mut found = [None; FILES + 8];
     iso::find_in_root(
         &mut sector,
         |lba, into| read_sector(&mut reader, lba, into),
-        &SONG_NAMES,
+        &names,
         &mut found,
     );
+    let mut count = 0usize;
+    d = 0;
+    while d < 8 {
+        if let Some((lba, size)) = found[FILES + d] {
+            if size != 0 {
+                unsafe {
+                    CD_DEMO_LBA[count] = lba;
+                    CD_DEMO_SIZE[count] = size;
+                }
+                count += 1;
+            }
+        }
+        d += 1;
+    }
+    unsafe { CD_DEMO_COUNT = count };
     let mut n = 0;
     while n < FILES {
         files[n] = found[n].map(|(lba, size)| {
@@ -290,6 +377,48 @@ fn find_song_files() -> [Option<File>; FILES] {
 #[inline(never)]
 fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WORDS]) -> bool {
     reader.read_at(lba, sector)
+}
+
+/// Stop/park the scheduler and wait for the drive to be free before a CD demo
+/// data read. Ambient scheduling resumes when `enter_world` is called after
+/// the file is in memory.
+#[inline(never)]
+#[optimize(size)]
+pub fn park_for_disc_read() {
+    let now = interrupts::vblank_count();
+    let x = m();
+    x.need_disc = false;
+    x.title_ended = false;
+    x.silent_title = false;
+    x.jb.menu = false;
+    jb_stop(x, now, false);
+    if x.phase == Phase::Playing {
+        x.player.stop();
+    }
+    if x.player.is_playing() || x.player.is_stopping() {
+        x.player.stop_and_wait();
+    }
+    x.phase = if x.files.iter().any(Option::is_some) {
+        Phase::Idle
+    } else {
+        Phase::Off
+    };
+}
+
+/// The title-selected song finished naturally: consume-once event for the
+/// title attract path.
+#[inline]
+pub fn take_title_ended() -> bool {
+    let x = m();
+    let ended = x.title_ended;
+    x.title_ended = false;
+    ended
+}
+
+/// Whether the drive currently answers as the game disc (no audio CD).
+#[inline]
+pub fn disc_is_game() -> bool {
+    matches!(disc_state(), DiscState::Game) && !m().need_disc
 }
 
 /// What is in the optical drive right now, as far as the jukebox cares.
@@ -649,6 +778,8 @@ pub fn enter_title() {
     let now = interrupts::vblank_count();
     let x = m();
     x.need_disc = false;
+    x.title_ended = false;
+    x.silent_title = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -671,6 +802,8 @@ pub fn enter_world() {
     let now = interrupts::vblank_count();
     let x = m();
     x.need_disc = false;
+    x.title_ended = false;
+    x.silent_title = false;
     x.jb.menu = false;
     jb_stop(x, now, false);
     if x.phase == Phase::Off {
@@ -696,6 +829,7 @@ fn stop_song(now: u32) {
     x.player.stop();
     x.last_elapsed = 0;
     x.stall = 0;
+    x.silent_title = false;
     let d = game_delay(&mut x.rng);
     wait(now, d);
 }
@@ -717,6 +851,11 @@ fn length_ms(track: u8) -> u32 {
     }
 }
 
+/// Nominal duration of a piece in 60 Hz VBlanks.
+fn ms_to_vblanks(ms: u32) -> u32 {
+    ((ms * 60 + 999) / 1000).max(1)
+}
+
 /// True when the next song is due and the running screen should `start` it.
 #[inline]
 pub fn pick_due() -> bool {
@@ -730,13 +869,23 @@ pub fn start(title: bool) {
     let now = interrupts::vblank_count();
     let x = m();
     let track = plan::pick(x.rng.next_mixed());
+    x.title_ended = false;
     x.picked = if title { 1 } else { 2 };
+    x.silent_title = false;
     if x.volume == 0 {
         // Java asks the sound engine to play it, which plays nothing at zero
-        // volume, and the song counts as over: the delay starts again.
+        // volume. On the title, run out the chosen piece's nominal length so
+        // the title-song-end attract event still fires; in a world the song
+        // counts as over immediately and the game delay starts again.
         x.track = NO_TRACK;
-        let d = game_delay(&mut x.rng);
-        wait(now, d);
+        if title {
+            x.silent_title = true;
+            let d = ms_to_vblanks(length_ms(track as u8));
+            wait(now, d);
+        } else {
+            let d = game_delay(&mut x.rng);
+            wait(now, d);
+        }
         publish();
         return;
     }
@@ -775,6 +924,16 @@ pub fn tick() {
     x.player.poll_stop();
     let now = interrupts::vblank_count();
     jukebox_tick(x, now);
+    if x.silent_title
+        && x.phase == Phase::Waiting
+        && (now.wrapping_sub(x.until) as i32) >= 0
+    {
+        x.silent_title = false;
+        x.title_ended = true;
+        stop_song(now);
+        publish();
+        return;
+    }
     if x.phase == Phase::Off || x.phase == Phase::Idle {
         return;
     }
@@ -819,6 +978,9 @@ fn poll(now: u32) {
         x.stall = 0;
         wait(now, RETRY_VBLANKS);
     } else if event == Event::Finished || elapsed >= length {
+        if x.picked == 1 {
+            x.title_ended = true;
+        }
         stop_song(now);
     } else {
         let step = if length - elapsed <= END_WINDOW_MS {

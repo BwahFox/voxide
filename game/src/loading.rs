@@ -35,6 +35,12 @@ pub enum Kind {
     Save,
     /// A saved world is read back.
     Load,
+    /// A demo recording's clean starting snapshot is being rebuilt.
+    DemoPrep,
+    /// A recorded demo is written to the memory card.
+    DemoSave,
+    /// A CD demo is read from the game disc.
+    DemoCD,
     /// Loaded chunks are reset to their generated terrain.
     Reset,
     /// A portal into the Inferno.
@@ -333,6 +339,18 @@ fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &
             "Do NOT turn off the system",
             "or remove the Memory Card!",
         )),
+        Kind::DemoSave => Some((
+            "Saving demo to",
+            "Memory Card Slot 1...",
+            "Do NOT turn off the system",
+            "or remove the Memory Card!",
+        )),
+        Kind::DemoCD => Some((
+            "Loading world from CD...",
+            "",
+            "Do not remove the CD",
+            "from the drive!",
+        )),
         _ => None,
     }
 }
@@ -343,6 +361,9 @@ fn title(kind: Kind) -> &'static str {
         Kind::Generate => "GENERATING WORLD",
         Kind::Save => "SAVING WORLD",
         Kind::Load => "LOADING WORLD",
+        Kind::DemoPrep => "PREPARING DEMO",
+        Kind::DemoSave => "SAVING DEMO",
+        Kind::DemoCD => "LOADING DEMO",
         Kind::Reset => "RESETTING CHUNK",
         Kind::Inferno => "ENTERING THE INFERNO",
         Kind::Void => "ENTERING THE VOID",

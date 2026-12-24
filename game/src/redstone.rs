@@ -618,7 +618,10 @@ pub fn note(x: i32, y: i32, z: i32, b: u8) {
 
 #[cfg(not(test))]
 pub fn reset() {
-    unsafe { NET.clear() };
+    unsafe {
+        NET.clear();
+        WORKED = 0;
+    }
 }
 
 #[cfg(not(test))]

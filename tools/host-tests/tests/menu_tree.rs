@@ -133,6 +133,7 @@ fn the_title_tree_has_only_rows_a_title_can_do() {
                     Kind::Resume
                         | Kind::Controls
                         | Kind::SaveWorld
+                        | Kind::RecordDemo
                         | Kind::LoadWorld
                         | Kind::SaveQuit
                         | Kind::Cheats
@@ -184,14 +185,14 @@ fn each_live_setting_is_reachable_exactly_once() {
 
 #[test]
 fn pages_fit_the_panel_and_the_rows_fit_their_buttons() {
-    // Rows start at y 44 on a 16 px pitch, 14 px tall; the message line sits
+    // Rows start at y 44 on a 14 px pitch, 13 px tall; the message line sits
     // at y 168 and the panel ends at 182. A button is 252 px wide with 8 px of
     // text inset; a value is up to 12 glyphs at the right.
     for at_title in [false, true] {
         for page in tree(at_title) {
             let rows = rows(page, at_title);
             let air: i32 = rows.iter().filter(|r| r.gap).count() as i32 * 8;
-            let bottom = 44 + (rows.len() as i32 - 1) * 16 + air + 14;
+            let bottom = 44 + (rows.len() as i32 - 1) * 14 + air + 13;
             assert!(bottom <= 164, "{page:?} runs to y {bottom}");
             assert!(title_of(page, at_title).len() * 8 <= 240);
             for row in rows {
@@ -213,7 +214,11 @@ fn title_and_resume_confirm_never_become_jump_or_ascend() {
     // Title seeds the latch from the first gameplay poll. Resume starts
     // in a menu and returns to the world in the same controller poll.
     for from_title in [true, false] {
-        let mut held = from_title;
+        let mut held = if from_title {
+            latch_buttons(cross)
+        } else {
+            ButtonState::NONE
+        };
         let mut previous = if from_title { cross } else { moving };
         for poll in 0..64 {
             let sim = world_pad(cross, !from_title && poll == 0, &mut held);
@@ -233,11 +238,40 @@ fn title_and_resume_confirm_never_become_jump_or_ascend() {
 fn releasing_confirm_in_a_menu_does_not_eat_the_next_jump() {
     use psx_pad::{button, ButtonState};
     let cross = ButtonState::from_bits(button::CROSS);
-    let mut held = false;
+    let mut held = ButtonState::NONE;
     assert_eq!(world_pad(cross, true, &mut held), ButtonState::NONE);
     assert_eq!(
         world_pad(ButtonState::NONE, true, &mut held),
         ButtonState::NONE
     );
     assert_eq!(world_pad(cross, false, &mut held), cross);
+}
+
+#[test]
+fn closing_a_menu_with_circle_does_not_sneak_in_the_world() {
+    use psx_pad::{button, ButtonState};
+    let circle = ButtonState::from_bits(button::CIRCLE | button::UP);
+    let mut held = ButtonState::NONE;
+    // The chest closes on Circle; the same held press stays out of the world.
+    assert_eq!(
+        world_pad(circle, true, &mut held),
+        ButtonState::from_bits(button::UP)
+    );
+    assert_eq!(
+        world_pad(circle, false, &mut held),
+        ButtonState::from_bits(button::UP)
+    );
+    // Release clears the latch; the next Circle is a real press.
+    let up = ButtonState::from_bits(button::UP);
+    assert_eq!(world_pad(up, false, &mut held), up);
+    assert_eq!(world_pad(circle, false, &mut held), circle);
+    // Other close buttons (Start, Square) are owned by the menu too.
+    for b in [button::START, button::SQUARE] {
+        let pad = ButtonState::from_bits(b);
+        let mut held = ButtonState::NONE;
+        assert_eq!(world_pad(pad, true, &mut held), ButtonState::NONE);
+        assert_eq!(world_pad(pad, false, &mut held), ButtonState::NONE);
+        assert_eq!(world_pad(ButtonState::NONE, false, &mut held), ButtonState::NONE);
+        assert_eq!(world_pad(pad, false, &mut held), pad);
+    }
 }

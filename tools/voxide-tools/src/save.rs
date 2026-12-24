@@ -653,6 +653,15 @@ fn parse_world(payload: &[u8]) -> Result<(EditStats, Layout, u16, Option<(u8, [u
     Ok((parsed.stats, l, version, split))
 }
 
+/// Validate a standard VOXS world payload (packed v16..=v24) without a card.
+/// Returns `(version, world name, dimension, regions)`.
+pub fn validate_payload(payload: &[u8]) -> Result<(u16, String, u8, u8), String> {
+    let (stats, _l, version, _split) = parse_world(payload)?;
+    let (name, dim, regions) = payload_meta(payload);
+    let _ = stats.version;
+    Ok((version, name, dim, regions))
+}
+
 fn payload_meta(payload: &[u8]) -> (String, u8, u8) {
     let version = get_u16(payload, 4).unwrap_or(0);
     let dim = if version >= 5 { *payload.get(6).unwrap_or(&0) } else { 0 };

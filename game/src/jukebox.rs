@@ -12,13 +12,14 @@ const MODES: [&str; 3] = ["MODE: ONCE", "MODE: LOOP", "MODE: ALL"];
 
 #[inline(never)]
 #[optimize(size)]
-pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
+pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
     settle_gpu();
     music::jukebox_menu_open();
+    let recording = crate::demo_run::recording();
     let mut disc = music::disc_state();
     let mut sel = 0usize;
     let mut prev = poll_pad().buttons;
-    let mut frame = 0u32;
+    let mut ui_frame = 0u32;
     let (mut ru, mut rd) = (0u16, 0u16);
     const ROWS: usize = 11;
     let mut buf = [0u8; 24];
@@ -26,13 +27,25 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
     loop {
         sfx::tick();
         music::tick();
-        frame = frame.wrapping_add(1);
-        if frame == 1 || frame % 45 == 0 {
+        ui_frame = ui_frame.wrapping_add(1);
+        if ui_frame == 1 || ui_frame % 45 == 0 {
             disc = music::disc_state();
+        }
+        // A recording cannot resume without the game disc; close the picker so
+        // the main loop opens the recording pause with its warning.
+        if recording
+            && (matches!(disc, music::DiscState::Missing | music::DiscState::Audio(_, _))
+                || music::disc_missing())
+        {
+            sfx::blip();
+            break;
         }
         let pad = poll_pad().buttons;
         let (game_count, cd) = match disc {
             music::DiscState::Game => (TRACKS.len(), None),
+            // Audio CDs are blocked while a demo is recording: only built-in
+            // game music can be recorded in the demo side-table.
+            music::DiscState::Audio(_, _) if recording => (0, None),
             music::DiscState::Audio(first, last) => (0, Some((first, last))),
             music::DiscState::Missing => (0, None),
         };
@@ -59,6 +72,9 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
             sfx::blip();
         } else if pad.pressed_since(prev, button::TRIANGLE) {
             music::jukebox_stop();
+            if recording {
+                crate::demo_run::record_audio(frame, crate::demo::AUDIO_STOP, 0, 0);
+            }
             sfx::blip();
         } else if total > 0 && up {
             sel = if sel == 0 { total - 1 } else { sel - 1 };
@@ -69,6 +85,14 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen) {
         } else if pad.pressed_since(prev, button::CROSS) {
             let mode = unsafe { MODE };
             if sel < game_count {
+                if recording {
+                    crate::demo_run::record_audio(
+                        frame,
+                        crate::demo::AUDIO_PLAY,
+                        sel as u8,
+                        mode,
+                    );
+                }
                 music::jukebox_play(music::SRC_GAME, sel as u8, mode);
             } else if let Some((first, last)) = cd {
                 let track = first + (sel - game_count) as u8;
