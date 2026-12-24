@@ -345,3 +345,5 @@ logo and the PS1 boot intro are intentionally absent on PC.
   (`TEST_MODE_LOCK`) and restore state.
 - Do not access tcrf.net from any tool/subagent/script; it is blocked by the
   maintainer's rules. Ask the user if something is only documented there.
+- Hardware testing currently uses the lower-quality CD-R spindle; only burn or
+  test major milestones unless the user explicitly asks for the latest build.

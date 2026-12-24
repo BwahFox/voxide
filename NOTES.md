@@ -31,6 +31,14 @@ Regenerate it first:
 make pgo-order FRONTEND=$T/PSoXide-emulator/target/release/frontend
 ```
 
+## Hardware testing (temporary policy, 2026-12-23)
+
+- All hardware testing uses the lower-quality CD-R spindle for now (the first
+  burn under this policy was VoXide Deluxe 0.9.1 on a CMC Magnetics CD-R).
+- Only burn/test major milestones on hardware unless the user specifically
+  asks for the latest version. Keep the good media for real releases or when
+  the user wants it.
+
 ## Regions: abandoned
 
 The finite 128x128 multi-region experiment (`regions-poc`, the walled / looping
