@@ -3935,7 +3935,7 @@ fn main() {
                         if let Some((bx, by, bz)) = at {
                             if let Some(vi) = vehicle::spawn_boat_at(bx, by, bz, player.yaw) {
                                 if inv_take(BOAT) {
-                                    sfx::place();
+                                    sfx::splash();
                                     used = true;
                                 } else {
                                     let _ = vehicle::break_vehicle(vi);

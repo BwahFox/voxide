@@ -20,6 +20,7 @@ static mut YAW: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut VX: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut VZ: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut RIDING: i8 = -1;
+static mut WAKE_T: u16 = 0;
 
 const BOAT_ACCEL_Q8: i32 = units::cbps2_q8(900);
 const BOAT_MAX_Q8: i32 = units::cbps_q8(420);
@@ -325,6 +326,20 @@ fn step_boat(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
         if is_water(get_block_i32(nbx, nwy, nbz)) && nbx >= 0 && nbz >= 0 {
             X[i] = nx;
             Z[i] = nz;
+            if ridden && (VX[i] != 0 || VZ[i] != 0) {
+                WAKE_T = WAKE_T.wrapping_add(1);
+                if WAKE_T & 7 == 0 {
+                    crate::spawn_particles(
+                        X[i] - ((VX[i] >> 8) * 3),
+                        Y[i] + 4,
+                        Z[i] - ((VZ[i] >> 8) * 3),
+                        (190, 220, 240),
+                        2,
+                        WAKE_T as u32,
+                        10,
+                    );
+                }
+            }
         } else {
             VX[i] = 0;
             VZ[i] = 0;

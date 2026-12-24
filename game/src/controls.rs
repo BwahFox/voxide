@@ -122,7 +122,7 @@ const WORLD: [Row; 13] = [
     ("O", PS_CIRCLE, "HOLD TO SNEAK"),
     ("L3", NONE, "SPRINT. OR PUSH FORWARD TWICE"),
     ("R2", NONE, "HOLD TO MINE. TAP TO HIT"),
-    ("L2", NONE, "USE, PLACE, OPEN, EAT"),
+    ("L2", NONE, "USE, PLACE, OPEN, EAT, RIDE"),
     ("L1R1", NONE, "PICK THE HOTBAR SLOT"),
     ("L1+R1", NONE, "SWAP HANDS"),
     ("[]", PS_SQUARE, "CRAFTING"),
