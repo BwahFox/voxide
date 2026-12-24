@@ -321,7 +321,7 @@ def facing_axis(facing):
     return [(4, 0, 1), (0, 1, 0), (5, 0, -1), (1, -1, 0)][facing & 3]
 
 
-def add_box(parts, x0, y0, z0, x1, y1, z1, color, face_dir=None, kind=None, role="solid"):
+def add_box(parts, x0, y0, z0, x1, y1, z1, color, face_dir=None, kind=None, role="solid", uv=None):
     if x1 < x0:
         x0, x1 = x1, x0
     if y1 < y0:
@@ -331,6 +331,7 @@ def add_box(parts, x0, y0, z0, x1, y1, z1, color, face_dir=None, kind=None, role
     parts.append({
         "x0": x0, "y0": y0, "z0": z0, "x1": x1, "y1": y1, "z1": z1,
         "color": color, "face_dir": face_dir, "kind": kind, "role": role,
+        "uv": uv,
     })
 
 
@@ -354,13 +355,12 @@ def s1024(v, size):
 
 
 QUAD_SNOUT = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 0x80)
-QUAD_PIG = [QUAD_SNOUT, mp(3412, 0, 165, 165, 660, 760, (0, 0, 0), 0x80)]
+QUAD_PIG = []
 QUAD_COW = [
-    QUAD_SNOUT,
     mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
     mp(2250, 581, 150, 131, 910, 1030, (224, 214, 190), 0),
 ]
-QUAD_SHEEP = [QUAD_SNOUT, mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0)]
+QUAD_SHEEP = [mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0)]
 QUAD_WOLF = [
     QUAD_SNOUT,
     mp(2250, -413, 187, 169, 1000, 1140, (0, 0, 0), 68),
@@ -376,27 +376,36 @@ CHICKEN_PARTS = [
 
 
 def add_facing_box(parts, x, z, fx, fz, fwd, side, hf, hs, y0, y1, color,
-                   role="solid", face_dir=None, kind=None):
+                   role="solid", face_dir=None, kind=None, uv=None):
     px = x + fx * fwd - fz * side
     pz = z + fz * fwd + fx * side
     ax, az = abs(fx), abs(fz)
     hx = ax * hf + az * hs
     hz = az * hf + ax * hs
     add_box(parts, px - hx, y0, pz - hz, px + hx, y1, pz + hz, color,
-            face_dir=face_dir, kind=kind, role=role)
+            face_dir=face_dir, kind=kind, role=role, uv=uv)
 
 
-def emit_mob_parts(parts, x, z, fx, fz, hw, h, y_shift, table, base, kind=None):
+def emit_mob_parts(parts, x, z, fx, fz, fdir, hw, h, y_shift, table, base, kind=None):
     for fwd, side, hf, hs, y0, y1, rgb, pct in table:
         textured = bool(pct & 0x80)
         col = scale_rgb(base, pct & 0x7F, 100) if pct else rgb
-        add_facing_box(
-            parts, x, z, fx, fz,
-            s1024(fwd, hw), s1024(side, hw), s1024(hf, hw), s1024(hs, hw),
-            y_shift + s1024(y0, h), y_shift + s1024(y1, h),
-            base if textured else col,
-            role="body" if textured else "solid", kind=kind if textured else None,
-        )
+        if textured:
+            # Snout face shows the muzzle region of the species' face tile.
+            uv = {COW: (3, 9, 13, 16), WOLF: (5, 9, 11, 15)}.get(kind, (4, 8, 12, 14))
+            add_facing_box(
+                parts, x, z, fx, fz,
+                s1024(fwd, hw), s1024(side, hw), s1024(hf, hw), s1024(hs, hw),
+                y_shift + s1024(y0, h), y_shift + s1024(y1, h),
+                base, role="head", face_dir=fdir, kind=kind, uv=uv,
+            )
+        else:
+            add_facing_box(
+                parts, x, z, fx, fz,
+                s1024(fwd, hw), s1024(side, hw), s1024(hf, hw), s1024(hs, hw),
+                y_shift + s1024(y0, h), y_shift + s1024(y1, h),
+                col,
+            )
 
 
 def mob_parts(kind, walk, facing, sit=False):
@@ -475,7 +484,7 @@ def mob_parts(kind, walk, facing, sit=False):
         add_facing_box(parts, x, z, fx, fz, hf + hh * 4 // 5, 0, hh, hh,
                        hy0, hy0 + h * 2 // 5, base,
                        role="head", face_dir=fdir, kind=kind)
-        emit_mob_parts(parts, x, z, fx, fz, hw, h, 0, CHICKEN_PARTS, base, kind)
+        emit_mob_parts(parts, x, z, fx, fz, fdir, hw, h, 0, CHICKEN_PARTS, base, kind)
     elif kind == SPIDER:
         body_col = (44, 36, 42)
         leg_col = (30, 26, 30)
@@ -550,7 +559,7 @@ def mob_parts(kind, walk, facing, sit=False):
         add_facing_box(parts, x, z, fx, fz, head_fwd, 0, hh, hh,
                        hy0, hy1, base, role="head", face_dir=fdir, kind=kind)
         table = {COW: QUAD_COW, SHEEP: QUAD_SHEEP, WOLF: QUAD_WOLF}.get(kind, QUAD_PIG)
-        emit_mob_parts(parts, x, z, fx, fz, hw, h,
+        emit_mob_parts(parts, x, z, fx, fz, fdir, hw, h,
                        -(h // 4) if sitting else 0, table, base, kind)
     return parts
 
@@ -806,15 +815,16 @@ class Viewer:
 
         # Directional face shading matches the game's face_tint ordering.
         light = shade
-        n = 16
-        for iy in range(n):
-            for ix in range(n):
-                c = texel(ix, iy)
+        us, vs, ue, ve = p.get("uv") or (0, 0, 16, 16)
+        nw, nh = max(1, ue - us), max(1, ve - vs)
+        for iy in range(nh):
+            for ix in range(nw):
+                c = texel(us + ix, vs + iy)
                 col = (max(0, min(255, int(c[0] * light))),
                        max(0, min(255, int(c[1] * light))),
                        max(0, min(255, int(c[2] * light))))
-                u0, u1 = ix / n, (ix + 1) / n
-                v0, v1 = iy / n, (iy + 1) / n
+                u0, u1 = ix / nw, (ix + 1) / nw
+                v0, v1 = iy / nh, (iy + 1) / nh
                 pts = [bil(u0, v0), bil(u1, v0), bil(u1, v1), bil(u0, v1)]
                 proj = [project(q) for q in pts]
                 if any(q is None for q in proj):

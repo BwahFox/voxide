@@ -8727,13 +8727,13 @@ fn mob_body_textured(_kind: u8) -> bool {
 }
 
 // Textured mob-head front faces (one per live mob; matches mob cap).
-static mut HEAD_QUADS: [[QuadTexturedMaterial; 8]; RENDER_ARENAS] =
-    [[EMPTY_QUAD; 8], [EMPTY_QUAD; 8]];
+static mut HEAD_QUADS: [[QuadTexturedMaterial; 16]; RENDER_ARENAS] =
+    [[EMPTY_QUAD; 16], [EMPTY_QUAD; 16]];
 static mut HEAD_N: usize = 0;
 
 // Textured mob-body faces (up to 4 visible faces x 8 mobs).
-static mut BODY_QUADS: [[QuadTexturedMaterial; 32]; RENDER_ARENAS] =
-    [[EMPTY_QUAD; 32], [EMPTY_QUAD; 32]];
+static mut BODY_QUADS: [[QuadTexturedMaterial; 24]; RENDER_ARENAS] =
+    [[EMPTY_QUAD; 24], [EMPTY_QUAD; 24]];
 static mut BODY_N: usize = 0;
 
 /// Textured box for a mob BODY: every visible face wears the shared T_HIDE
@@ -8765,7 +8765,7 @@ fn emit_body_box(
             4 => cam.z > z1 - 8,
             _ => cam.z < z0 + 8,
         };
-        if facing && unsafe { BODY_N } < 32 {
+        if facing && unsafe { BODY_N } < 24 {
             let verts = match dir {
                 0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
                 1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
@@ -8812,9 +8812,16 @@ fn emit_body_box(
 
 /// emit_box, except the +Z (front) face wears the mob's FACE tile -- the face
 /// is what makes a Minecraft mob read as itself. Other five faces stay flat.
+/// Pack a 16x16 face-tile UV crop into one argument (keeps the render stack small).
+const fn uv4(u0: u8, v0: u8, u1: u8, v1: u8) -> u32 {
+    u0 as u32 | (v0 as u32) << 8 | (u1 as u32) << 16 | (v1 as u32) << 24
+}
+
 /// Head box with the textured face on an arbitrary side. `dir` is a face index
 /// (0 +X, 1 -X, 4 +Z, 5 -Z); the remaining five sides draw flat.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
 fn emit_head_box_dir(
     cam: &Camera,
     x0: i32,
@@ -8826,8 +8833,11 @@ fn emit_head_box_dir(
     base: (u8, u8, u8),
     tile: u8,
     dir: usize,
+    uv: u32,
     count: &mut usize,
 ) {
+    let (u0, v0) = (uv as u8, (uv >> 8) as u8);
+    let (u1, v1) = ((uv >> 16) as u8, (uv >> 24) as u8);
     // Only bother with the sticker when that side actually faces the camera.
     let facing = match dir {
         0 => cam.x > x1 - 8,
@@ -8835,7 +8845,7 @@ fn emit_head_box_dir(
         4 => cam.z > z1 - 8,
         _ => cam.z < z0 + 8,
     };
-    if facing && unsafe { HEAD_N } < 8 {
+    if facing && unsafe { HEAD_N } < 16 {
         let verts = match dir {
             0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
             1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
@@ -8859,7 +8869,7 @@ fn emit_head_box_dir(
                         (p[2].x, p[2].y),
                         (p[3].x, p[3].y),
                     ],
-                    [(0, 0), (16, 0), (0, 16), (16, 16)],
+                    [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
                     mat,
                 );
                 unsafe {
@@ -9014,17 +9024,12 @@ const fn mp(
 }
 
 const QUAD_SNOUT: MobPart = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 0x80);
-const QUAD_PIG: [MobPart; 2] = [
-    QUAD_SNOUT,
-    mp(3412, 0, 165, 165, 660, 760, (0, 0, 0), 0x80),
-];
-const QUAD_COW: [MobPart; 3] = [
-    QUAD_SNOUT,
+const QUAD_PIG: [MobPart; 0] = [];
+const QUAD_COW: [MobPart; 2] = [
     mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
     mp(2250, 581, 150, 131, 910, 1030, (224, 214, 190), 0),
 ];
-const QUAD_SHEEP: [MobPart; 2] = [
-    QUAD_SNOUT,
+const QUAD_SHEEP: [MobPart; 1] = [
     mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0),
 ];
 const QUAD_WOLF: [MobPart; 4] = [
@@ -9154,6 +9159,8 @@ fn emit_mob_parts(
     parts: &[MobPart],
     base: (u8, u8, u8),
     face: u8,
+    fdir: usize,
+    uv: u32,
     flash: bool,
     count: &mut usize,
 ) {
@@ -9167,9 +9174,13 @@ fn emit_mob_parts(
         let y0 = y_shift + ((p.y0 as i32 * h + 512) >> 10);
         let y1 = y_shift + ((p.y1 as i32 * h + 512) >> 10);
         if p.pct & 0x80 != 0 {
-            emit_facing_body(
-                cam, x, z, fx, fz, fwd, side, hf, hs, y0, y1,
-                base, face, flash, count,
+            // The snout face shows the muzzle part of the species' face tile;
+            // its other sides are flat base colour like a head.
+            let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+            let (hx, hz) = facing_span(fx, fz, hf, hs);
+            emit_head_box_dir(
+                cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz,
+                base, face, fdir, uv, count,
             );
         } else {
             let col = if p.pct != 0 {
@@ -9185,6 +9196,7 @@ fn emit_mob_parts(
     }
 }
 
+#[inline(never)]
 #[optimize(size)]
 fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
     let (hw, h) = mob::dims(m.kind);
@@ -9410,7 +9422,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         );
         emit_mob_parts(
             cam, x, z, fx, fz, hw, h, 0,
-            &CHICKEN_PARTS, base, face, flash, count,
+            &CHICKEN_PARTS, base, face, fdir, uv4(0, 0, 16, 16), flash, count,
         );
     } else if m.kind == mob::SPIDER {
         // Two body segments and eight splayed legs.
@@ -9548,10 +9560,15 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             mob::WOLF => &QUAD_WOLF,
             _ => &QUAD_PIG,
         };
+        let uv = match m.kind {
+            mob::COW => uv4(3, 9, 13, 16),
+            mob::WOLF => uv4(5, 9, 11, 15),
+            _ => uv4(4, 8, 12, 14),
+        };
         emit_mob_parts(
             cam, x, z, fx, fz, hw, h,
             if sitting { -h / 4 } else { 0 },
-            parts, base, face, flash, count,
+            parts, base, face, fdir, uv, flash, count,
         );
     }
 }
@@ -9578,7 +9595,7 @@ fn emit_face_box(
         emit_box(cam, x0, y0, z0, x1, y1, z1, base, count);
         return;
     }
-    emit_head_box_dir(cam, x0, y0, z0, x1, y1, z1, base, tile, dir, count);
+    emit_head_box_dir(cam, x0, y0, z0, x1, y1, z1, base, tile, dir, uv4(0, 0, 16, 16), count);
 }
 
 /// An arrow in flight: a shaft along its velocity with a grey head, a thin
