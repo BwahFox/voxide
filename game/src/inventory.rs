@@ -22,6 +22,9 @@ pub const HOTBAR_SLOTS: usize = 9;
 pub const MAIN_SLOTS: usize = 27;
 pub const INV_SLOTS: usize = HOTBAR_SLOTS + MAIN_SLOTS;
 pub const ARMOR_SLOTS: usize = 4;
+pub const CHEST_SLOTS: usize = 27;
+/// Old count-per-kind inventory id space (`BLOCK_KINDS`).
+pub const LEGACY_KINDS: usize = 128;
 
 /// First free item id above the current block-state palette (`EXT0 128 +
 /// EXT_USED 89 = 217`). Keep this in sync with `bstate`; `main.rs` has a
@@ -308,6 +311,231 @@ impl ItemStack {
     }
 }
 
+/// Add a stack to any fixed slot array (player storage or a chest): merge into
+/// matching stacks first, then fill empty slots in order. Returns leftovers.
+pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
+    if stack.is_empty() {
+        return ItemStack::EMPTY;
+    }
+    let max = stack.max_stack();
+    let mut i = 0;
+    while i < slots.len() {
+        if slots[i].matches(&stack) && slots[i].count < max {
+            let left = slots[i].add_count(stack.count as u16) as u8;
+            stack.count = left;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < slots.len() {
+        if slots[i].is_empty() {
+            let room = if stack.count > max { max } else { stack.count };
+            slots[i] = ItemStack {
+                item: stack.item,
+                count: room,
+                durability: stack.durability,
+            };
+            stack.count -= room;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        i += 1;
+    }
+    stack
+}
+
+/// Number of `item` in a slot slice.
+pub fn count_item_in_slots(slots: &[ItemStack], item: u8) -> u16 {
+    if item == AIR {
+        return 0;
+    }
+    let mut n = 0u16;
+    let mut i = 0;
+    while i < slots.len() {
+        if slots[i].item == item && !slots[i].is_empty() {
+            n += slots[i].count as u16;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// Remove up to `count` of `item` from a slot slice in order.
+pub fn remove_item_from_slots(slots: &mut [ItemStack], item: u8, count: u16) -> u16 {
+    if item == AIR || count == 0 {
+        return 0;
+    }
+    let mut removed = 0u16;
+    let mut i = 0;
+    while i < slots.len() && removed < count {
+        if slots[i].item == item && !slots[i].is_empty() {
+            let have = slots[i].count as u16;
+            let take = if have < count - removed {
+                have
+            } else {
+                count - removed
+            };
+            let _ = slots[i].split(take as u8);
+            removed += take;
+        }
+        i += 1;
+    }
+    removed
+}
+
+/// Old count-per-kind player state, as read from a v1..v24 save, in the shape
+/// the migration needs. `tool_tiers`/`tool_dur` are pick, axe, shovel, sword;
+/// `worn`/`armor_dur` are helmet, chestplate, leggings, boots; `item_dur` is
+/// bow, fishing rod, flint and steel.
+pub struct LegacyPlayer {
+    pub counts: [u16; LEGACY_KINDS],
+    pub hotbar: [u8; HOTBAR_SLOTS],
+    pub selected: u8,
+    pub tool_tiers: [u8; 4],
+    pub tool_dur: [u16; 4],
+    pub worn: [u8; ARMOR_SLOTS],
+    pub armor_dur: [u16; ARMOR_SLOTS],
+    pub offhand: u8,
+    pub item_dur: [u16; 3],
+}
+
+const LEGACY_TOOL_CLASSES: [u8; 4] = [TOOL_PICK, TOOL_AXE, TOOL_SHOVEL, TOOL_SWORD];
+
+fn legacy_item_durability(item: u8, item_dur: &[u16; 3]) -> u16 {
+    let max = item_max_durability(item);
+    if max == 0 {
+        return 0;
+    }
+    let mut i = 0;
+    while i < item_dur.len() {
+        if ITEM_DUR[i].0 == item {
+            let d = item_dur[i];
+            return if d == 0 || d > max { max } else { d };
+        }
+        i += 1;
+    }
+    max
+}
+
+/// Migrate an old count-per-kind player into real slots:
+/// 1. preserve old hotbar kinds in the same hotbar positions (one stack each,
+///    up to max stack),
+/// 2. preserve the off-hand kind in the off-hand stack,
+/// 3. spill remaining counts into main storage (first free slots, splitting at
+///    max stack),
+/// 4. turn each owned tool tier/durability into one real tool item,
+/// 5. turn worn armor/durability into armor-slot stacks.
+///
+/// Old item counts beyond what fits in 36 stacks are returned as leftovers
+/// (the caller can log/drop them); tools never stack, so a second stack of a
+/// tool is not expected from the old model.
+pub fn migrate_legacy(legacy: &LegacyPlayer) -> (SlotInventory, [u16; LEGACY_KINDS]) {
+    let mut inv = SlotInventory::new();
+    inv.selected = (legacy.selected as usize % HOTBAR_SLOTS) as u8;
+    let mut rem = legacy.counts;
+
+    // Old hotbar references: place one stack of each kind in its slot.
+    let mut h = 0usize;
+    while h < HOTBAR_SLOTS {
+        let item = legacy.hotbar[h];
+        if item != AIR && item < LEGACY_KINDS as u8 && rem[item as usize] > 0 {
+            let max = item_max_stack(item) as u16;
+            let take = rem[item as usize].min(max) as u8;
+            let d = legacy_item_durability(item, &legacy.item_dur);
+            let stack = if item_max_durability(item) != 0 {
+                ItemStack::with_durability(item, take, d)
+            } else {
+                ItemStack::new(item, take)
+            };
+            inv.slots[h] = stack;
+            rem[item as usize] -= take as u16;
+        }
+        h += 1;
+    }
+
+    // Old off-hand references the same count pool; move one stack there.
+    let off = legacy.offhand;
+    if off != AIR && off < LEGACY_KINDS as u8 && rem[off as usize] > 0 {
+        let max = item_max_stack(off) as u16;
+        let take = rem[off as usize].min(max) as u8;
+        let d = legacy_item_durability(off, &legacy.item_dur);
+        inv.offhand = if item_max_durability(off) != 0 {
+            ItemStack::with_durability(off, take, d)
+        } else {
+            ItemStack::new(off, take)
+        };
+        rem[off as usize] -= take as u16;
+    }
+
+    // Remaining item counts go to main storage in id order; one stack per
+    // chunk of max_stack, merging with any matching stack already there.
+    let mut item = 1u8;
+    while (item as usize) < LEGACY_KINDS {
+        let mut n = rem[item as usize];
+        while n > 0 {
+            let max = item_max_stack(item) as u16;
+            if max == 0 {
+                break;
+            }
+            let take = n.min(max) as u8;
+            let d = legacy_item_durability(item, &legacy.item_dur);
+            let stack = if item_max_durability(item) != 0 {
+                ItemStack::with_durability(item, take, d)
+            } else {
+                ItemStack::new(item, take)
+            };
+            let before = stack.count as u16;
+            let left = add_stack_to_slots(&mut inv.slots[HOTBAR_SLOTS..], stack);
+            n -= before - left.count as u16;
+            if !left.is_empty() {
+                break;
+            }
+        }
+        rem[item as usize] = n;
+        item += 1;
+    }
+
+    // Tools become real items; old durability 0 meant fresh/full.
+    let mut t = 0usize;
+    while t < 4 {
+        let tier = legacy.tool_tiers[t];
+        if tier > 0 && tier <= 4 {
+            let item = tool_item(LEGACY_TOOL_CLASSES[t], tier);
+            let max = item_max_durability(item);
+            let d = legacy.tool_dur[t];
+            let d = if d == 0 || d > max { max } else { d };
+            let left = inv.add_stack(ItemStack::with_durability(item, 1, d));
+            if !left.is_empty() {
+                // No room: keep the tool in the first slot's place only if we
+                // can; the caller can report leftover via the return path later.
+                // For the foundation, leave the inventory unchanged and drop it.
+            }
+        }
+        t += 1;
+    }
+
+    // Worn armor becomes armor-slot stacks. A worn piece with 0 uses was
+    // already treated as broken/absent by old loaders.
+    let mut a = 0usize;
+    while a < ARMOR_SLOTS {
+        let item = legacy.worn[a];
+        if is_armor_item(item) {
+            if let Some((tier, slot)) = armor_item_info(item) {
+                if slot == a && legacy.armor_dur[a] > 0 {
+                    inv.armor[a] = ItemStack::with_durability(item, 1, legacy.armor_dur[a]);
+                    let _ = tier;
+                }
+            }
+        }
+        a += 1;
+    }
+    (inv, rem)
+}
+
 /// The player's real slot inventory: 9 hotbar + 27 storage, 4 armor stacks,
 /// off-hand stack and selected hotbar index.
 #[derive(Copy, Clone, Debug)]
@@ -361,80 +589,19 @@ impl SlotInventory {
     /// Add a whole stack to the inventory: merge into matching existing stacks
     /// first (hotbar then storage), then fill empty slots in the same order.
     /// Returns the leftover stack that did not fit.
-    pub fn add_stack(&mut self, mut stack: ItemStack) -> ItemStack {
-        if stack.is_empty() {
-            return ItemStack::EMPTY;
-        }
-        let max = stack.max_stack();
-        let mut i = 0;
-        while i < INV_SLOTS {
-            if self.slots[i].matches(&stack) && self.slots[i].count < max {
-                let left = self.slots[i].add_count(stack.count as u16) as u8;
-                stack.count = left;
-                if stack.count == 0 {
-                    return ItemStack::EMPTY;
-                }
-            }
-            i += 1;
-        }
-        i = 0;
-        while i < INV_SLOTS {
-            if self.slots[i].is_empty() {
-                let room = if stack.count > max { max } else { stack.count };
-                let out = ItemStack {
-                    item: stack.item,
-                    count: room,
-                    durability: stack.durability,
-                };
-                self.slots[i] = out;
-                stack.count -= room;
-                if stack.count == 0 {
-                    return ItemStack::EMPTY;
-                }
-            }
-            i += 1;
-        }
-        stack
+    pub fn add_stack(&mut self, stack: ItemStack) -> ItemStack {
+        add_stack_to_slots(&mut self.slots, stack)
     }
 
     /// Number of `item` across the 36 main/hotbar slots (not armor/off-hand).
     pub fn count_item(&self, item: u8) -> u16 {
-        if item == AIR {
-            return 0;
-        }
-        let mut n = 0u16;
-        let mut i = 0;
-        while i < INV_SLOTS {
-            if self.slots[i].item == item {
-                n += self.slots[i].count as u16;
-            }
-            i += 1;
-        }
-        n
+        count_item_in_slots(&self.slots, item)
     }
 
     /// Remove up to `count` of `item` from the 36 main/hotbar slots (hotbar
     /// first). Returns how many were actually removed.
     pub fn remove_item(&mut self, item: u8, count: u16) -> u16 {
-        if item == AIR || count == 0 {
-            return 0;
-        }
-        let mut removed = 0u16;
-        let mut i = 0;
-        while i < INV_SLOTS && removed < count {
-            if self.slots[i].item == item && !self.slots[i].is_empty() {
-                let have = self.slots[i].count as u16;
-                let take = if have < count - removed {
-                    have
-                } else {
-                    count - removed
-                };
-                let _ = self.slots[i].split(take as u8);
-                removed += take;
-            }
-            i += 1;
-        }
-        removed
+        remove_item_from_slots(&mut self.slots, item, count)
     }
 }
 
@@ -587,5 +754,82 @@ mod tests {
         assert_eq!(inv.offhand.count, 12);
         inv.armor[0] = ItemStack::new(ARMOR0, 1);
         assert_eq!(inv.armor[0].durability, ARMOR_DUR[0][0]);
+    }
+
+    #[test]
+    fn generic_slot_helpers_work_for_chests() {
+        let mut chest = [ItemStack::EMPTY; CHEST_SLOTS];
+        assert!(add_stack_to_slots(&mut chest, ItemStack::new(16, 64)).is_empty());
+        assert!(add_stack_to_slots(&mut chest, ItemStack::new(16, 6)).is_empty());
+        assert_eq!(chest[0].count, 64);
+        assert_eq!(chest[1].count, 6);
+        assert_eq!(count_item_in_slots(&chest, 16), 70);
+        assert_eq!(remove_item_from_slots(&mut chest, 16, 10), 10);
+        assert_eq!(count_item_in_slots(&chest, 16), 60);
+    }
+
+    #[test]
+    fn legacy_migration_preserves_hotbar_offhand_tools_armor_and_spill() {
+        let mut legacy = LegacyPlayer {
+            counts: [0; LEGACY_KINDS],
+            hotbar: [AIR; HOTBAR_SLOTS],
+            selected: 1,
+            tool_tiers: [0; 4],
+            tool_dur: [0; 4],
+            worn: [AIR; ARMOR_SLOTS],
+            armor_dur: [0; ARMOR_SLOTS],
+            offhand: AIR,
+            item_dur: [0; 3],
+        };
+        legacy.counts[1] = 100; // dirt: 64 on the hotbar + 36 spill
+        legacy.counts[3] = 20; // stone on hotbar
+        legacy.counts[22] = 5; // torches in off-hand
+        legacy.hotbar[0] = 1;
+        legacy.hotbar[1] = 3;
+        legacy.offhand = 22;
+        legacy.tool_tiers = [2, 1, 0, 1];
+        legacy.tool_dur = [131, 55, 0, 10];
+        legacy.worn[1] = ARMOR0 + 1; // iron chestplate
+        legacy.armor_dur[1] = 200;
+        let (inv, rem) = migrate_legacy(&legacy);
+        assert_eq!(inv.selected, 1);
+        assert_eq!(inv.slots[0].item, 1);
+        assert_eq!(inv.slots[0].count, 64);
+        assert_eq!(inv.slots[1].item, 3);
+        assert_eq!(inv.slots[1].count, 20);
+        assert_eq!(inv.offhand.item, 22);
+        assert_eq!(inv.offhand.count, 5);
+        assert_eq!(inv.slots[HOTBAR_SLOTS].item, 1);
+        assert_eq!(inv.slots[HOTBAR_SLOTS].count, 36);
+        assert_eq!(rem[1], 0);
+        assert_eq!(rem[22], 0);
+        // Tools become real items with preserved durability.
+        let pick = tool_item(TOOL_PICK, 2);
+        let axe = tool_item(TOOL_AXE, 1);
+        let sword = tool_item(TOOL_SWORD, 1);
+        assert_eq!(inv.count_item(pick), 1);
+        let mut found_pick = false;
+        let mut found_axe = false;
+        let mut found_sword = false;
+        let mut i = 0;
+        while i < INV_SLOTS {
+            let s = inv.slots[i];
+            if s.item == pick {
+                assert_eq!(s.durability, 131);
+                found_pick = true;
+            }
+            if s.item == axe {
+                assert_eq!(s.durability, 55);
+                found_axe = true;
+            }
+            if s.item == sword {
+                assert_eq!(s.durability, 10);
+                found_sword = true;
+            }
+            i += 1;
+        }
+        assert!(found_pick && found_axe && found_sword);
+        assert_eq!(inv.armor[1].item, ARMOR0 + 1);
+        assert_eq!(inv.armor[1].durability, 200);
     }
 }

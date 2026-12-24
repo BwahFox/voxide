@@ -8,8 +8,10 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
 
 - Phase 1 started: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
   provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
-  durability metadata, merge/split/remove helpers and 4-byte save-record form.
-  Not yet wired into gameplay, UI or the save format.
+  durability metadata, merge/split/remove helpers, a generic fixed-slot helper
+  for chests, 4-byte save-record form and a pure old-counts/tools/armor/off-hand
+  migration helper with tests. Not yet wired into gameplay, UI or the save
+  format.
 
 ## Why
 
