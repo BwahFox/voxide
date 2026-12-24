@@ -8,8 +8,8 @@
 //!   SQUARE    take half the stack, then place one
 //!   TRIANGLE  quick move: send the stack under the cursor to its other
 //!             side without picking it up (output slot: craft them all)
-//!   CIRCLE    put the stack in hand back, or close the screen when the
-//!             hand is empty
+//!   CIRCLE    drop the stack in hand into the world, or close the screen
+//!             when the hand is empty
 //!
 //! One table, `decide`, says what a button does for the slot under the
 //! cursor. The input code runs the answer and the prompt bar at the bottom of
@@ -92,8 +92,8 @@ pub enum Act {
     Craft,
     /// Craft until the cells run out.
     CraftAll,
-    /// Put the stack in hand back where it came from.
-    Back,
+    /// Drop the stack in hand into the world.
+    Drop,
     /// Close the screen.
     Close,
 }
@@ -118,7 +118,7 @@ pub struct Spot {
 #[cfg_attr(not(test), optimize(size))]
 pub fn decide(s: Spot, b: Btn) -> Act {
     if b == Btn::Circle {
-        return if s.holding { Act::Back } else { Act::Close };
+        return if s.holding { Act::Drop } else { Act::Close };
     }
     let (x, sq, tri) = (b == Btn::Cross, b == Btn::Square, b == Btn::Triangle);
     // The common shape of a slot that holds a stack you can lift and drop on.
@@ -243,7 +243,7 @@ pub fn label(a: Act) -> &'static str {
         Act::ToFurnace => "TO FURNACE",
         Act::Craft => "CRAFT",
         Act::CraftAll => "CRAFT ALL",
-        Act::Back => "BACK",
+        Act::Drop => "DROP",
         Act::Close => "CLOSE",
     }
 }
@@ -303,14 +303,14 @@ mod tests {
     }
 
     #[test]
-    fn circle_puts_back_when_holding_and_closes_otherwise() {
+    fn circle_drops_when_holding_and_closes_otherwise() {
         all(|s, b| {
             if b == Btn::Circle {
-                assert_eq!(decide(s, b), if s.holding { Act::Back } else { Act::Close });
+                assert_eq!(decide(s, b), if s.holding { Act::Drop } else { Act::Close });
             } else {
-                // Back and Close live on CIRCLE and nowhere else.
+                // Drop and Close live on CIRCLE and nowhere else.
                 assert!(
-                    !matches!(decide(s, b), Act::Back | Act::Close),
+                    !matches!(decide(s, b), Act::Drop | Act::Close),
                     "{s:?} {b:?}"
                 );
             }
@@ -454,7 +454,7 @@ mod tests {
         };
         assert_eq!(decide(theirs, Btn::Triangle), Act::ToPack);
         // Holding a stack from your own pane: it can go to the chest, and
-        // dropping it on your own pane does nothing (CIRCLE puts it back).
+        // dropping it on your own pane does nothing (CIRCLE drops it).
         mine.holding = true;
         assert_eq!(decide(mine, Btn::Cross), Act::None);
         let mut chest = Spot {
@@ -538,7 +538,7 @@ mod tests {
         });
         assert!(16 + widest <= 304, "{widest}");
         // CIRCLE's two labels leave the second line room for the page buttons.
-        assert!(label(Act::Back).len() <= 5 && label(Act::Close).len() <= 5);
+        assert!(label(Act::Drop).len() <= 5 && label(Act::Close).len() <= 5);
     }
 
     #[test]

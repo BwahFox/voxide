@@ -195,8 +195,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   Square takes half, or places one when carrying a stack; Triangle
   quick-moves the stack under the cursor (hotbar <-> storage, chest <-> pack,
   furnace output to pack, armor off, grid cell to pack, crafts all on the
-  result slot); Circle puts the stack in hand back or closes the screen when
-  empty. L3 sorts the hotbar by name
+  result slot); Circle drops the stack in hand into the world or closes the
+  screen when empty. L3 sorts the hotbar by name
 - Tools are real inventory items with durability on each stack: crafting a
   replacement keeps the old tool in your pack/hotbar, and the tool you are
   holding decides mining speed/attack damage. The off-hand holds a real stack
@@ -261,6 +261,11 @@ tool works at bare-hand pace, and only a pickaxe of the right tier yields ore.
 Old tools stay in your inventory instead of being replaced. The off-hand holds a
 real stack: L1+R1 swaps hands, an off-hand torch lights the area, and while
 holding a tool L2 places the off-hand block/torch without switching slots.
+Death keeps your inventory, hotbar and off-hand; worn armor is taken off into
+the pack, and any piece that does not fit is dropped at the death spot. Any
+item that would enter a full pack (crafting output, picked-up ground item,
+furnace quick-take, broken chest contents, armor taken off) is dropped on the
+ground instead of vanishing.
 
 Holding up or down in any menu autorepeats after a beat.
 
@@ -556,6 +561,6 @@ disc-aware jukebox; saves now use format v20 (older saves still load).
 title splashes with a travelling wave; title music starts immediately; the
 first world piece waits the standard 10–20 minutes; saved edits that match
 regenerated terrain are pruned when chunks reload; fluids no longer overwrite
-solid blocks sideways; stick deadzones can reach 60 for older controllers.
+solid blocks sideways; both stick deadzones default to 60 for older controllers.
 
 See the [changelog](CHANGELOG.md) for the full history.

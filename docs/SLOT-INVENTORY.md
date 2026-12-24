@@ -173,7 +173,9 @@ Minecraft-like fallback behavior:
 - Off-hand placement consumes from the off-hand stack and uses the existing
   placement/refusal rules.
 - L1+R1 swaps the selected main-hand stack with the off-hand stack.
-- Death keeps inventory/armor/off-hand as today unless deliberately changed.
+- Death keeps inventory/off-hand as today; worn armor is taken off into the
+  pack, and any armor piece that is no longer worn because the pack is full is
+  dropped at the death spot instead of staying equipped.
 - Decide and test whether shields/other off-hand items exist (likely not in
   Alpha/Deluxe; fallback primarily for torches/blocks and generic usable
   items).
@@ -325,11 +327,12 @@ tables, not the underlying inventory mechanics. Before changing playback:
       old hotbar and up-to-36-slot storage; overflow is dropped because the old
       count pool could hold every kind at once. Survival count pools migrate to
       36 slots deterministically (hotbar first, then ascending item id).
-- [ ] A full legacy count-based inventory-screen playback path for pre-v25
-      demos is intentionally not carried (RAM/code budget); old demos that
-      opened that screen may replay differently. Re-record/refresh the attract
-      pack on the slot UI in 0.13, and document this limitation for card demos
-      in release/README notes.
+- [x] Legacy pre-v25 demo playback path: `game/src/legacy.rs` is activated
+      only while loading a v23/v24 demo snapshot. It restores the old
+      count-per-kind inventory, global tool tiers, armor/off-hand/weapon stats
+      and the old tabbed inventory screen input/draw rules, so old attract/card
+      demos (including Sun Pyramid) replay their recorded actions while normal
+      play and new recordings use the real slot model.
 - [ ] Demo snapshots are VOXS payloads; old snapshots load via migration. Check
       whether migrating a demo's starting snapshot changes any replay-relevant
       state (item counts/tools/durability must match). Creative hotbar/selected

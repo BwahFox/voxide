@@ -59,6 +59,7 @@ mod intro;
 )))]
 mod introdata;
 mod layout;
+mod legacy;
 mod layoutfile;
 mod light;
 mod loading;
@@ -830,6 +831,10 @@ fn wear_tool(_p: &mut Player, class: u8, uses: u16) {
     if crate::mode::creative() || class == TOOL_NONE {
         return;
     }
+    if legacy::active() {
+        legacy::wear_tool(class, uses);
+        return;
+    }
     let item = held_item();
     let Some((c, _tier)) = inventory::tool_item_info(item) else {
         return;
@@ -1078,8 +1083,8 @@ const PICK_RANGE: i32 = BLOCK * 9 / 2; // 4.5-block block reach (Java survival)
 /// Melee and feeding reach: 3 blocks, Java's entity_interaction_range
 /// (minecraft.wiki/w/Attribute).
 const ENTITY_REACH: i32 = 3 * BLOCK;
-const MOVE_DEADZONE: i16 = 18;
-const LOOK_DEADZONE: i16 = 12;
+const MOVE_DEADZONE: i16 = 60;
+const LOOK_DEADZONE: i16 = 60;
 // Live settings, tweakable from either SETTINGS card and persisted in their
 // own normal memory-card file (separate from the world save).
 static mut SET_MOVE_DZ: i16 = MOVE_DEADZONE;
@@ -2875,7 +2880,7 @@ fn craft(i: usize, player: &mut Player) {
         };
         let tier = r.out_qty as u8;
         let item = inventory::tool_item(class, tier);
-        let _ = unsafe { STOCK.add_stack(inventory::ItemStack::new(item, 1)) };
+        inv_give(item, 1);
         unsafe {
             EQUIP_MSG = match r.out {
                 CRAFT_AXE => "AXE CRAFTED",
@@ -3388,7 +3393,7 @@ fn main() {
                             0
                         };
                     }
-                } else if pad.pressed_since(previous, button::CIRCLE) && !inv::put_back(menu) {
+                } else if pad.pressed_since(previous, button::CIRCLE) && !inv::circle_held(menu, &player) {
                     if menu == MENU_CHEAT {
                         // Back on GAMEPLAY, where CHEATS was opened.
                         menu = MENU_OPTIONS;
@@ -3582,15 +3587,27 @@ fn main() {
                     player.attack_t = 0; // switching items restarts the attack cooldown
                 }
                 if pad.pressed_since(previous, button::R1) {
-                    let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
-                    unsafe { STOCK.set_selected(next) };
-                    player.selected = held_item();
+                    if legacy::active() {
+                        legacy::step_hotbar(1);
+                        legacy::sync_stock();
+                        legacy::sync_player(&mut player);
+                    } else {
+                        let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
+                        unsafe { STOCK.set_selected(next) };
+                        player.selected = held_item();
+                    }
                     sfx::blip();
                 }
                 if pad.pressed_since(previous, button::L1) {
-                    let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
-                    unsafe { STOCK.set_selected(prev) };
-                    player.selected = held_item();
+                    if legacy::active() {
+                        legacy::step_hotbar(-1);
+                        legacy::sync_stock();
+                        legacy::sync_player(&mut player);
+                    } else {
+                        let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
+                        unsafe { STOCK.set_selected(prev) };
+                        player.selected = held_item();
+                    }
                     sfx::blip();
                 }
                 // L1 and R1 together (one pressed with the other held) swap the
@@ -3600,7 +3617,11 @@ fn main() {
                 if (pad.pressed_since(previous, l) && pad.is_held(r))
                     || (pad.pressed_since(previous, r) && pad.is_held(l))
                 {
-                    equip::swap_hands(&mut player);
+                    if legacy::active() {
+                        legacy::swap_hands(&mut player);
+                    } else {
+                        equip::swap_hands(&mut player);
+                    }
                 }
             }
             // Java pauses a single-player world only for the pause menu (OPTIONS
@@ -4686,6 +4707,7 @@ fn reset_session() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_runtime_state() {
+    legacy::reset();
     unsafe {
         WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
@@ -5234,6 +5256,8 @@ fn load_shared_settings() {
         unsafe {
             SETTINGS_PROFILE.game_bytes[0] = UI_SAFE_DEFAULT;
             SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, true);
+            SETTINGS_PROFILE.move_deadzone = MOVE_DEADZONE as u8;
+            SETTINGS_PROFILE.look_deadzone = LOOK_DEADZONE as u8;
         }
     }
     unsafe {
@@ -6534,6 +6558,9 @@ fn restore_world_state(
     dim: u8,
     meta: &save::WorldMeta,
 ) {
+    if !legacy::loading() {
+        legacy::reset();
+    }
     mode::apply_flags(meta.flags);
     player.fly = false;
     player.fly_tap = 0;
@@ -9967,6 +9994,87 @@ pub(crate) fn push_drops_up(bx: i32, by: i32, bz: i32) {
         }
         i += 1;
     }
+}
+
+/// Spawn one dropped item entity at a world point with an explicit velocity.
+/// Returns false only if the drop pool is full.
+pub(crate) fn spawn_stack_drop(
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    drop: inventory::ItemStack,
+    seed: u32,
+    vx: i32,
+    vy: i32,
+    vz: i32,
+) -> bool {
+    if drop.is_empty() {
+        return false;
+    }
+    let spawned = give_drop(wx, wy, wz, drop.item, seed);
+    if spawned >= MAX_DROPS {
+        return false;
+    }
+    unsafe {
+        DROP_N[spawned] = drop.count as u16;
+        DROP_DUR[spawned] = drop.durability;
+        DROP_VX[spawned] = vx;
+        DROP_VY[spawned] = vy;
+        DROP_VZ[spawned] = vz;
+    }
+    true
+}
+
+/// Spawn a whole stack as a dropped item entity in front of the player. Used
+/// by inventory/container screens when CIRCLE is pressed with a carried stack.
+pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, seed: u32) -> bool {
+    let sy = sincos::sin_q12(player.yaw) as i32;
+    let cy = sincos::cos_q12(player.yaw) as i32;
+    let wx = player.x + ((sy * 24) >> 12);
+    let wz = player.z + ((cy * 24) >> 12);
+    let wy = player.y + EYE_HEIGHT - 8;
+    spawn_stack_drop(
+        wx,
+        wy,
+        wz,
+        drop,
+        seed,
+        (sy * 40) >> 12,
+        18,
+        (cy * 40) >> 12,
+    )
+}
+
+/// Drop overflow from a full player inventory on the ground at the player's
+/// current position (split into normal max-size stacks).
+pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
+    let item = normalize_item(item);
+    if item == AIR || !inventory::is_valid_item(item) || n == 0 {
+        return;
+    }
+    let max = inventory::item_max_stack(item) as u16;
+    if max == 0 {
+        return;
+    }
+    let (px, py, pz) = unsafe { tnt::PLAYER_POS };
+    let mut left = n;
+    let mut seed = item as u32
+        ^ ((n as u32) << 8)
+        ^ ((durability as u32) << 16);
+    while left > 0 {
+        let take = if left > max { max } else { left } as u8;
+        let st = if durability > 0 {
+            inventory::ItemStack::with_durability(item, take, durability)
+        } else {
+            inventory::ItemStack::new(item, take)
+        };
+        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0) {
+            break;
+        }
+        left -= take as u16;
+        seed = seed.wrapping_add(37);
+    }
+    mark_world_dirty();
 }
 
 /// SELECT: toss one of the held stack forward as a drop. Creative keeps the
@@ -15271,6 +15379,9 @@ pub(crate) fn held_stack() -> inventory::ItemStack {
 }
 
 pub(crate) fn held_item() -> u8 {
+    if legacy::active() {
+        return legacy::held_item();
+    }
     held_stack().item
 }
 
@@ -15279,6 +15390,9 @@ pub(crate) fn held_tool() -> (u8, u8) {
 }
 
 pub(crate) fn inv_count(item: u8) -> u16 {
+    if legacy::active() {
+        return legacy::inv_count(item);
+    }
     unsafe { STOCK.count_item(item) }
 }
 
@@ -15298,9 +15412,13 @@ pub(crate) fn has_tool(class: u8) -> bool {
 }
 
 /// Central inventory gain: every acquisition adds real stacks, filling
-/// matching stacks then empty hotbar/storage slots. Overflow is dropped for
-/// now (callers that can drop at a position use give_drop directly).
+/// matching stacks then empty hotbar/storage slots. Anything that does not fit
+/// in a full pack is dropped on the ground at the player instead of vanishing.
 fn inv_give(item: u8, n: u16) {
+    if legacy::active() {
+        legacy::inv_give(item, n);
+        return;
+    }
     if n == 0 {
         return;
     }
@@ -15323,11 +15441,18 @@ fn inv_give(item: u8, n: u16) {
             break;
         }
     }
+    if left > 0 {
+        drop_overflow_item(item, left, 0);
+    }
     mark_world_dirty();
 }
 
 /// Add a dropped stack (with durability) to the inventory; returns leftover.
 fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
+    if legacy::active() {
+        legacy::inv_give(item, n);
+        return 0;
+    }
     let item = normalize_item(item);
     if item == AIR || !inventory::is_valid_item(item) {
         return n;
@@ -15378,12 +15503,20 @@ fn hotbar_add(_item: u8) {}
 /// Once per frame: keep the cached selected item kind in sync with the real
 /// selected hotbar stack.
 fn hotbar_sync(player: &mut Player) {
+    if legacy::active() {
+        legacy::sync_stock();
+        legacy::sync_player(player);
+        return;
+    }
     player.selected = held_item();
 }
 
 fn hotbar_sync_sync_kind() {}
 
 fn inv_take(block: u8) -> bool {
+    if legacy::active() {
+        return legacy::inv_take(block);
+    }
     if crate::mode::creative() {
         return true;
     }
@@ -15495,7 +15628,8 @@ fn chest_register_in(x: i32, y: i32, z: i32, d: u8) {
     }
 }
 
-/// Remove a chest, spilling its contents back into the player inventory.
+/// Remove a chest, spilling its contents into the player inventory; overflow
+/// from a full pack drops at the chest's position.
 fn chest_remove(x: i32, y: i32, z: i32) {
     if let Some(i) = chest_find(x, y, z) {
         let mut k = 0;
@@ -15504,7 +15638,19 @@ fn chest_remove(x: i32, y: i32, z: i32) {
                 let st = CHEST_INV[i][k];
                 if !st.is_empty() {
                     let left = STOCK.add_stack(st);
-                    CHEST_INV[i][k] = left;
+                    CHEST_INV[i][k] = inventory::ItemStack::EMPTY;
+                    if !left.is_empty() {
+                        spawn_stack_drop(
+                            block_to_world_x(x) + BLOCK / 2,
+                            y * BLOCK + BLOCK / 4,
+                            block_to_world_z(z) + BLOCK / 2,
+                            left,
+                            (x ^ y ^ z) as u32 ^ k as u32,
+                            0,
+                            12,
+                            0,
+                        );
+                    }
                 }
             }
             k += 1;
@@ -15675,6 +15821,9 @@ const TOOL_SPEED: [i32; 5] = [1, 2, 4, 6, 8];
 /// obsidian diamond); a snow block needs a shovel. Everything else harvests
 /// by hand.
 fn can_harvest(_p: &Player, block: u8) -> bool {
+    if legacy::active() {
+        return legacy::can_harvest(block);
+    }
     let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
@@ -15789,6 +15938,9 @@ fn tool_for(block: u8) -> u8 {
 
 /// The player's tier in one tool class.
 fn tool_tier(_p: &Player, class: u8) -> u8 {
+    if legacy::active() {
+        return legacy::tool_tier(class);
+    }
     let (c, tier) = held_tool();
     if c == class {
         tier

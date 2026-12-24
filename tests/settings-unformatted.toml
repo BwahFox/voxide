@@ -22,7 +22,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 18
+value = 60
 [[step]]
 wait = 150
 [[step]]
@@ -213,4 +213,4 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 28
 op = "eq"
-value = 20
+value = 58

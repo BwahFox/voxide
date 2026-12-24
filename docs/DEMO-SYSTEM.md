@@ -393,7 +393,7 @@ The input header checksum covers the final compact header + input + sim + audio
 Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
 the event stream, reserved bytes 37..39) is not read by the game; use
 `demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
-v2. The converter uses deadzones 18 (move) and 12 (look), the game defaults;
+v2. The converter uses deadzone 60 for both sticks, the game defaults (v23/v24 demo snapshots also replay through `legacy.rs` with the old count inventory and inventory-screen rules);
 `--move-dz`/`--look-dz` override them for a recording made with other settings,
 and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
 converted replay matches the v1 recording's integer gameplay input exactly.

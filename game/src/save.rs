@@ -1556,6 +1556,9 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     if !load_versioned(p, buf, l) {
         return None;
     }
+    if ver < 25 && crate::legacy::loading() {
+        crate::legacy::load_v24(buf);
+    }
     crate::mob::set_dragon_slain(buf[7] & 1 != 0);
     let d = buf[6];
     let dim = if d <= crate::world::DIM_VOID {
@@ -1605,7 +1608,10 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         // clear the legacy materialised flag on migration: old creative
         // worlds/demos keep their real migrated hotbar/storage stacks and
         // fall back to the normal virtual creative catalogue.
-        if ver < 25 && meta.flags & crate::mode::FLAG_CREATIVE_INV != 0 {
+        if ver < 25
+            && meta.flags & crate::mode::FLAG_CREATIVE_INV != 0
+            && !crate::legacy::loading()
+        {
             meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
         }
     }
