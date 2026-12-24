@@ -26,15 +26,20 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
 - Off-hand behavior: real stack, swap-hands, off-hand torch light, and L2
   fallback placement of an off-hand block/torch while the main hand holds a
   tool or is empty.
-- PC side (pc-port): `pc/build.rs` now shares `inventory.rs`, PC save format is
+- PC side (pc-port): `pc/build.rs` shares `inventory.rs`, PC save format is
   v25 byte-compatible with the PS1 layout and reads/migrates v24/v23 through
-  the shared slot model (the PC runtime still bridges through its old count
-  pool until the PC slot UI port lands), and `tools/voxide-tools` save
-  inspect/vacuum understands v25 chest records. PC foliage break/decor parity
-  matches PS1.
-- Still to do: dedicated
-  chest/furnace gate journeys, PC-port parity sync, tests/docs/goldens updated
-  for the new UI, and final 1.0 polish/release gates.
+  the shared slot model, and `tools/voxide-tools` save inspect/vacuum
+  understands v25 chest records. The PC runtime now uses the real slot model
+  directly (36-slot pack, armor/off-hand stacks, held tool items and
+  per-stack durability, 27-slot chests, furnace input/output slot moves,
+  slot-based inventory/chest/furnace screens, HUD hotbar/durability/off-hand,
+  off-hand torch light and placement fallback, overflow drops). PC foliage
+  break/decor parity matches PS1. The recipe book and creative catalogue are
+  keyboard pages over the slot screens; sharing the frozen layout tables,
+  boot intro/demos/attract and gamepad input remain 0.11 parity work.
+- Still to do: dedicated chest/furnace gate journeys, PC-port shared layout/UI
+  parity sync, stale gate goldens/journeys refreshed for the new UI, and
+  final 1.0 polish/release gates.
 - Old creative demo/world snapshots: migration v23/v24 clears the legacy
   materialised-catalogue flag (`FLAG_CREATIVE_INV`) because 36 slots cannot hold
   the whole old count pool and `LAYOUT<n>.DAT` now freezes the catalogue. The
