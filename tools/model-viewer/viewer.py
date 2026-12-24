@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""PC model viewer for Voxide Deluxe's cuboid mob and held-block models.
+"""Model viewer for Voxide Deluxe's cuboid mob and held-block models.
 
 The box recipes here mirror game/src/main.rs (`render_mob`, `render_dragon`,
 `held_model`, `mob_color`, `mob::dims`, `mob::is_flyer`) at the time of writing,
 in world units (one block = 64 units; held models use 1/16-block units).
+The PS1 species pass (spider/creeper/chicken/flyer/detail boxes) is mirrored
+here so silhouettes can be checked without booting the console build.
 
 Run interactively:
     python3 tools/model-viewer/viewer.py
@@ -15,6 +17,7 @@ Controls:
     N or P (Tab / Shift+Tab)   next / previous model
     F                           cycle facing (front side of mobs)
     Space                       toggle walk animation
+    K                           toggle sitting wolf loaf pose
     G                           toggle grid
     R                           reset camera
     Esc                         quit
@@ -74,7 +77,7 @@ MOB_COLOR = {
     SPIDER: (44, 44, 50),
 }
 
-BIPEDS = {ZOMBIE, SKELETON, SAPPER, WRAITH, VILLAGER, EMBER, CHARRED_SK}
+BIPEDS = {ZOMBIE, SKELETON, WRAITH, VILLAGER, CHARRED_SK}
 FLYERS = {DRAGON, EMBER, WAILER}
 
 # Mob face palettes (game/src/tex.rs palette_for): 0..3 skin ramp, 4 accent,
@@ -331,7 +334,69 @@ def add_box(parts, x0, y0, z0, x1, y1, z1, color, face_dir=None, kind=None, role
     })
 
 
-def mob_parts(kind, walk, facing):
+def tdiv(a, b):
+    """Integer division rounding toward zero, like Rust for these small values."""
+    return -((-a) // b) if a < 0 else a // b
+
+
+def _mp_scale(v):
+    return (-1 if v < 0 else 1) * (abs(v) * 1024 // 1000)
+
+
+def mp(fwd, side, hf, hs, y0, y1, rgb, pct):
+    """One detail box in readable thousandths (mirrors Rust `mp`)."""
+    return (_mp_scale(fwd), _mp_scale(side), _mp_scale(hf), _mp_scale(hs),
+            _mp_scale(y0), _mp_scale(y1), rgb, pct)
+
+
+def s1024(v, size):
+    return (v * size + 512) >> 10
+
+
+QUAD_SNOUT = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 82)
+QUAD_PIG = [QUAD_SNOUT, mp(3412, 0, 165, 165, 660, 760, (222, 130, 142), 0)]
+QUAD_COW = [
+    QUAD_SNOUT,
+    mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
+    mp(2250, 581, 150, 131, 910, 1030, (224, 214, 190), 0),
+]
+QUAD_SHEEP = [QUAD_SNOUT, mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0)]
+QUAD_WOLF = [
+    QUAD_SNOUT,
+    mp(2250, -413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(2250, 413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(-1950, 0, 280, 280, 750, 1000, (0, 0, 0), 68),
+]
+CHICKEN_PARTS = [
+    mp(0, -1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(0, 1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(1970, 0, 133, 133, 600, 780, (230, 180, 40), 0),
+    mp(1570, 0, 60, 60, 500, 620, (200, 40, 40), 0),
+]
+
+
+def add_facing_box(parts, x, z, fx, fz, fwd, side, hf, hs, y0, y1, color,
+                   role="solid", face_dir=None, kind=None):
+    px = x + fx * fwd - fz * side
+    pz = z + fz * fwd + fx * side
+    ax, az = abs(fx), abs(fz)
+    hx = ax * hf + az * hs
+    hz = az * hf + ax * hs
+    add_box(parts, px - hx, y0, pz - hz, px + hx, y1, pz + hz, color,
+            face_dir=face_dir, kind=kind, role=role)
+
+
+def emit_mob_parts(parts, x, z, fx, fz, hw, h, y_shift, table, base):
+    for fwd, side, hf, hs, y0, y1, rgb, pct in table:
+        col = scale_rgb(base, pct, 100) if pct else rgb
+        add_facing_box(
+            parts, x, z, fx, fz,
+            s1024(fwd, hw), s1024(side, hw), s1024(hf, hw), s1024(hs, hw),
+            y_shift + s1024(y0, h), y_shift + s1024(y1, h), col,
+        )
+
+
+def mob_parts(kind, walk, facing, sit=False):
     if kind == DRAGON:
         return dragon_parts()
     hw, h = MOB_DIMS.get(kind, DEFAULT_DIMS)
@@ -355,42 +420,135 @@ def mob_parts(kind, walk, facing):
         aw = hw // 3
         arm_y1 = body_y1 - h // 16
         arm_y0 = arm_y1 - h * 5 // 16
-        if kind != SAPPER:
-            zom = kind == ZOMBIE
-            ox, oz = (fx * hw, fz * hw) if zom else (0, 0)
-            asw = 0 if zom else -sw
-            add_box(parts, x - hw - aw * 2 + ox, arm_y0, z - aw + oz + fz * asw,
-                    x - hw + ox, arm_y1, z + aw + oz + fz * asw, legc)
-            add_box(parts, x + hw + ox, arm_y0, z - aw + oz - fz * asw,
-                    x + hw + aw * 2 + ox, arm_y1, z + aw + oz - fz * asw, legc)
+        zom = kind == ZOMBIE
+        ox, oz = (fx * hw, fz * hw) if zom else (0, 0)
+        asw = 0 if zom else -sw
+        add_box(parts, x - hw - aw * 2 + ox, arm_y0, z - aw + oz + fz * asw,
+                x - hw + ox, arm_y1, z + aw + oz + fz * asw, legc)
+        add_box(parts, x + hw + ox, arm_y0, z - aw + oz - fz * asw,
+                x + hw + aw * 2 + ox, arm_y1, z + aw + oz - fz * asw, legc)
         hh = hw * 3 // 4
         add_box(parts, x - hh, body_y1, z - hh, x + hh, y + h, z + hh, base,
                 face_dir=fdir, kind=kind, role="head")
+    elif kind == SAPPER:
+        # Four short corner legs, tall trunk and big head.
+        leg_h = h // 4
+        lw = hw // 3
+        f = hw - lw
+        if legs:
+            s1 = gait(walk, hw // 3, False)
+            s2 = gait(walk, hw // 3, True)
+            for k in range(4):
+                front = 1 if k < 2 else -1
+                right = 1 if k % 2 == 0 else -1
+                sw = s1 if (front > 0) == (right > 0) else s2
+                add_facing_box(parts, x, z, fx, fz, front * f + sw, right * f,
+                               lw, lw, y, y + leg_h, legc)
+        body_y0 = y + leg_h if legs else y
+        body_y1 = y + h * 2 // 3
+        add_facing_box(parts, x, z, fx, fz, 0, 0, hw, hw, body_y0, body_y1, base,
+                       role="body", kind=kind)
+        hh = hw * 3 // 4
+        add_facing_box(parts, x, z, fx, fz, 0, 0, hh, hh, body_y1, y + h, base,
+                       role="head", face_dir=fdir, kind=kind)
+    elif kind == CHICKEN:
+        leg_h = h * 7 // 20
+        lw = hw // 4
+        leg_col = (226, 190, 50)
+        if legs:
+            s = gait(walk, hw // 4, False)
+            side = hw * 2 // 5
+            for k in (-1, 1):
+                sw = s if k < 0 else -s
+                add_facing_box(parts, x, z, fx, fz, sw, k * side, lw, lw,
+                               y, y + leg_h, leg_col)
+        body_y0 = y + leg_h if legs else y
+        body_y1 = y + h * 3 // 4
+        hf = hw + hw // 4
+        add_facing_box(parts, x, z, fx, fz, 0, 0, hf, hw, body_y0, body_y1, base,
+                       role="body", kind=kind)
+        hh = hw * 2 // 5
+        hy0 = body_y1 - h // 4
+        add_facing_box(parts, x, z, fx, fz, hf + hh * 4 // 5, 0, hh, hh,
+                       hy0, hy0 + h * 2 // 5, base,
+                       role="head", face_dir=fdir, kind=kind)
+        emit_mob_parts(parts, x, z, fx, fz, hw, h, 0, CHICKEN_PARTS, base)
+    elif kind == SPIDER:
+        body_col = (44, 36, 42)
+        leg_col = (30, 26, 30)
+        add_facing_box(parts, x, z, fx, fz, tdiv(-hw * 9, 20), 0,
+                       hw * 13 // 20, hw * 11 // 20,
+                       y + h // 6, y + h * 5 // 12, body_col)
+        add_facing_box(parts, x, z, fx, fz, hw * 2 // 5, 0,
+                       hw * 2 // 5, hw * 2 // 5,
+                       y + h // 7, y + h // 3, base,
+                       role="head", face_dir=fdir, kind=kind)
+        if legs:
+            for k in range(4):
+                along = tdiv((k * 2 - 3) * hw, 6)
+                reach = hw * 19 // 20 + (hw // 4 if k in (1, 2) else 0)
+                inner = hw * 2 // 5
+                side_c = inner + reach // 2
+                half = reach // 2
+                for s in (-1, 1):
+                    add_facing_box(parts, x, z, fx, fz, along, s * side_c,
+                                   hw // 10, half, y + h // 8, y + h // 3, leg_col)
+    elif kind in FLYERS:
+        bob = gait(walk, h // 12, False)
+        body_y0 = y + h // 4 + bob
+        body_y1 = y + h * 3 // 4 + bob
+        add_facing_box(parts, x, z, fx, fz, 0, 0,
+                       hw * 9 // 10, hw * 7 // 10, body_y0, body_y1, base,
+                       role="body", kind=kind)
+        wing = scale_rgb(base, 78, 100)
+        flare = 21 if kind == WAILER else 17
+        inner = hw * 6 // 10
+        outer = hw * flare // 10
+        side_c = (inner + outer) // 2
+        half = (outer - inner) // 2
+        wing_y0 = y + h * 42 // 100 + bob
+        wing_y1 = y + h * 60 // 100 + bob
+        for s in (-1, 1):
+            add_facing_box(parts, x, z, fx, fz, 0, s * side_c,
+                           hw * 55 // 100, half, wing_y0, wing_y1, wing)
+        hh = hw * 9 // 20
+        add_facing_box(parts, x, z, fx, fz, hw, 0, hh, hh,
+                       y + h * 40 // 100 + bob, y + h * 86 // 100 + bob, base,
+                       role="head", face_dir=fdir, kind=kind)
     else:
         leg_h = h * 2 // 5
         lw = hw // 3
-        sx = hw - lw
-        long_x = hw + abs(fx) * hw // 2
-        long_z = hw + abs(fz) * hw // 2
-        if legs:
+        body_hf = hw + hw // 2
+        body_hs = hw
+        sitting = bool(sit) and kind == WOLF
+        if legs and not sitting:
             s1 = gait(walk, hw // 2, False)
             s2 = gait(walk, hw // 2, True)
-            for cx, cz, sw in [
-                (x - sx, z - long_z + lw, s1), (x + sx, z - long_z + lw, s2),
-                (x - sx, z + long_z - lw, s2), (x + sx, z + long_z - lw, s1),
-            ]:
-                ax, az = fx * sw, fz * sw
-                add_box(parts, cx - lw + ax, y, cz - lw + az,
-                        cx + lw + ax, y + leg_h, cz + lw + az, legc)
-        body_y0 = y + leg_h if legs else y
-        body_y1 = y + h
-        add_box(parts, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z,
-                base, role="body", kind=kind)
+            f = body_hf - lw
+            sd = hw - lw
+            for k in range(4):
+                front = 1 if k < 2 else -1
+                right = 1 if k % 2 == 0 else -1
+                sw = s1 if (front > 0) == (right > 0) else s2
+                add_facing_box(parts, x, z, fx, fz, front * f + sw, right * sd,
+                               lw, lw, y, y + leg_h, legc)
+        body_y0 = y + leg_h if legs and not sitting else y
+        body_y1 = y + h * 3 // 4 if sitting else y + h
+        add_facing_box(parts, x, z, fx, fz, 0, 0, body_hf, body_hs,
+                       body_y0, body_y1, base, role="body", kind=kind)
+        if sitting:
+            add_facing_box(parts, x, z, fx, fz, -(body_hf + hw * 3 // 5), 0,
+                           hw * 3 // 10, hw * 3 // 10,
+                           y, y + hw * 2 // 5, base)
         hh = hw * 3 // 4
         hy0 = body_y1 - h * 2 // 5
-        hx, hz = fx * (long_x + hh), fz * (long_z + hh)
-        add_box(parts, x + hx - hh, hy0, z + hz - hh, x + hx + hh, hy0 + h * 2 // 5,
-                z + hz + hh, base, face_dir=fdir, kind=kind, role="head")
+        hy1 = hy0 + h * 2 // 5
+        head_fwd = body_hf + hh
+        add_facing_box(parts, x, z, fx, fz, head_fwd, 0, hh, hh,
+                       hy0, hy1, base, role="head", face_dir=fdir, kind=kind)
+        table = {COW: QUAD_COW, SHEEP: QUAD_SHEEP, WOLF: QUAD_WOLF}.get(kind, QUAD_PIG)
+        emit_mob_parts(parts, x, z, fx, fz, hw, h,
+                       -(h // 4) if sitting else 0, table, base)
     return parts
 
 
@@ -458,6 +616,7 @@ class Viewer:
         self.pitch = -0.22
         self.zoom = 1.0
         self.facing = 0
+        self.sit = False
         self.walk_on = True
         self.walk = 0.0
         self.show_grid = True
@@ -474,7 +633,7 @@ class Viewer:
     def current_parts(self):
         kind, idx, name = self.models[self.index]
         if kind == "mob":
-            return name, mob_parts(idx, int(self.walk), self.facing), kind, idx
+            return name, mob_parts(idx, int(self.walk), self.facing, self.sit), kind, idx
         return name, held_parts(idx), kind, idx
 
     def model_bounds(self, parts):
@@ -607,18 +766,18 @@ class Viewer:
                        max(0, min(255, int(base[1] * f))),
                        max(0, min(255, int(base[2] * f))))
                 is_face = (p["face_dir"] == d)
-                faces.append((depth, [(v[0], v[1]) for v in proj], col, is_face, p, d))
+                faces.append((depth, [(v[0], v[1]) for v in proj], col, is_face, p, d, verts))
         faces.sort(key=lambda q: q[0], reverse=True)
-        for _depth, poly, col, is_face, p, d in faces:
+        for _depth, poly, col, is_face, p, d, face_verts in faces:
             pygame.draw.polygon(surface, col, poly)
             # subtle edge
             edge = tuple(max(0, c - 26) for c in col)
             pygame.draw.lines(surface, edge, True, poly, 1)
             role = p["role"]
             if role == "body":
-                self.draw_texture_face(surface, p, d, verts, project, self.face_shade(d), kind_texture=True)
+                self.draw_texture_face(surface, p, d, face_verts, project, self.face_shade(d), kind_texture=True)
             elif role == "head" and is_face and d in (0, 1, 4, 5):
-                self.draw_texture_face(surface, p, d, verts, project, self.face_shade(d), kind_texture=False)
+                self.draw_texture_face(surface, p, d, face_verts, project, self.face_shade(d), kind_texture=False)
 
         # text overlay
         self.draw_hud(surface, name, meta, parts, show_help)
@@ -660,11 +819,13 @@ class Viewer:
         title = self.font.render(name, True, (245, 245, 235))
         surface.blit(title, (24, 18))
         sub = meta + f"   BOXES: {len(parts)}   FACING: {'+Z +X -Z -X'.split()[self.facing]}"
+        if self.sit:
+            sub += "   SIT"
         surface.blit(self.small_font.render(sub, True, (180, 190, 205)), (24, 46))
         if show_help:
             lines = [
                 "ARROWS / DRAG: rotate   WHEEL: zoom   N/P/TAB: model   F: facing",
-                "SPACE: walk animation   G: grid   R: reset   ESC: quit",
+                "SPACE: walk animation   K: sit wolf   G: grid   R: reset   ESC: quit",
             ]
             y = HEIGHT - 58
             for line in lines:
@@ -702,6 +863,7 @@ def snapshot(args):
         viewer.zoom = args.zoom
     if args.facing is not None:
         viewer.facing = args.facing & 3
+    viewer.sit = args.sit
     viewer.walk = args.walk
     name, parts, _kind, _idx = viewer.current_parts()
     if args.all:
@@ -737,6 +899,7 @@ def main():
     ap.add_argument("--zoom", type=float, help="zoom factor for snapshot")
     ap.add_argument("--facing", type=int, help="facing 0..3 for snapshot")
     ap.add_argument("--walk", type=int, default=0, help="walk phase 0..255 for snapshot")
+    ap.add_argument("--sit", action="store_true", help="show the sitting wolf loaf pose")
     args = ap.parse_args()
     if args.snapshot:
         raise SystemExit(snapshot(args))
@@ -774,8 +937,11 @@ def main():
                     viewer.walk_on = not viewer.walk_on
                 elif event.key == pygame.K_g:
                     viewer.show_grid = not viewer.show_grid
+                elif event.key == pygame.K_k:
+                    viewer.sit = not viewer.sit
                 elif event.key == pygame.K_r:
                     viewer.yaw, viewer.pitch, viewer.zoom, viewer.facing = -0.65, -0.22, 1.0, 0
+                    viewer.sit = False
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     viewer.dragging = True
