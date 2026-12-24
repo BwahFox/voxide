@@ -187,7 +187,7 @@ direction was dropped.
   recording materialises the catalogue into its snapshot with VOXS flag bit 5
   and restores the pre-recording INV when the take ends (flag bit 5, not a
   format bump, marks materialised demo snapshots; old saves load virtual).
-  PGO layout refreshed; shipping link has 15,640 B free RAM.
+  PGO layout refreshed; shipping link has 15,656 B free RAM.
 - Boot intro updated to `PCSLOGO2001.sb3`: new white vector logo texture
   (247x51) with fade-in/zoom/hold/fade-out on black over 4.07 s; the new
   non-copyrighted `Purring Cat Studios` 3.24 s MP3 is cooked to

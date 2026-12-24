@@ -454,7 +454,7 @@ the soundtrack now ships in public builds). Snow now spreads to open dirt like g
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **15,640 B free RAM** (updated after the entity-sync,
+`opt-level = 2`; shipping link: **15,656 B free RAM** (updated after the entity-sync,
 menu, plant-render, demo-fix, colored-wool, drop-push, virtual-creative and frozen-layout changes;
 see the changelog for details).
 

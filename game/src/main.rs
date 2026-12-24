@@ -4937,10 +4937,16 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 128, "CONTROLS", sel == 1, true);
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
-            if unsafe { TITLE_NOTICE_T > 0 } {
-                text_now(font, 108, 184, unsafe { TITLE_NOTICE }, (0xFF, 0xB8, 0x68));
+            let notice = if unsafe { TITLE_NOTICE_T > 0 } {
+                unsafe { TITLE_NOTICE }
             } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
-                text_now(font, 108, 184, "SAVE CANNOT BE READ", (0xFF, 0xB8, 0x68));
+                "SAVE CANNOT BE READ"
+            } else {
+                ""
+            };
+            if !notice.is_empty() {
+                let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
+                text_now(font, x, 190, notice, (0xFF, 0xB8, 0x68));
             }
             music::draw_disc_notice(font, 200);
             draw_splash_now(font, t, splash_seed);

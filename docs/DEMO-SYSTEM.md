@@ -74,7 +74,7 @@ Implementation notes (0.9.0):
   that timer for its remaining duration, and raising the volume while it is
   pending starts a real title piece. World volume-0 scheduling still uses the
   normal game delay immediately.
-- The release build uses `opt-level = 2`; the shipping PGO link has 15,640 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 15,656 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
