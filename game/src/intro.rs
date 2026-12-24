@@ -98,11 +98,13 @@ fn decode_row(src: &[u8], out: &mut [u8]) -> bool {
 fn upload_rows(
     page_y: u16,
     halfwords_wide: u16,
+    mask_row: usize,
     raw_bytes: usize,
     rows: usize,
     data: &[u8],
     lengths: &[u8],
 ) {
+    let mut mask = [0u8; 32];
     let mut buf = [0u8; 128];
     let mut pos = 0usize;
     let mut row = 0usize;
@@ -113,12 +115,28 @@ fn upload_rows(
         }
         let src = &data[pos..pos + n];
         pos += n;
-        let mut i = 0;
-        while i < raw_bytes {
-            buf[i] = 0;
-            i += 1;
+        decode_row(src, &mut mask[..mask_row]);
+        let mut x = 0usize;
+        let mut o = 0usize;
+        while x < raw_bytes * 2 {
+            let mut lo = 0u8;
+            let mut hi = 0u8;
+            let mut k = 0usize;
+            while k < 4 {
+                let bit = x + k;
+                let v = (mask[bit >> 3] >> (bit & 7)) & 1;
+                if k < 2 {
+                    lo |= v << (k * 4);
+                } else {
+                    hi |= v << ((k - 2) * 4);
+                }
+                k += 1;
+            }
+            buf[o] = lo;
+            buf[o + 1] = hi;
+            o += 2;
+            x += 4;
         }
-        decode_row(src, &mut buf[..raw_bytes]);
         psx_vram::upload_bytes(
             VramRect::new(
                 TPAGE.x(),
@@ -138,6 +156,7 @@ fn upload_art() {
     upload_rows(
         TPAGE.y(),
         introdata::LOGO_W,
+        introdata::LOGO_MASK_ROW,
         introdata::LOGO_ROW_BYTES,
         introdata::LOGO_H as usize,
         &introdata::LOGO_DATA,

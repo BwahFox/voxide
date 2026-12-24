@@ -44,8 +44,12 @@ Implementation notes (0.9.0):
   Dwarven Deep Mine), packaged by `make pack` with `--file`.
   `tools/voxide-tools/src/bin/demo-convert.rs` converts v1 `.VXD` files or
   cards (`BESLES-00000VXDEMO*`) in place to v2.
-- `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
-  `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
+- `TITLE_DEMO`/`TITLE_ATTRACT`/`TITLE_NOTICE` drive the title demo request,
+  continuous attract loop and warning banner; `loading::Kind::DemoPrep/
+  DemoSave/DemoCD` provide the loading text. The title's fifth button
+  (`ATTRACT MODE`) starts continuous playback: a natural demo end resets the
+  session and loads the next demo from the same pool directly, skipping the
+  title until real pad input (or a load/disc failure) returns to it.
 - Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and
   player flight) are captured in the VXDM header flags when a recording
   starts, restarted at the clean reload and applied on both card and CD
@@ -74,7 +78,7 @@ Implementation notes (0.9.0):
   that timer for its remaining duration, and raising the volume while it is
   pending starts a real title piece. World volume-0 scheduling still uses the
   normal game delay immediately.
-- The release build uses `opt-level = 2`; the shipping PGO link has 15,656 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 13,992 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
@@ -746,6 +750,18 @@ player starts. Extend that boot-time scan (or a second scan in the same reader
 session) to locate `DEMO1.VXD..DEMO8.VXD` in the disc root and cache each
 `(lba, size)` plus count in a tiny static (8 × 8 B = 64 B). No disc data reads
 happen after boot until the title song ends and a demo is chosen.
+
+### Manual continuous attract mode
+
+The title screen's `ATTRACT MODE` button (fifth row under CREDITS) requests a
+continuous run of demos. It picks the first demo with the same pool/picker as
+title-song-end attract and sets `TITLE_ATTRACT`/`TITLE_DEMO`; after a demo ends
+naturally (not on real pad input), the gameplay loop calls `reset_session`,
+picks the next demo with `pick_title_attract` (which excludes the just-played
+entry when another exists) and loads it directly behind its normal loading
+screen, so there is no title screen between demos. Any real controller input
+still exits immediately to the title; load/disc failures set the normal title
+notice and return there. Title-song-end attract remains the one-demo trigger.
 
 ### Title-song-end hook
 

@@ -22,7 +22,8 @@ New in v0.9.0:
   recorded demo per original example world (Castle Town, Metropolis, Grand
   Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
   Dwarven Deep Mine) and share the title-song-end random pool with recorded
-  card demos.
+  card demos. The title's ATTRACT MODE button chains demos directly from one to
+  the next, skipping the title until any real controller input.
 - Title attract works with MUSIC at 0%: a muted title piece times out after its
   nominal duration instead of leaving the title screen permanently idle.
 - Long title-screen error banners (such as `DEMO STOPPED: REINSERT GAME DISC`)
@@ -44,7 +45,7 @@ New in v0.9.0:
 - Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative catalogue, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
 - Normal creative play keeps the classic virtual catalogue; switching to creative from the cheats menu no longer fills the inventory with 64 of everything. Only creative demo recordings materialise the catalogue into their snapshot and mark VOXS flag bit 5, so existing demos stay stable while normal saves remain virtual.
 - Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
-- PS1 size pass: release opt-level 2; shipping link has 15,656 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 13,992 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

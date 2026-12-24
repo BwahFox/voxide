@@ -187,7 +187,7 @@ direction was dropped.
   recording materialises the catalogue into its snapshot with VOXS flag bit 5
   and restores the pre-recording INV when the take ends (flag bit 5, not a
   format bump, marks materialised demo snapshots; old saves load virtual).
-  PGO layout refreshed; shipping link has 15,656 B free RAM.
+  PGO layout refreshed; shipping link has 13,992 B free RAM.
 - Boot intro updated to `PCSLOGO2001.sb3`: new white vector logo texture
   (247x51) with fade-in/zoom/hold/fade-out on black over 4.07 s; the new
   non-copyrighted `Purring Cat Studios` 3.24 s MP3 is cooked to
@@ -204,6 +204,15 @@ direction was dropped.
   playback; card demo playback and title attract now also require the disc).
   `inv.rs`/`craft.rs`/main read the active revision instead of hard-coded
   tables.
+- Intro logo data compacted to a 1-bpp row mask + RLE (734 B vs 1797 B) with
+  upload-time expansion to 4bpp; saves boot-only space without changing the
+  rendered logo.
+- Title `ATTRACT MODE` button: fifth title row below CREDITS starts continuous
+  demo attract; natural demo ends reset session and load the next card/CD demo
+  directly (no title between), while real pad input or failure returns to
+  title. `TITLE_ATTRACT` carries the request; title notices moved below the
+  fifth button. Verified with a gate journey through two back-to-back CD demos
+  and a real Start press returning to the title.
 - Music 0% attract fix: title picks at volume 0 track `silent_title` and wait
   `ms_to_vblanks(length_ms(track))` before setting `title_ended` and starting
   the normal post-song game delay, so title attract still runs with MUSIC 0%;

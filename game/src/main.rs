@@ -1182,6 +1182,9 @@ static mut TITLE_DEMO: bool = false;
 static mut TITLE_DEMO_SLOT: u8 = 0;
 static mut TITLE_DEMO_CD: bool = false;
 static mut TITLE_DEMO_INDEX: usize = 0;
+/// The title's ATTRACT MODE button asked for a continuous demo loop: natural
+/// demo ends chain straight into the next demo until real pad input.
+static mut TITLE_ATTRACT: bool = false;
 /// Short warning banner on the title after a stopped/removed-disc demo.
 static mut TITLE_NOTICE: &str = "";
 static mut TITLE_NOTICE_T: u16 = 0;
@@ -1193,6 +1196,68 @@ fn set_title_notice(msg: &'static str) {
         TITLE_NOTICE = msg;
         TITLE_NOTICE_T = 180;
     }
+}
+
+/// Map a demo load failure to the title warning banner.
+#[inline(never)]
+#[optimize(size)]
+fn set_demo_load_notice(e: demo_run::LoadFailure) {
+    match e {
+        demo_run::LoadFailure::DiscRemoved => set_title_notice("DEMO STOPPED: INSERT GAME DISC"),
+        demo_run::LoadFailure::NoCard => set_title_notice("NO MEMORY CARD IN SLOT 1"),
+        demo_run::LoadFailure::BadDemo => set_title_notice("BAD DEMO"),
+    }
+}
+
+/// Record a picked demo in the title request globals for the next gameplay
+/// pass. `attract` keeps it chaining after each natural demo end.
+#[inline(never)]
+#[optimize(size)]
+fn request_demo(choice: demo_run::AttractDemo, attract: bool) {
+    unsafe {
+        TITLE_DEMO = true;
+        TITLE_ATTRACT = attract;
+        match choice {
+            demo_run::AttractDemo::Cd(index) => {
+                TITLE_DEMO_CD = true;
+                TITLE_DEMO_INDEX = index;
+            }
+            demo_run::AttractDemo::Card(slot) => {
+                TITLE_DEMO_CD = false;
+                TITLE_DEMO_SLOT = slot;
+            }
+        }
+    }
+}
+
+/// Pick a demo for the title button or continuous attract loop and report
+/// whether one was available (setting the warning notice when not).
+#[inline(never)]
+#[optimize(size)]
+fn request_attract(seed: u32, attract: bool, missing_disc_msg: &'static str) -> bool {
+    if let Some(choice) = demo_run::pick_title_attract(seed) {
+        request_demo(choice, attract);
+        return true;
+    }
+    if !music::disc_is_game() {
+        set_title_notice(missing_disc_msg);
+    } else {
+        set_title_notice("NO DEMOS AVAILABLE");
+    }
+    false
+}
+
+/// Natural end of a continuous-attract demo: pick the next demo unless real
+/// pad input arrived on this frame. Returns true when the next demo is queued.
+#[inline(never)]
+#[optimize(size)]
+fn attract_next_demo(frame: u32, real_prev: ButtonState) -> bool {
+    let state = poll_pad();
+    if demo_run::real_input(&state, real_prev) {
+        return false;
+    }
+    let seed = frame.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+    request_attract(seed, true, "DEMO STOPPED: REINSERT GAME DISC")
 }
 
 psx_telemetry::receipts! {
@@ -2931,10 +2996,16 @@ fn main() {
     // (usually nothing is left by the time a human has picked an option).
     world::boot_prepare(spawn_bx, spawn_bz);
     // One pass of this loop is one visit to the title screen and the world
-    // after it; SAVE AND QUIT TO TITLE ends the pass. (The body is not
-    // indented a level: the gameplay loop's source is left as it was.)
+    // after it; SAVE AND QUIT TO TITLE ends the pass. Continuous attract mode
+    // skips the title for its next pass and reuses the TITLE_DEMO loader.
+    // (The body is not indented a level: the gameplay loop's source is left as
+    // it was.)
+    let mut skip_title = false;
     loop {
-        main_menu(&mut fb, &font);
+        if !skip_title {
+            main_menu(&mut fb, &font);
+        }
+        skip_title = false;
         music::enter_world();
         tty::println("voxide: world ready");
         // The starter kit for both a fresh boot and however many NEW WORLD
@@ -2994,6 +3065,10 @@ fn main() {
         let mut menu: u8 = 0; // 0 none, 1 crafting, 2 chest, 3 furnace
         let mut menu_sel = 0usize;
         let mut chest_idx = 0usize;
+        // Continuous attract mode (title ATTRACT MODE button): natural demo
+        // ends chain into the next demo; real pad input still exits to title.
+        let mut attract_loop = false;
+        let mut chain_next = false;
 
         // A saved world picked from the title's PLAY GAME list: the same load
         // the game menu runs. A save that will not read back sends the player
@@ -3018,9 +3093,11 @@ fn main() {
             let cd = unsafe { TITLE_DEMO_CD };
             let slot = unsafe { TITLE_DEMO_SLOT };
             let index = unsafe { TITLE_DEMO_INDEX };
+            let attract = unsafe { TITLE_ATTRACT };
             unsafe {
                 TITLE_DEMO = false;
                 TITLE_DEMO_CD = false;
+                TITLE_ATTRACT = false;
             }
             let loaded = if cd {
                 demo_run::load_cd_demo(index, &mut player, &mut day, &mut fb, &font)
@@ -3028,6 +3105,7 @@ fn main() {
                 demo_run::load_card_demo(slot, &mut player, &mut day, &mut fb, &font)
             };
             if loaded.is_ok() {
+                attract_loop = attract;
                 frame = 0;
                 unsafe { SIM_TICK = 0 };
                 menu = 0;
@@ -3041,14 +3119,8 @@ fn main() {
                     prev_vbl.wrapping_add(1),
                 );
             } else {
-                match loaded {
-                    Err(demo_run::LoadFailure::DiscRemoved) => {
-                        set_title_notice("DEMO STOPPED: INSERT GAME DISC")
-                    }
-                    Err(demo_run::LoadFailure::NoCard) => {
-                        set_title_notice("NO MEMORY CARD IN SLOT 1")
-                    }
-                    _ => set_title_notice("BAD DEMO"),
+                if let Err(e) = loaded {
+                    set_demo_load_notice(e);
                 }
                 quit_to_title(&mut fb, &font, frame);
                 continue;
@@ -3079,6 +3151,12 @@ fn main() {
                 None
             };
             if demo_run::playing() && play_frame.is_none() {
+                if attract_loop {
+                    // Natural end of a continuous-attract demo: queue the next
+                    // demo for the next pass's TITLE_DEMO loader, skipping the
+                    // title menu. Real pad input leaves chain_next false.
+                    chain_next = attract_next_demo(frame, real_prev);
+                }
                 break;
             }
             let rec_paused = demo_run::recording()
@@ -4538,9 +4616,15 @@ fn main() {
             }
         }
         // SAVE AND QUIT TO TITLE: let the frame the GPU is still drawing finish,
-        // then back to a fresh title screen and the next pass.
+        // then back to a fresh title screen and the next pass. Continuous
+        // attract mode resets the session and skips the title for its next demo.
         screen::Screen::resume();
-        quit_to_title(&mut fb, &font, frame);
+        if chain_next {
+            reset_session();
+            skip_title = true;
+        } else {
+            quit_to_title(&mut fb, &font, frame);
+        }
     }
 }
 
@@ -4694,13 +4778,15 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_LOAD = false;
         TITLE_DEMO = false;
         TITLE_DEMO_CD = false;
+        TITLE_ATTRACT = false;
         TITLE_PROBE = save::probe();
     }
     let mut prev = poll_pad().buttons;
     // The splash picks a new random line each cycle, seeded by this visit to
     // the title so two sessions do not show the same order.
     let splash_seed = interrupts::vblank_count();
-    // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits.
+    // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits,
+    // 4 = attract mode (continuous demos until pad input).
     // Back from a save that would not read, the cursor waits on PLAY GAME.
     let mut sel = 0usize;
     let mut credits = 0u8; // the credits card is up, and its page (1 music, 2 the rest)
@@ -4764,11 +4850,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             let up = pad.pressed_since(prev, button::UP);
             let down = pad.pressed_since(prev, button::DOWN);
             if up {
-                sel = (sel + 3) % 4;
+                sel = (sel + 4) % 5;
                 sfx::blip();
             }
             if down {
-                sel = (sel + 1) % 4;
+                sel = (sel + 1) % 5;
                 sfx::blip();
             }
             go = !up
@@ -4789,19 +4875,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         {
             let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
             if let Some(choice) = demo_run::pick_title_attract(seed) {
-                unsafe {
-                    TITLE_DEMO = true;
-                    match choice {
-                        demo_run::AttractDemo::Cd(index) => {
-                            TITLE_DEMO_CD = true;
-                            TITLE_DEMO_INDEX = index;
-                        }
-                        demo_run::AttractDemo::Card(slot) => {
-                            TITLE_DEMO_CD = false;
-                            TITLE_DEMO_SLOT = slot;
-                        }
-                    }
-                }
+                request_demo(choice, false);
                 sfx::confirm();
                 return;
             }
@@ -4867,6 +4941,13 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if go && sel == 3 {
             credits = 1;
             sfx::confirm();
+        } else if go && sel == 4 {
+            let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+            if request_attract(seed, true, "INSERT GAME DISC") {
+                sfx::confirm();
+                return;
+            }
+            sfx::blip();
         }
 
         psx_telemetry::receipts! {
@@ -4937,6 +5018,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 128, "CONTROLS", sel == 1, true);
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
+            menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
             let notice = if unsafe { TITLE_NOTICE_T > 0 } {
                 unsafe { TITLE_NOTICE }
             } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
@@ -4946,9 +5028,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             };
             if !notice.is_empty() {
                 let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
-                text_now(font, x, 190, notice, (0xFF, 0xB8, 0x68));
+                text_now(font, x, 210, notice, (0xFF, 0xB8, 0x68));
             }
-            music::draw_disc_notice(font, 200);
+            music::draw_disc_notice(font, 220);
             draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }
