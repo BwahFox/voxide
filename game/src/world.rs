@@ -4816,6 +4816,7 @@ fn rebuild_plane_bounds() {
 /// five other directions get empty ranges, and every face is skylit with no
 /// ambient occlusion. The result is a plain face list: the renderer draws it
 /// exactly as it draws a near chunk's top faces.
+#[optimize(size)]
 fn mesh_lod_tops() -> usize {
     const CELLS: usize = CWU / 2;
     let mut cell_h = [0u8; CELLS * CELLS];

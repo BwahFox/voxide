@@ -23,9 +23,9 @@ different**, **Deluxe extra**.
 | Item stacks, tools, armor, durability, food, off-hand | Alpha + Deluxe off-hand/durability model | present/polished | Slot model (v25), held tools, manual food with L2 |
 | Crafting | Alpha 2x2 + table; Deluxe tabbed recipe book | present/polished | Keep 2x2 pocket grid + recipe book, frozen `LAYOUT<n>.DAT` revisions |
 | Furnace smelting/fuel | present | present | Keep; slot input/fuel/output UI |
-| Passive mobs (pig, cow, sheep, chicken) | present | present/polished | Species box models + textured faces/animations on PS1 |
-| Hostile mobs (zombie, skeleton, creeper/sapper, spider) | present | present/polished | Keep; creeper swell/charged flash |
-| Deluxe mobs/dimensions (wraith, ember, wailer, charred skeleton, dragon) | Deluxe extra | present/polished | Keep |
+| Passive mobs (pig, cow, sheep, chicken) | present | present/polished | Species box models + textured faces/animations on PS1: chicken legs/wings/beak/wattle; pig/cow/sheep snouts, pig nose, cow horns, sheep wool |
+| Hostile mobs (zombie, skeleton, creeper/sapper, spider) | present | present/polished | Keep; creeper swell/charged flash; sapper four short legs, spider two body segments + eight legs |
+| Deluxe mobs/dimensions (wraith, ember, wailer, charred skeleton, dragon) | Deluxe extra | present/polished | Keep; flyer wings/bob, wolf ears/tail and sitting loaf |
 | Health, damage, armor, death/respawn | present | present | Death keeps inventory/off-hand; armor unequips with overflow drops |
 | Hunger, saturation, exhaustion, regen/starvation | present (simplified Alpha-like) | present | Food only eaten on purpose with L2/use; no automatic eating |
 | Farming, breeding, taming, trading, fishing | present; fishing is Deluxe/simple | present | Fishing yields `RAW_FISH` item; manual eating |

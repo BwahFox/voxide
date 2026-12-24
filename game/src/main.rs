@@ -8741,6 +8741,7 @@ static mut BODY_N: usize = 0;
 /// palette's skin ramp), so bodies read as kind-coloured hide -- one tile,
 /// zero extra CLUTs.
 #[allow(clippy::too_many_arguments)]
+#[optimize(size)]
 fn emit_body_box(
     cam: &Camera,
     x0: i32,
@@ -8909,6 +8910,7 @@ fn gait(walk: u8, amp: i32, antiphase: bool) -> i32 {
 /// CLUT space.
 const MOB_SHADOWS: bool = true; // A/B knob; false removes the shadow packets
 
+#[optimize(size)]
 fn render_mob_shadow(cam: &Camera, m: mob::MobView, hw: i32) {
     if !MOB_SHADOWS || mob::is_flyer(m.kind) {
         return;
@@ -8945,6 +8947,243 @@ fn render_mob_shadow(cam: &Camera, m: mob::MobView, hw: i32) {
     );
 }
 
+#[inline]
+fn facing_point(x: i32, z: i32, fx: i32, fz: i32, fwd: i32, side: i32) -> (i32, i32) {
+    (x + fx * fwd - fz * side, z + fz * fwd + fx * side)
+}
+
+/// Half extents along world X and Z of a box whose half extents are `hf`
+/// along the facing axis and `hs` across it. Facing is axis-aligned.
+#[inline]
+fn facing_span(fx: i32, fz: i32, hf: i32, hs: i32) -> (i32, i32) {
+    let ax = fx.abs();
+    let az = fz.abs();
+    (ax * hf + az * hs, az * hf + ax * hs)
+}
+
+#[inline]
+fn mob_accent(c: (u8, u8, u8), base: (u8, u8, u8), flash: bool) -> (u8, u8, u8) {
+    if flash {
+        base
+    } else {
+        c
+    }
+}
+
+/// One species-specific detail box, in 1/1024 units of the mob's half-width
+/// (`fwd`/`side`/`hf`/`hs`) and height (`y0`/`y1`). A nonzero `pct` shades
+/// the mob's base hide by that percentage; otherwise `rgb` is an accent that
+/// falls back to the hit/charge flash colour.
+#[derive(Copy, Clone)]
+struct MobPart {
+    fwd: i16,
+    side: i16,
+    hf: i16,
+    hs: i16,
+    y0: i16,
+    y1: i16,
+    rgb: (u8, u8, u8),
+    pct: u8,
+}
+
+/// Build a `MobPart` from readable thousandths of the mob's width/height.
+const fn mp_scale(v: i16) -> i16 {
+    (v as i32 * 1024 / 1000) as i16
+}
+
+const fn mp(
+    fwd: i16,
+    side: i16,
+    hf: i16,
+    hs: i16,
+    y0: i16,
+    y1: i16,
+    rgb: (u8, u8, u8),
+    pct: u8,
+) -> MobPart {
+    MobPart {
+        fwd: mp_scale(fwd),
+        side: mp_scale(side),
+        hf: mp_scale(hf),
+        hs: mp_scale(hs),
+        y0: mp_scale(y0),
+        y1: mp_scale(y1),
+        rgb,
+        pct,
+    }
+}
+
+const QUAD_SNOUT: MobPart = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 82);
+const QUAD_PIG: [MobPart; 2] = [
+    QUAD_SNOUT,
+    mp(3412, 0, 165, 165, 660, 760, (222, 130, 142), 0),
+];
+const QUAD_COW: [MobPart; 3] = [
+    QUAD_SNOUT,
+    mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
+    mp(2250, 581, 150, 131, 910, 1030, (224, 214, 190), 0),
+];
+const QUAD_SHEEP: [MobPart; 2] = [
+    QUAD_SNOUT,
+    mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0),
+];
+const QUAD_WOLF: [MobPart; 4] = [
+    QUAD_SNOUT,
+    mp(2250, -413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(2250, 413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(-1950, 0, 280, 280, 750, 1000, (0, 0, 0), 68),
+];
+const CHICKEN_PARTS: [MobPart; 4] = [
+    mp(0, -1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(0, 1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(1970, 0, 133, 133, 600, 780, (230, 180, 40), 0),
+    mp(1570, 0, 60, 60, 500, 620, (200, 40, 40), 0),
+];
+
+/// One flat-shaded box positioned in mob-facing coordinates: `fwd` forward of
+/// the mob's center, `side` across it, with half extents `hf`/`hs`. Lets every
+/// species model work in all four axis-aligned facings without rotations.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_box(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    emit_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, base, count);
+}
+
+/// A species body box in facing coordinates, textured with the kind's hide
+/// palette and falling back to flat `base` on hit/charge/fuse flashes.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_body(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    face: u8,
+    flash: bool,
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    if flash {
+        emit_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, base, count);
+    } else {
+        emit_body_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, face, count);
+    }
+}
+
+/// A kind's textured face box in facing coordinates.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_head(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    face: u8,
+    fdir: usize,
+    m: mob::MobView,
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    emit_face_box(
+        cam,
+        px - hx,
+        y0,
+        pz - hz,
+        px + hx,
+        y1,
+        pz + hz,
+        base,
+        face,
+        fdir,
+        m,
+        count,
+    );
+}
+
+/// Emit a table of species-detail boxes in one shared loop. `y_shift` moves
+/// the whole set (a sitting wolf's lower head/ears/tail).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_mob_parts(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    hw: i32,
+    h: i32,
+    y_shift: i32,
+    parts: &[MobPart],
+    base: (u8, u8, u8),
+    flash: bool,
+    count: &mut usize,
+) {
+    let mut i = 0;
+    while i < parts.len() {
+        let p = parts[i];
+        let col = if p.pct != 0 {
+            psx_math::color::scale_rgb(base, p.pct as i32, 100)
+        } else {
+            mob_accent(p.rgb, base, flash)
+        };
+        emit_facing_box(
+            cam,
+            x,
+            z,
+            fx,
+            fz,
+            (p.fwd as i32 * hw + 512) >> 10,
+            (p.side as i32 * hw + 512) >> 10,
+            (p.hf as i32 * hw + 512) >> 10,
+            (p.hs as i32 * hw + 512) >> 10,
+            y_shift + ((p.y0 as i32 * h + 512) >> 10),
+            y_shift + ((p.y1 as i32 * h + 512) >> 10),
+            col,
+            count,
+        );
+        i += 1;
+    }
+}
+
+#[optimize(size)]
 fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
     let (hw, h) = mob::dims(m.kind);
     if m.kind == mob::DRAGON {
@@ -8967,12 +9206,13 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         mob_color(m.kind)
     };
     let legc = psx_math::color::scale_rgb(base, 72, 100);
+    let flash = m.priming || m.hurt || m.charged;
+    // Sapper, chicken, spider, flyers and quadrupeds have their own silhouettes
+    // below; these remain the upright humanoid template.
     let biped = m.kind == mob::ZOMBIE
         || m.kind == mob::SKELETON
-        || m.kind == mob::SAPPER
         || m.kind == mob::WRAITH
         || m.kind == mob::VILLAGER
-        || m.kind == mob::EMBER
         || m.kind == mob::CHARRED_SK;
     let (x, y, z) = (m.x, m.y, m.z);
     let face = mob_face_tile(m.kind);
@@ -9090,83 +9330,226 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             m,
             count,
         );
+    } else if m.kind == mob::SAPPER {
+        // Creeper silhouette: four short corner legs, a tall trunk and a big
+        // head rather than the two-legged humanoid template.
+        let leg_h = h / 4;
+        let lw = hw / 3;
+        let f = hw - lw;
+        if legs {
+            let s1 = gait(m.walk, hw / 3, false);
+            let s2 = gait(m.walk, hw / 3, true);
+            let mut k = 0;
+            while k < 4 {
+                let front = if k < 2 { 1 } else { -1 };
+                let right = if k & 1 == 0 { 1 } else { -1 };
+                let sw = if (front > 0) == (right > 0) { s1 } else { s2 };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    front * f + sw, right * f,
+                    lw, lw,
+                    y, y + leg_h,
+                    legc, count,
+                );
+                k += 1;
+            }
+        }
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 2 / 3;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hw, hw,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let hh = hw * 3 / 4;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            0, 0, hh, hh,
+            body_y1, y + h,
+            base, face, fdir, m, count,
+        );
+    } else if m.kind == mob::CHICKEN {
+        // Two legs, small body, side wings, beak and a red wattle.
+        let leg_h = h * 7 / 20;
+        let lw = hw / 4;
+        let leg_col = mob_accent((226, 190, 50), base, flash);
+        if legs {
+            let s = gait(m.walk, hw / 4, false);
+            let side = hw * 2 / 5;
+            let mut k = -1;
+            while k <= 1 {
+                let sw = if k < 0 { s } else { -s };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    sw, k * side, lw, lw,
+                    y, y + leg_h,
+                    leg_col, count,
+                );
+                k += 2;
+            }
+        }
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 3 / 4;
+        let hf = hw + hw / 4;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hf, hw,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let hh = hw * 2 / 5;
+        let hy0 = body_y1 - h / 4;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hf + hh * 4 / 5, 0, hh, hh,
+            hy0, hy0 + h * 2 / 5,
+            base, face, fdir, m, count,
+        );
+        emit_mob_parts(
+            cam, x, z, fx, fz, hw, h, 0,
+            &CHICKEN_PARTS, base, flash, count,
+        );
+    } else if m.kind == mob::SPIDER {
+        // Two body segments and eight splayed legs.
+        let body_col = mob_accent((44, 36, 42), base, flash);
+        let leg_col = mob_accent((30, 26, 30), base, flash);
+        emit_facing_box(
+            cam, x, z, fx, fz,
+            -hw * 9 / 20, 0, hw * 13 / 20, hw * 11 / 20,
+            y + h / 6, y + h * 5 / 12,
+            body_col, count,
+        );
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hw * 2 / 5, 0, hw * 2 / 5, hw * 2 / 5,
+            y + h / 7, y + h / 3,
+            base, face, fdir, m, count,
+        );
+        if legs {
+            let mut k = 0;
+            while k < 4 {
+                let along = (k as i32 * 2 - 3) * hw / 6;
+                let reach = hw * 19 / 20 + if k == 1 || k == 2 { hw / 4 } else { 0 };
+                let inner = hw * 2 / 5;
+                let side_c = inner + reach / 2;
+                let half = reach / 2;
+                let mut s = -1;
+                while s <= 1 {
+                    emit_facing_box(
+                        cam, x, z, fx, fz,
+                        along, s * side_c, hw / 10, half,
+                        y + h / 8, y + h / 3,
+                        leg_col, count,
+                    );
+                    s += 2;
+                }
+                k += 1;
+            }
+        }
+    } else if mob::is_flyer(m.kind) {
+        // Hovering flyers bob and spread wings; the Wailer is much wider.
+        let bob = gait(m.walk, h / 12, false);
+        let body_y0 = y + h / 4 + bob;
+        let body_y1 = y + h * 3 / 4 + bob;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hw * 9 / 10, hw * 7 / 10,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let wing = psx_math::color::scale_rgb(base, 78, 100);
+        let flare = if m.kind == mob::WAILER { 21 } else { 17 };
+        let inner = hw * 6 / 10;
+        let outer = hw * flare / 10;
+        let side_c = (inner + outer) / 2;
+        let half = (outer - inner) / 2;
+        let wing_y0 = y + h * 42 / 100 + bob;
+        let wing_y1 = y + h * 60 / 100 + bob;
+        let mut s = -1;
+        while s <= 1 {
+            emit_facing_box(
+                cam, x, z, fx, fz,
+                0, s * side_c, hw * 55 / 100, half,
+                wing_y0, wing_y1,
+                wing, count,
+            );
+            s += 2;
+        }
+        let hh = hw * 9 / 20;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hw, 0, hh, hh,
+            y + h * 40 / 100 + bob,
+            y + h * 86 / 100 + bob,
+            base, face, fdir, m, count,
+        );
     } else {
+        // Quadruped (pig, cow, sheep, wolf): long low body, four trotting legs,
+        // head on the facing side, plus a species detail pass (snout, ears/tail,
+        // horns, wool cap, pig nose).
         let leg_h = h * 2 / 5;
         let lw = hw / 3;
-        let sx = hw - lw;
-        // Animal bodies are LONG and low in Java -- a pig is 16 deep against 10
-        // wide. Ours was a cube, which is most of why every quadruped read as a
-        // coloured box rather than an animal. Stretch along the facing axis.
-        let (long_x, long_z) = (hw + fx.abs() * hw / 2, hw + fz.abs() * hw / 2);
+        let body_hf = hw + hw / 2;
+        let body_hs = hw;
         let sitting = m.sit;
         if legs && !sitting {
-            // Diagonal pairs, as Java trots them.
             let s1 = gait(m.walk, hw / 2, false);
             let s2 = gait(m.walk, hw / 2, true);
-            let leg = |cx: i32, cz: i32, sw: i32, c: &mut usize| {
-                let (ax, az) = (fx * sw, fz * sw);
-                emit_box(
-                    cam,
-                    cx - lw + ax,
-                    y,
-                    cz - lw + az,
-                    cx + lw + ax,
-                    y + leg_h,
-                    cz + lw + az,
-                    legc,
-                    c,
+            let f = body_hf - lw;
+            let sd = hw - lw;
+            let mut k = 0;
+            while k < 4 {
+                let front = if k < 2 { 1 } else { -1 };
+                let right = if k & 1 == 0 { 1 } else { -1 };
+                let sw = if (front > 0) == (right > 0) { s1 } else { s2 };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    front * f + sw, right * sd,
+                    lw, lw,
+                    y, y + leg_h,
+                    legc, count,
                 );
-            };
-            leg(x - sx, z - long_z + lw, s1, count);
-            leg(x + sx, z - long_z + lw, s2, count);
-            leg(x - sx, z + long_z - lw, s2, count);
-            leg(x + sx, z + long_z - lw, s1, count);
+                k += 1;
+            }
         }
         let body_y0 = if legs && !sitting { y + leg_h } else { y };
-        // Head no longer as tall as the whole body, and placed on the FACING
-        // side rather than hard-coded to +Z. A sitting wolf is a low loaf.
         let body_y1 = if sitting { y + h * 3 / 4 } else { y + h };
-        if m.hurt || !mob_body_textured(m.kind) {
-            emit_box(
-                cam,
-                x - long_x,
-                body_y0,
-                z - long_z,
-                x + long_x,
-                body_y1,
-                z + long_z,
-                base,
-                count,
-            );
-        } else {
-            emit_body_box(
-                cam,
-                x - long_x,
-                body_y0,
-                z - long_z,
-                x + long_x,
-                body_y1,
-                z + long_z,
-                face,
-                count,
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, body_hf, body_hs,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        if sitting {
+            // A sitting wolf's tail lies flat behind its loaf body.
+            emit_facing_box(
+                cam, x, z, fx, fz,
+                -(body_hf + hw * 3 / 5), 0, hw * 3 / 10, hw * 3 / 10,
+                y, y + hw * 2 / 5,
+                base, count,
             );
         }
         let hh = hw * 3 / 4;
         let hy0 = body_y1 - h * 2 / 5;
-        let (hx, hz) = (fx * (long_x + hh), fz * (long_z + hh));
-        emit_face_box(
-            cam,
-            x + hx - hh,
-            hy0,
-            z + hz - hh,
-            x + hx + hh,
-            hy0 + h * 2 / 5,
-            z + hz + hh,
-            base,
-            face,
-            fdir,
-            m,
-            count,
+        let hy1 = hy0 + h * 2 / 5;
+        let head_fwd = body_hf + hh;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            head_fwd, 0, hh, hh,
+            hy0, hy1,
+            base, face, fdir, m, count,
+        );
+        let parts: &[MobPart] = match m.kind {
+            mob::COW => &QUAD_COW,
+            mob::SHEEP => &QUAD_SHEEP,
+            mob::WOLF => &QUAD_WOLF,
+            _ => &QUAD_PIG,
+        };
+        emit_mob_parts(
+            cam, x, z, fx, fz, hw, h,
+            if sitting { -h / 4 } else { 0 },
+            parts, base, flash, count,
         );
     }
 }
@@ -9174,6 +9557,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
 /// Head box whose textured face goes on the side the mob is FACING, instead of
 /// always on +Z. Walking behind a pig used to show an anonymous pink box.
 #[allow(clippy::too_many_arguments)]
+#[optimize(size)]
 fn emit_face_box(
     cam: &Camera,
     x0: i32,
@@ -9259,6 +9643,7 @@ fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut
 
 /// Render all live mobs as cuboid models into the OT./// Render all live mobs as cuboid models into the OT.
 #[inline(never)]
+#[optimize(size)]
 fn render_mobs(cam: &Camera, tick: u32) {
     let mut count = 0usize;
     // The world pass leaves the GTE translation on its last CHUNK's origin;
@@ -12766,6 +13151,7 @@ fn depth_slot(depth: i32) -> usize {
 /// whatever is behind, so no outline sits on the sheet and nothing is mined
 /// or placed there (`portals` is for the headless fixture only).
 #[inline(never)]
+#[optimize(size)]
 fn trace_pick(cam: &Camera, fluids: bool, portals: bool) -> Pick {
     let dir = [(cam.sy * cam.cp) >> 12, cam.sp, (cam.cy * cam.cp) >> 12];
     let pos = [cam.x, cam.y, cam.z];
@@ -14101,6 +14487,7 @@ fn draw_rain(tick: u32, cam: &Camera, rain: i32) {
 /// about a quarter of its speed and swaying side to side, as Java's snow
 /// falls slower and wanders.
 #[inline(never)]
+#[optimize(size)]
 fn draw_snow(tick: u32, cam: &Camera, rain: i32) {
     let lean = (cam.sy * 3) >> 12;
     let n = (190 * rain / 255).clamp(0, 190) as u32;
@@ -14338,6 +14725,7 @@ static mut HUD_NAME_LAST: u8 = 0xFF;
 /// silhouette is the only thing that makes it read as a dragon rather than a
 /// large cow.
 #[inline(never)]
+#[optimize(size)]
 fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usize) {
     let (x, y, z) = (m.x, m.y, m.z);
     let body = (34, 26, 44);
