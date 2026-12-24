@@ -16,8 +16,9 @@ Allowed differences:
 - No Sony PlayStation license/splash screen in public PC builds.
 - No optical drive / audio-CD swapping; the built-in soundtrack and jukebox
   work the same otherwise.
-- Windowed/software-rendered presentation may scale the 320x240 logical frame,
-  but the logical layout and art match.
+- Windowed/software-rendered presentation may scale the 320x240 logical frame
+  (auto-fit integer window scale, fullscreen, aspect-preserving 4:3
+  pillarboxing), but the logical layout and art match.
 - PC-native keyboard/mouse and optional gamepad are supported in addition to
   the PS1 control semantics; menu flow and prompts remain recognizably the
   same game.
