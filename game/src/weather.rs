@@ -702,6 +702,7 @@ fn view(cam: &Camera, p: (i32, i32, i32)) -> (i32, i32, i32) {
 /// in world units, cut at the near plane, sorted into the OT by depth (past
 /// the far plane it sits behind all terrain, on the sky).
 #[inline(never)]
+#[optimize(size)]
 fn segment(cam: &Camera, a: (i32, i32, i32), b: (i32, i32, i32), wa: i32, wb: i32) {
     let (mut a, mut b) = (view(cam, a), view(cam, b));
     let near = NEAR_Z;

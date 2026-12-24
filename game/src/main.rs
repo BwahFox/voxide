@@ -5356,6 +5356,7 @@ fn ui_brightness() {
     }
 }
 
+#[optimize(size)]
 fn load_shared_settings() {
     if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };
@@ -9614,6 +9615,7 @@ fn emit_face_box(
 /// An arrow in flight: a shaft along its velocity with a grey head, a thin
 /// strip on the screen between where its tail and its tip project.
 #[inline(never)]
+#[optimize(size)]
 fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut usize) {
     let (vx, vy, vz) = (v.0 >> 8, v.1 >> 8, v.2 >> 8);
     let len = psx_math::int32::isqrt_i32(vx * vx + vy * vy + vz * vz).max(1);
@@ -10034,6 +10036,7 @@ fn sheet_at(x: i32, y: i32, z: i32, blk: u8) -> bool {
 ///
 /// Out of line, like `sheet_at`, to keep emit_portal small.
 #[inline(never)]
+#[optimize(size)]
 fn portal_piece(
     cam: &Camera,
     along_x: bool,
@@ -13392,6 +13395,8 @@ fn draw_break_overlay(cam: &Camera, pick: Pick, progress: u32, den: u32) {
 /// One face of the destroy-stage overlay, lifted a unit off the surface so it
 /// does not z-fight the block.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
 fn draw_break_face(
     cam: &Camera,
     dir: usize,
@@ -14781,6 +14786,8 @@ fn pick_block_action(block: u8, player: &mut Player) {
 /// "use" button doesn't also place a block through it). Java interacts with
 /// the targeted entity only; this used to take any wolf or villager within
 /// three blocks, behind you included, before the chest or bed you aimed at.
+#[inline(never)]
+#[optimize(size)]
 fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
@@ -14944,6 +14951,7 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
 /// Boss bar across the top, Java-style, whenever the dragon is alive. It is the
 /// only feedback that a 200 hp fight is going anywhere.
 #[inline(never)]
+#[optimize(size)]
 fn draw_boss_bar(font: &FontAtlas) {
     let (hp, max) = match mob::dragon_status() {
         Some(v) => v,

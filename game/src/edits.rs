@@ -266,6 +266,7 @@ fn volume(r: &Rec) -> usize {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn encodable(r: &Rec) -> bool {
     if r.kind != 0 {
         if r.kind > 16 {

@@ -680,6 +680,7 @@ pub fn load(src: &[u8]) {
 
 /// Draw the current dimension's vehicles.
 #[inline(never)]
+#[optimize(size)]
 pub fn render(cam: &Camera, count: &mut usize) {
     let dim = world::dimension();
     let mut i = 0;

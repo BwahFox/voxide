@@ -2741,6 +2741,7 @@ fn blast_res_table() {
 /// a column run walk each (529 of them in all, the ones inside the blast's
 /// reach: no ray goes farther, so the rest are never read).
 #[inline(never)]
+#[optimize(size)]
 fn blast_snapshot(job: &BlastJob, count: usize) {
     unsafe {
         let r = crate::blast::REACH_CELLS;
@@ -4244,6 +4245,7 @@ fn init_block_class() {
 /// along the normal can be seen through (the same 64-bit AND the per-plane
 /// test did). Sets Y_ANY and the key.
 #[inline(never)]
+#[optimize(size)]
 fn build_y_cols(dir: usize) {
     unsafe {
         // In place: a 2 KB temporary would not fit the scratchpad stack.
