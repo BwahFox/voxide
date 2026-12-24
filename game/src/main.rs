@@ -42,6 +42,7 @@ mod flame;
 mod grid;
 mod hand;
 mod inv;
+mod inventory;
 mod jukebox;
 #[cfg(not(any(
     feature = "block-lab",
@@ -722,6 +723,14 @@ fn armor_recipe_slot(out: u8) -> Option<usize> {
 /// 128 = the full 7-bit block field. Costs 148 bytes on INV and 2.4KB across
 /// the 16 chest inventories.
 const BLOCK_KINDS: usize = 128;
+
+const _: () = assert!(
+    inventory::TOOL_ITEM_BASE as usize >= bstate::EXT0 as usize + bstate::EXT_USED
+);
+const _: () = assert!(
+    inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
+        <= CRAFT_HELMET as usize
+);
 
 // Worn-armour tier (0 none, 1 iron, 2 diamond) scales incoming combat damage.
 /// Per piece (helmet, chestplate, leggings, boots) for iron and diamond, from

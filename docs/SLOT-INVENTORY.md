@@ -1,8 +1,15 @@
 # Slot inventory redesign
 
-Status: proposed design (2026-12-24), not implemented. This changes the PS1
-and PC inventory from count-per-item pools to real Minecraft-style slots. It is
-the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
+Status: in progress (started 2026-12-24 on `exp/slot-inventory`). This changes
+the PS1 and PC inventory from count-per-item pools to real Minecraft-style
+slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
+
+## Progress
+
+- Phase 1 started: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
+  provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
+  durability metadata, merge/split/remove helpers and 4-byte save-record form.
+  Not yet wired into gameplay, UI or the save format.
 
 ## Why
 
