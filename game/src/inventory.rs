@@ -536,6 +536,101 @@ pub fn migrate_legacy(legacy: &LegacyPlayer) -> (SlotInventory, [u16; LEGACY_KIN
     (inv, rem)
 }
 
+/// Fixed-width save records for the v25 slot inventory sections.
+pub const SLOT_RECORD_BYTES: usize = 4;
+/// 36 storage/hotbar stacks + 4 armor stacks + 1 off-hand stack.
+pub const PLAYER_SLOTS_BYTES: usize = (INV_SLOTS + ARMOR_SLOTS + 1) * SLOT_RECORD_BYTES;
+/// One 27-slot chest.
+pub const CHEST_SLOTS_BYTES: usize = CHEST_SLOTS * SLOT_RECORD_BYTES;
+
+fn put_stack(out: &mut [u8], at: usize, stack: ItemStack) {
+    out[at..at + SLOT_RECORD_BYTES].copy_from_slice(&stack.to_bytes());
+}
+
+fn get_stack(buf: &[u8], at: usize) -> ItemStack {
+    ItemStack::from_bytes([
+        buf[at],
+        buf[at + 1],
+        buf[at + 2],
+        buf[at + 3],
+    ])
+}
+
+/// Write the player's 36 slots, 4 armor stacks and off-hand as fixed 4-byte
+/// records (selected hotbar index is stored separately in the save header).
+pub fn write_player_slots(inv: &SlotInventory, out: &mut [u8]) -> bool {
+    if out.len() < PLAYER_SLOTS_BYTES {
+        return false;
+    }
+    let mut at = 0usize;
+    let mut i = 0usize;
+    while i < INV_SLOTS {
+        put_stack(out, at, inv.slots[i]);
+        at += SLOT_RECORD_BYTES;
+        i += 1;
+    }
+    i = 0;
+    while i < ARMOR_SLOTS {
+        put_stack(out, at, inv.armor[i]);
+        at += SLOT_RECORD_BYTES;
+        i += 1;
+    }
+    put_stack(out, at, inv.offhand);
+    true
+}
+
+/// Decode the player's v25 slot records; `selected` comes from the save
+/// header. Invalid records decode as empty stacks.
+pub fn read_player_slots(buf: &[u8], selected: u8) -> Option<SlotInventory> {
+    if buf.len() < PLAYER_SLOTS_BYTES {
+        return None;
+    }
+    let mut inv = SlotInventory::new();
+    let mut at = 0usize;
+    let mut i = 0usize;
+    while i < INV_SLOTS {
+        inv.slots[i] = get_stack(buf, at);
+        at += SLOT_RECORD_BYTES;
+        i += 1;
+    }
+    i = 0;
+    while i < ARMOR_SLOTS {
+        inv.armor[i] = get_stack(buf, at);
+        at += SLOT_RECORD_BYTES;
+        i += 1;
+    }
+    inv.offhand = get_stack(buf, at);
+    inv.selected = (selected as usize % HOTBAR_SLOTS) as u8;
+    Some(inv)
+}
+
+/// Write one 27-slot chest as fixed 4-byte stack records.
+pub fn write_chest_slots(slots: &[ItemStack; CHEST_SLOTS], out: &mut [u8]) -> bool {
+    if out.len() < CHEST_SLOTS_BYTES {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < CHEST_SLOTS {
+        put_stack(out, i * SLOT_RECORD_BYTES, slots[i]);
+        i += 1;
+    }
+    true
+}
+
+/// Decode one 27-slot chest from v25 records.
+pub fn read_chest_slots(buf: &[u8]) -> Option<[ItemStack; CHEST_SLOTS]> {
+    if buf.len() < CHEST_SLOTS_BYTES {
+        return None;
+    }
+    let mut slots = [ItemStack::EMPTY; CHEST_SLOTS];
+    let mut i = 0usize;
+    while i < CHEST_SLOTS {
+        slots[i] = get_stack(buf, i * SLOT_RECORD_BYTES);
+        i += 1;
+    }
+    Some(slots)
+}
+
 /// The player's real slot inventory: 9 hotbar + 27 storage, 4 armor stacks,
 /// off-hand stack and selected hotbar index.
 #[derive(Copy, Clone, Debug)]
@@ -766,6 +861,34 @@ mod tests {
         assert_eq!(count_item_in_slots(&chest, 16), 70);
         assert_eq!(remove_item_from_slots(&mut chest, 16, 10), 10);
         assert_eq!(count_item_in_slots(&chest, 16), 60);
+    }
+
+    #[test]
+    fn v25_player_and_chest_slot_codecs_round_trip() {
+        let mut inv = SlotInventory::new();
+        inv.selected = 4;
+        inv.slots[0] = ItemStack::new(1, 37);
+        inv.slots[35] = ItemStack::new(tool_item(TOOL_SWORD, 3), 1);
+        inv.armor[2] = ItemStack::with_durability(ARMOR0 + 6, 1, 321);
+        inv.offhand = ItemStack::new(22, 12);
+        let mut buf = [0xAA; PLAYER_SLOTS_BYTES + 4];
+        assert!(write_player_slots(&inv, &mut buf));
+        assert_eq!(buf[PLAYER_SLOTS_BYTES..], [0xAA; 4]);
+        let got = read_player_slots(&buf, inv.selected).unwrap();
+        assert_eq!(got.selected, 4);
+        assert_eq!(got.slots[0], inv.slots[0]);
+        assert_eq!(got.slots[35], inv.slots[35]);
+        assert_eq!(got.armor[2], inv.armor[2]);
+        assert_eq!(got.offhand, inv.offhand);
+        assert!(read_player_slots(&buf[..PLAYER_SLOTS_BYTES - 1], 0).is_none());
+
+        let mut chest = [ItemStack::EMPTY; CHEST_SLOTS];
+        chest[0] = ItemStack::new(16, 64);
+        chest[26] = ItemStack::new(tool_item(TOOL_PICK, 1), 1);
+        let mut cbuf = [0u8; CHEST_SLOTS_BYTES];
+        assert!(write_chest_slots(&chest, &mut cbuf));
+        assert_eq!(read_chest_slots(&cbuf), Some(chest));
+        assert!(read_chest_slots(&cbuf[..CHEST_SLOTS_BYTES - 1]).is_none());
     }
 
     #[test]

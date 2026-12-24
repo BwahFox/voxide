@@ -9,9 +9,9 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
 - Phase 1 started: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
   provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
   durability metadata, merge/split/remove helpers, a generic fixed-slot helper
-  for chests, 4-byte save-record form and a pure old-counts/tools/armor/off-hand
-  migration helper with tests. Not yet wired into gameplay, UI or the save
-  format.
+  for chests, 4-byte save-record form, a pure old-counts/tools/armor/off-hand
+  migration helper, and fixed-width v25 player/chest slot codecs with tests.
+  Not yet wired into gameplay, UI or the save format.
 
 ## Why
 
@@ -234,6 +234,15 @@ v25 payload:
 - Furnaces keep their existing logical fields; confirm no unintended layout
   change.
 - Keep exact card-space preflight and old-save fallback behavior.
+- Planned placement: keep the pre-inventory header bytes and selected hotbar
+  byte (`41`); use the existing 256-byte inventory area at `52..308` for the
+  fixed 164-byte player section (36 slots + 4 armor + off-hand, 4 bytes each;
+  52..216), leaving the rest zero/padded. Keep the later extras/world/weather/
+  equip offsets unchanged so only the inventory and chest records change;
+  write the old tool/armor/item durability fields as zero. Chest records for
+  v25 become 27 fixed 4-byte stack records (108 B) instead of the old
+  kind-count table. Exact constants and payload bounds are finalized when
+  `save.rs` changes.
 
 Migration v1..v24 -> in-memory v25 model:
 
