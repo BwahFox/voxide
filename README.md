@@ -255,7 +255,9 @@ There are four tool classes, a pickaxe, axe, shovel and sword, each crafted
 per tier from wood up to diamond and stored as real items with durability on
 each stack. The held tool determines mining speed and combat damage; the wrong
 tool works at bare-hand pace, and only a pickaxe of the right tier yields ore.
-Old tools stay in your inventory instead of being replaced.
+Old tools stay in your inventory instead of being replaced. The off-hand holds a
+real stack: L1+R1 swaps hands, an off-hand torch lights the area, and while
+holding a tool L2 places the off-hand block/torch without switching slots.
 
 Holding up or down in any menu autorepeats after a beat.
 

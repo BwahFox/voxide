@@ -23,10 +23,12 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
   world -> place block -> save -> title -> load (edit + inventory restored),
   storage/player page navigation and off-hand placement. Free RAM rose to about
   53 KiB after removing count tables/old readers.
-- Still to do: off-hand torch light + block placement fallback, old demo
-  creative-snapshot compatibility, dedicated chest/furnace gate journeys,
-  PC-port parity sync, tests/docs/goldens updated for the new UI, and final
-  1.0 polish/release gates.
+- Off-hand behavior: real stack, swap-hands, off-hand torch light, and L2
+  fallback placement of an off-hand block/torch while the main hand holds a
+  tool or is empty.
+- Still to do: old demo creative-snapshot compatibility, dedicated
+  chest/furnace gate journeys, PC-port parity sync, tests/docs/goldens updated
+  for the new UI, and final 1.0 polish/release gates.
 
 ## Why
 

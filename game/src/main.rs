@@ -4171,6 +4171,28 @@ fn main() {
 
                 // Place: tap L2. Seeds plant a crop on soil; everything else places
                 // the selected block, consuming one from the inventory.
+                let mut offhand_used = false;
+                {
+                    let off = unsafe { STOCK.offhand };
+                    let main = player.selected;
+                    let can_offhand = !off.is_empty()
+                        && in_placeable(off.item)
+                        && (main == AIR || inventory::is_tool_item(main));
+                    if !used
+                        && can_offhand
+                        && pick.hit
+                        && (use_pressed || use_repeat)
+                    {
+                        let sel = unsafe { STOCK.selected } as usize;
+                        let held = unsafe { STOCK.slots[sel] };
+                        unsafe {
+                            STOCK.slots[sel] = off;
+                            STOCK.offhand = held;
+                            player.selected = held_item();
+                        }
+                        offhand_used = true;
+                    }
+                }
                 if !used
                     && player.selected != BOW
                     && player.selected != WHEAT_ITEM
@@ -4321,6 +4343,17 @@ fn main() {
                     } else {
                         sfx::blip(); // nothing placed (empty stack or blocked cell)
                     }
+                }
+
+                if offhand_used {
+                    let sel = unsafe { STOCK.selected } as usize;
+                    unsafe {
+                        let placed = STOCK.slots[sel];
+                        let main_hand = STOCK.offhand;
+                        STOCK.slots[sel] = main_hand;
+                        STOCK.offhand = placed;
+                    }
+                    player.selected = held_item();
                 }
 
                 // Fishing: a cast line counts down to a bite, then lands a fish.
@@ -4490,7 +4523,9 @@ fn main() {
             telemetry::stage_begin(ST_RENDER);
             gte_load_camera(&cam);
             telemetry::stage_begin(ST_R_WORLD);
-            let (_world_quads, _face_work) = render_world(&cam, player.selected == TORCH);
+            let held_torch = player.selected == TORCH
+                || unsafe { STOCK.offhand.item == TORCH && !STOCK.offhand.is_empty() };
+            let (_world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam)) };
