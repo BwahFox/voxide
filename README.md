@@ -220,10 +220,11 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   for a second Cross press. Cross enters a page or does the row, left/right changes a value,
   Circle goes up one page (and closes the menu from the first), Start closes it
   from anywhere. Each page remembers its row
-- Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS and CREDITS;
-  Cross confirms. PLAY GAME opens the worlds list, where you can load a named
-  save or create a new world; CONTROLS and CREDITS open their cards; SETTINGS
-  opens the same OPTIONS pages as the game menu, minus CHEATS
+- Main menu: up/down moves between PLAY GAME, CONTROLS, SETTINGS, CREDITS and
+  ATTRACT MODE; Cross confirms. PLAY GAME opens the worlds list, where you can
+  load a named save or create a new world; CONTROLS and CREDITS open their
+  cards; SETTINGS opens the same OPTIONS pages as the game menu, minus CHEATS;
+  ATTRACT MODE chains demos directly until any controller input
 
 Settings are never written on their own. Changes to the sticks, volumes,
 brightness, screen position, UI safe area, view bobbing and the tutorial switch
@@ -367,6 +368,9 @@ breakdown and links; the short version:
   plus seven CC0 OpenGameArt tracks by Brandon75689, Augmentality, Brandon
   Morris, Écrivain, cynicmusic / The Cynic Project, and Tsorthan Grove; all are
   converted to XA-ADPCM and credited on the credits card. See "Music" below.
+- **Boot intro** is adapted from Purring Cat Studios' `PCSLOGO2001.sb3`: its
+  white logo and its own non-copyrighted `Purring Cat Studios` recording,
+  cooked to `assets/intro/INTRO.XA` for the PS1 build.
 - **Block textures** are the "16x16 Block Texture Set" from OpenGameArt.
 - **Sound effects** come from [Kenney](https://kenney.nl) (Impact Sounds, RPG
   Audio, Interface Sounds) and from freesound.org, where the recordings are by

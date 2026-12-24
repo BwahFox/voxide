@@ -212,7 +212,9 @@ To run:
 Music: Mulula VGM Loops, Simple Piano Music Vol 1, CC BY 4.0,
 https://mululavgmloops.itch.io/, plus CC0 OpenGameArt tracks by Brandon75689,
 Augmentality, Brandon Morris, Écrivain, cynicmusic / The Cynic Project, and
-Tsorthan Grove. Full credits and licenses: assets/pack/CREDITS.md in the repo.
+Tsorthan Grove. Boot intro adapted from Purring Cat Studios' `PCSLOGO2001.sb3`
+(its white logo and non-copyrighted `Purring Cat Studios` recording).
+Full credits and licenses: assets/pack/CREDITS.md in the repo.
 
 Game code is GPL-2.0-or-later. VoXide is an original implementation inspired by
 Minecraft; it ships no Mojang assets and is not affiliated with Mojang or
