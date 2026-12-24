@@ -12,12 +12,21 @@ slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
   for chests, 4-byte save-record form, old-counts/tools/armor/off-hand and
   chest migration, reverse legacy bridge, and fixed-width v25 player/chest slot
   codecs with tests.
-- Phase 2 started: `save.rs` now writes VOXS v25 slot records and migrates
-  v23/v24 saves (temporarily flattening decoded slots back into the old runtime
-  model while gameplay/UI are migrated). Pre-v23 reader code (`MAGIC_V1`,
-  `load_v1`, flat edits, old layout branches) has been removed, per the rolling
-  two-format policy. Still to do: runtime/UI integration and direct slot
-  read/write without the temporary downgrade bridge.
+- Phase 2/3/4 in progress: the runtime now uses `STOCK: SlotInventory` directly
+  (real 36-slot storage/hotbar, per-stack tool/armor durability, real off-hand
+  stack, 27-slot chest arrays, slot-based inventory/player/chest/furnace UI,
+  HUD hotbar/durability/off-hand, curated 36-slot cheat kit), and VOXS v25
+  reads/writes slot records directly while migrating v23/v24 saves. Pre-v23
+  reader code (`MAGIC_V1`, `load_v1`, flat edits, old layout branches) has been
+  removed. The old count-based UI was replaced; `inv.rs` is now the slot UI.
+  Verified: compile + gate-disc + host tests, emulator gate smoke for new
+  world -> place block -> save -> title -> load (edit + inventory restored),
+  storage/player page navigation and off-hand placement. Free RAM rose to about
+  53 KiB after removing count tables/old readers.
+- Still to do: off-hand torch light + block placement fallback, old demo
+  creative-snapshot compatibility, dedicated chest/furnace gate journeys,
+  PC-port parity sync, tests/docs/goldens updated for the new UI, and final
+  1.0 polish/release gates.
 
 ## Why
 

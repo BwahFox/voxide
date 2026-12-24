@@ -68,27 +68,11 @@ fn reachable(i: usize) -> bool {
     (unsafe { AT_BENCH }) || !needs_bench(i)
 }
 
-/// The player's tier for a tiered output.
+/// Makeable now: affordable and reachable here. Tools and armor are real
+/// items now, so any tier can be crafted again even if you own a better one.
 #[optimize(size)]
-fn have_tier(p: &Player, out: u8) -> u8 {
-    match out {
-        CRAFT_PICK => p.pick,
-        CRAFT_AXE => p.axe,
-        CRAFT_SHOVEL => p.shovel,
-        CRAFT_SWORD => p.sword,
-        _ => 0, // armour pieces are items: any number, never a tier to beat
-    }
-}
-
-/// Makeable now: affordable, reachable here, and not a tier already owned
-/// in full (the same tier replaces a worn tool or set).
-#[optimize(size)]
-fn makeable(i: usize, p: &Player) -> bool {
-    let r = crate::layout::recipe(i);
-    let t = r.out_qty as u8;
-    let have = have_tier(p, r.out);
-    // A lower tier is never worth it; the same tier only replaces a worn one.
-    craftable_here(i) && !(tiered(r.out) && (t < have || (t == have && tier_full(p, r.out, t))))
+fn makeable(i: usize, _p: &Player) -> bool {
+    craftable_here(i)
 }
 
 /// The recipes of one column: every tier of a tiered output (in layout
@@ -155,20 +139,8 @@ fn columns(p: &Player, out: &mut [u8; RECIPE_CAP]) -> usize {
 
 /// The tier a column opens on: the first one above what you have.
 #[optimize(size)]
-fn default_tier(t: &[u8; 4], nt: usize, p: &Player) -> usize {
-    let o = crate::layout::recipe(t[0] as usize).out;
-    if !tiered(o) {
-        return 0;
-    }
-    let have = have_tier(p, o);
-    let mut k = 0;
-    while k < nt {
-        if crate::layout::recipe(t[k] as usize).out_qty as u8 > have {
-            return k;
-        }
-        k += 1;
-    }
-    nt - 1
+fn default_tier(_t: &[u8; 4], _nt: usize, _p: &Player) -> usize {
+    0
 }
 
 #[optimize(size)]
@@ -457,7 +429,7 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     while k < r.n_in as usize {
         let x = 20 + k as i16 * 66;
         let item = r.in_item[k];
-        let have = unsafe { INV[item as usize] };
+        let have = inv_count(item);
         draw_icon(x, 142, item, 128);
         let mut hb = [0u8; 5];
         let mut nb = [0u8; 5];
@@ -488,23 +460,11 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
                 font,
                 238,
                 156,
-                number(unsafe { INV[kind as usize] }, &mut hb),
+                number(inv_count(kind), &mut hb),
                 GREY,
             );
         } else {
-            let have = have_tier(p, r.out) as usize;
-            let word = TIER_WORD[have.min(4)];
-            let what = match r.out {
-                CRAFT_AXE => "AXE",
-                CRAFT_SHOVEL => "SHOVEL",
-                CRAFT_SWORD => "SWORD",
-                _ => "PICK",
-            };
-            ui_text(font, 166, 156, "HAVE:", GREY);
-            ui_text(font, 214, 156, word, GREY);
-            if have > 0 {
-                ui_text(font, 222 + word.len() as i16 * 8, 156, what, GREY);
-            }
+            ui_text(font, 166, 156, "CRAFT ANY TIME", GREY);
         }
     } else {
         let mut mb = [0u8; 5];
@@ -516,7 +476,7 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
             font,
             238,
             156,
-            number(unsafe { INV[r.out as usize] }, &mut hb),
+            number(inv_count(r.out), &mut hb),
             GREY,
         );
     }

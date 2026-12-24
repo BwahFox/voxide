@@ -181,18 +181,23 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   selects, Cross crafts (hold for more), Triangle crafts as many as the
   ingredients allow, Select hides what you lack materials for, R2 lays a
   small recipe in the 2x2 grid
-- Triangle: inventory, opened on the player page; L1/R1 page to the item
-  tabs. Select shows the full catalogue instead of what you own
-- In every inventory screen (item tabs and hotbar, the player page and its
-  2x2 grid, chests, furnaces) the four face buttons mean the same thing, and
-  a prompt bar at the bottom shows what each does for the slot under the
+- Triangle: inventory, opened on the STORAGE page (27 main storage slots +
+  the 9-slot hotbar). L1/R1 page between STORAGE and PLAYER, plus the sorted
+  catalogue tabs in creative; L2/R2 page a long catalogue. Creative Cross
+  takes a fresh stack from the catalogue and Triangle adds one to the pack
+- In every inventory screen (storage, player page and its armor/off-hand/2x2
+  grid, chests, furnaces) the four face buttons mean the same thing, and a
+  prompt bar at the bottom shows what each does for the slot under the
   cursor: Cross takes a stack, then places it (swapping with what is there);
-  Square takes half, then places one (hold it to keep placing in a chest);
-  Triangle quick-moves the stack under the cursor (to the hotbar, back to
-  the pack, across to the chest or furnace, wears armour, crafts all; hold it
-  in a chest or furnace to keep moving every stack in that pane); Circle puts
-  the stack in hand back, or closes the screen when the hand is empty. L3 in
-  the inventory sorts the hotbar by name
+  Square takes half, or places one when carrying a stack; Triangle
+  quick-moves the stack under the cursor (hotbar <-> storage, chest <-> pack,
+  furnace output to pack, armor off, grid cell to pack, crafts all on the
+  result slot); Circle puts the stack in hand back or closes the screen when
+  empty. L3 sorts the hotbar by name
+- Tools are real inventory items with durability on each stack: crafting a
+  replacement keeps the old tool in your pack/hotbar, and the tool you are
+  holding decides mining speed/attack damage. The off-hand holds a real stack
+  and L1+R1 swaps hands
 - L2: use -- interact with the targeted mob or block (chest, furnace, bed,
   enchant table, door, lever), otherwise place/use the held block or item
   (bucket, wheat, ...); sneak + L2 force-places. With the bow in hand L2 is
@@ -200,7 +205,7 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   tamed wolf with a non-food item toggles sit/follow (meat still heals)
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
-  always shown above the HUD/hotbar
+  shown at the top centre of the screen
 - R3: pick the block under the crosshair onto the hotbar (the item is selected
   if already on the bar; survival needs it in the pack, creative stocks it)
 - R2: tap to attack the mob under the crosshair, hold to mine the targeted
@@ -246,14 +251,11 @@ GAMEPLAY > TUTORIAL turns it on.
 Fresh settings also start UI SAFE AREA at 90% for TV overscan; existing saved
 settings keep their stored values.
 
-There are four tools, a pickaxe, axe, shovel and sword, each crafted per tier
-from wood up to diamond. They wear out at Java's rates, a better one
-auto-equips, and the game picks whichever suits the block under your
-crosshair, so the slot beside the hotbar changes as you look around. Using the
-right tool is what makes a block break quickly; the wrong one works at
-bare-hand pace. Only a pickaxe of the right tier will yield ore. The weapon you
-swing at mobs is your choice, from the player page: fist, sword, axe, pickaxe
-or shovel, each with Java's damage and attack speed.
+There are four tool classes, a pickaxe, axe, shovel and sword, each crafted
+per tier from wood up to diamond and stored as real items with durability on
+each stack. The held tool determines mining speed and combat damage; the wrong
+tool works at bare-hand pace, and only a pickaxe of the right tier yields ore.
+Old tools stay in your inventory instead of being replaced.
 
 Holding up or down in any menu autorepeats after a beat.
 

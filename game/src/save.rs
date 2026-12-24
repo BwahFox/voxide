@@ -19,8 +19,7 @@ use crate::inventory::{
 use crate::{
     Player, AIR, BLOCK_KINDS, CHEST, CHEST_D, CHEST_INV, CHEST_USED, CHEST_X, CHEST_Y, CHEST_Z,
     EDITS, FURNACE, FURN_D, FURN_FUEL, FURN_IN, FURN_IN_N, FURN_OUT, FURN_OUT_N, FURN_PROG,
-    FURN_USED, FURN_X, FURN_Y, FURN_Z, HOTBAR, HOTBAR_SEL, HOTBAR_VIS, INV, MAX_CHESTS, MAX_EDITS,
-    MAX_FURNACES, PLACEABLE,
+    FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS, MAX_EDITS, MAX_FURNACES, STOCK,
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
 use psx_mc::{
@@ -747,7 +746,6 @@ const MAX_PAYLOAD: usize =
         + MAX_FURNACES * furn_rec(CUR)
         + crate::edits::CARD_MAX
         + crate::sign::SAVE_MAX;
-const _: () = assert!(HOTBAR_VIS <= OFF_INV - OFF_HOTBAR);
 
 // Serialization scratch (BSS, not stack: the payload is ~12.5 KiB at most).
 static mut BUF: [u8; MAX_PAYLOAD + REGION_HDR] = [0; MAX_PAYLOAD + REGION_HDR];
@@ -815,27 +813,6 @@ pub fn probe() -> Probe {
     Probe::NoSave
 }
 
-/// Build the old count-based migration view of the current runtime state
-/// while the runtime still uses INV/HOTBAR/tool stats. Removed once the
-/// runtime stores SlotInventory directly.
-#[inline(never)]
-#[optimize(size)]
-fn current_legacy(p: &Player) -> inventory::LegacyPlayer {
-    unsafe {
-        inventory::LegacyPlayer {
-            counts: *core::ptr::addr_of!(INV),
-            hotbar: *core::ptr::addr_of!(HOTBAR),
-            selected: HOTBAR_SEL as u8,
-            tool_tiers: [p.pick, p.axe, p.shovel, p.sword],
-            tool_dur: p.tool_dur,
-            worn: p.worn,
-            armor_dur: p.armor_dur,
-            offhand: p.offhand,
-            item_dur: p.item_dur,
-        }
-    }
-}
-
 /// Lay player, inventory, hotbar, world, weather, chests, furnaces and edit
 /// deltas into any slice as one save payload; returns its length.
 #[inline(never)]
@@ -864,24 +841,8 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     buf[38] = 0;
     buf[39] = 0;
     buf[40] = 0;
-    {
-        let legacy = current_legacy(p);
-        let (inv, _) = inventory::migrate_legacy(&legacy);
-        // Preserve taken-off armor durability from the old SPARE table when
-        // it is still represented as one armor piece in the pack.
-        let spare = crate::equip::spare_get();
-        let mut write_inv = inv;
-        let mut si = 0usize;
-        while si < inventory::INV_SLOTS {
-            let st = write_inv.slots[si];
-            if let Some((tier, slot)) = crate::armor_piece(st.item) {
-                let k = (st.item - crate::ARMOR0) as usize;
-                if spare[k] > 0 && spare[k] < crate::ARMOR_DUR[tier][slot] {
-                    write_inv.slots[si].durability = spare[k];
-                }
-            }
-            si += 1;
-        }
+    unsafe {
+        let write_inv = STOCK;
         buf[OFF_HOTBAR_SEL] = write_inv.selected;
         buf[OFF_HOTBAR..OFF_INV].fill(0);
         let _ = inventory::write_player_slots(&write_inv, &mut buf[OFF_INV..]);
@@ -963,7 +924,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
                 put_i16(buf, off + 4, CHEST_Z[i] as i16);
                 buf[off + 6] = CHEST_D[i];
                 buf[off + 7] = 0;
-                let (slots, _) = inventory::migrate_legacy_chest(&CHEST_INV[i]);
+                let slots = CHEST_INV[i];
                 let _ = inventory::write_chest_slots(&slots, &mut buf[off + CUR.pos..]);
                 off += CUR.pos + CHEST_SLOTS_BYTES;
                 chests += 1;
@@ -1748,38 +1709,6 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
     out
 }
 
-/// The equipment block of a v23/v24 save, every id checked against its slot.
-#[optimize(size)]
-fn read_equip(p: &mut Player, buf: &[u8]) {
-    let mut k = 0;
-    while k < 4 {
-        let w = buf[OFF_EQUIP + k];
-        p.worn[k] = match crate::armor_piece(w) {
-            Some((_, slot)) if slot == k => w,
-            _ => AIR,
-        };
-        if p.worn[k] == AIR || p.armor_dur[k] == 0 {
-            p.worn[k] = AIR;
-            p.armor_dur[k] = 0;
-        }
-        k += 1;
-    }
-    p.offhand = kind(buf[OFF_EQUIP + 4]);
-    let w = buf[OFF_EQUIP + 5];
-    p.weapon = if crate::equip::WEAPONS.contains(&w) {
-        w
-    } else {
-        crate::TOOL_NONE
-    };
-    let mut spare = [0u16; crate::ARMOR_KINDS as usize];
-    k = 0;
-    while k < spare.len() {
-        spare[k] = get_u16(buf, OFF_EQUIP + 8 + k * 2);
-        k += 1;
-    }
-    crate::equip::spare_set(spare);
-}
-
 /// Version 25: decode real slot stacks, then temporarily flatten them into the
 /// old runtime model while gameplay/UI are migrated. Once the runtime uses
 /// SlotInventory directly this downgrade disappears.
@@ -1807,28 +1736,8 @@ fn load_v25(p: &mut Player, buf: &[u8], l: Layout) -> bool {
     let Some(inv) = slot_bytes.and_then(|b| inventory::read_player_slots(b, selected)) else {
         return false;
     };
-    let legacy = inventory::downgrade_to_legacy(&inv);
-    p.pick = legacy.tool_tiers[0];
-    p.axe = legacy.tool_tiers[1];
-    p.shovel = legacy.tool_tiers[2];
-    p.sword = legacy.tool_tiers[3];
-    p.worn = legacy.worn;
-    p.armor_dur = legacy.armor_dur;
-    p.offhand = legacy.offhand;
-    p.weapon = if p.sword > 0 {
-        crate::TOOL_SWORD
-    } else {
-        crate::TOOL_NONE
-    };
-    p.tool_dur = legacy.tool_dur;
-    p.item_dur = legacy.item_dur;
-    unsafe {
-        HOTBAR_SEL = (legacy.selected as usize).min(HOTBAR_VIS - 1);
-        HOTBAR = legacy.hotbar;
-        INV = legacy.counts;
-    }
-    p.selected = unsafe { HOTBAR[HOTBAR_SEL] };
-    crate::equip::spare_set([0; crate::ARMOR_KINDS as usize]);
+    unsafe { STOCK = inv };
+    p.selected = unsafe { STOCK.selected_stack().item };
     read_contents(buf, l);
     true
 }
@@ -1847,45 +1756,79 @@ fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
     p.y = get_i32(buf, 12);
     p.z = get_i32(buf, 16);
     p.yaw = get_u16(buf, 20);
-    p.pick = buf[22];
-    p.selected = kind(buf[23]);
     p.health = get_i32(buf, 24);
     p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
     p.efficiency = buf[33];
     p.xp = get_i32(buf, 34);
-    p.axe = buf[38];
-    p.shovel = buf[39];
-    p.sword = buf[40];
     p.sharpness = buf[OFF_EXTRA];
     p.protection = buf[OFF_EXTRA + 1];
     p.food_items = get_i32(buf, OFF_EXTRA + 4);
     p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
     p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
-    let mut k = 0;
+    let mut legacy = inventory::LegacyPlayer {
+        counts: [0; BLOCK_KINDS],
+        hotbar: [AIR; inventory::HOTBAR_SLOTS],
+        selected: (buf[OFF_HOTBAR_SEL] as usize % inventory::HOTBAR_SLOTS) as u8,
+        tool_tiers: [buf[22], buf[38], buf[39], buf[40]],
+        tool_dur: [0; 4],
+        worn: [AIR; inventory::ARMOR_SLOTS],
+        armor_dur: [0; inventory::ARMOR_SLOTS],
+        offhand: kind(buf[OFF_EQUIP + 4]),
+        item_dur: [0; 3],
+    };
+    let mut k = 0usize;
     while k < 4 {
-        p.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
-        p.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
+        legacy.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
+        legacy.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
         k += 1;
     }
     k = 0;
     while k < 3 {
-        p.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
+        legacy.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
         k += 1;
     }
-    read_equip(p, buf);
-    unsafe {
-        HOTBAR_SEL = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
-        let mut h = 0;
-        while h < HOTBAR_VIS {
-            HOTBAR[h] = kind(buf[OFF_HOTBAR + h]);
-            h += 1;
-        }
-        let mut k = 0;
-        while k < BLOCK_KINDS {
-            INV[k] = get_u16(buf, OFF_INV + k * 2);
-            k += 1;
-        }
+    k = 0;
+    while k < inventory::HOTBAR_SLOTS {
+        legacy.hotbar[k] = kind(buf[OFF_HOTBAR + k]);
+        k += 1;
     }
+    k = 0;
+    while k < BLOCK_KINDS {
+        legacy.counts[k] = get_u16(buf, OFF_INV + k * 2);
+        k += 1;
+    }
+    k = 0;
+    while k < 4 {
+        let w = buf[OFF_EQUIP + k];
+        legacy.worn[k] = match crate::armor_piece(w) {
+            Some((_, slot)) if slot == k => w,
+            _ => AIR,
+        };
+        if legacy.worn[k] == AIR || legacy.armor_dur[k] == 0 {
+            legacy.worn[k] = AIR;
+            legacy.armor_dur[k] = 0;
+        }
+        k += 1;
+    }
+    let (inv, _) = inventory::migrate_legacy(&legacy);
+    unsafe { STOCK = inv };
+    // Old spare armor durability (taken-off armor in counts): restore onto a
+    // matching inventory stack when present.
+    let mut si = 0usize;
+    while si < inventory::INV_SLOTS {
+        unsafe {
+            let st = STOCK.slots[si];
+            if let Some((tier, slot)) = crate::armor_piece(st.item) {
+                let idx = (st.item - crate::ARMOR0) as usize;
+                let sp = get_u16(buf, OFF_EQUIP + 8 + idx * 2);
+                if sp > 0 && sp < crate::ARMOR_DUR[tier][slot] {
+                    STOCK.slots[si].durability = sp;
+                }
+            }
+        }
+        si += 1;
+    }
+    p.selected = unsafe { STOCK.selected_stack().item };
     read_contents(buf, l);
     true
 }
@@ -1939,12 +1882,13 @@ fn read_contents(buf: &[u8], l: Layout) {
             if l.slots {
                 let slots = inventory::read_chest_slots(&buf[off + l.pos..])
                     .unwrap_or([ItemStack::EMPTY; CHEST_SLOTS]);
-                CHEST_INV[i] = inventory::downgrade_chest_slots(&slots);
+                CHEST_INV[i] = slots;
             } else {
+                let mut counts = [0u16; BLOCK_KINDS];
                 let mut held = off + l.pos + CHEST_BITS;
                 let mut k = 0;
                 while k < BLOCK_KINDS {
-                    CHEST_INV[i][k] = if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
+                    counts[k] = if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
                         held += 2;
                         get_u16(buf, held - 2)
                     } else {
@@ -1952,6 +1896,8 @@ fn read_contents(buf: &[u8], l: Layout) {
                     };
                     k += 1;
                 }
+                let (slots, _) = inventory::migrate_legacy_chest(&counts);
+                CHEST_INV[i] = slots;
             }
         }
         // The whole list was measured before anything changed.

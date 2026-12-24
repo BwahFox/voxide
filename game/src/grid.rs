@@ -228,13 +228,13 @@ pub fn put(c: usize, item: u8, n: u16) -> u16 {
         }
         let room = CELL_MAX - if KIND[c] == item { COUNT[c] } else { 0 };
         let creative = crate::mode::creative();
-        let avail = if creative { CELL_MAX } else { INV[item as usize] };
+        let avail = if creative { CELL_MAX } else { crate::inv_count(item) };
         let m = n.min(room).min(avail);
         if m == 0 {
             return 0;
         }
         if !creative {
-            INV[item as usize] -= m;
+            let _ = crate::STOCK.remove_item(item, m);
         }
         KIND[c] = item;
         COUNT[c] += m;
@@ -271,6 +271,38 @@ pub fn take_all(c: usize) -> (u8, u16) {
     (k, n)
 }
 
+/// Remove the cell's contents directly into the caller's hand (no inventory
+/// deposit). Used by the slot UI's carry hand.
+#[optimize(size)]
+pub fn take_cell(c: usize) -> (u8, u16) {
+    unsafe {
+        let k = KIND[c];
+        let n = COUNT[c];
+        KIND[c] = AIR;
+        COUNT[c] = 0;
+        (k, n)
+    }
+}
+
+/// Put up to `n` of `item` into cell `c` directly from the carry hand; an
+/// occupied different kind refuses.
+#[optimize(size)]
+pub fn place_cell(c: usize, item: u8, n: u16) -> u16 {
+    unsafe {
+        if KIND[c] != AIR && KIND[c] != item {
+            return 0;
+        }
+        let room = CELL_MAX - if KIND[c] == item { COUNT[c] } else { 0 };
+        let m = n.min(room);
+        if m == 0 {
+            return 0;
+        }
+        KIND[c] = item;
+        COUNT[c] += m;
+        m
+    }
+}
+
 /// The recipe book: lay the shape that makes `out` into the grid, one item a
 /// cell, from the inventory. The grid is emptied first. False when the
 /// inventory cannot pay for it or the grid has no such recipe.
@@ -297,7 +329,7 @@ pub fn fill_recipe(out: u8) -> bool {
     if !crate::mode::virtual_creative() {
         let mut k = 0;
         while k < BLOCK_KINDS {
-            if need[k] > unsafe { INV[k] } {
+            if need[k] > crate::inv_count(k as u8) {
                 return false;
             }
             k += 1;

@@ -52,10 +52,10 @@ fn weapon_index(class: u8) -> usize {
 /// The class and tier swung at a mob: the chosen weapon while you own it,
 /// else the bare fist.
 #[optimize(size)]
-pub fn weapon_of(p: &Player) -> (u8, u8) {
-    let tier = tool_tier(p, p.weapon);
-    if p.weapon != TOOL_NONE && tier > 0 {
-        (p.weapon, tier)
+pub fn weapon_of(_p: &Player) -> (u8, u8) {
+    let (class, tier) = held_tool();
+    if class == TOOL_SWORD || class == TOOL_AXE || class == TOOL_PICK || class == TOOL_SHOVEL {
+        (class, tier)
     } else {
         (TOOL_NONE, 0)
     }
@@ -93,73 +93,64 @@ pub fn wear_per_hit(class: u8) -> u16 {
     }
 }
 
-/// Worn uses of a taken-off armour piece, by kind - ARMOR0. 0 = every copy
-/// held is new.
-static mut SPARE: [u16; ARMOR_KINDS as usize] = [0; ARMOR_KINDS as usize];
-
-/// No spare armour: a cold boot's, for a new session.
+/// Kept as a no-op for old save/UI callers until they are migrated; armor
+/// durability lives on the armor-slot stack now.
 #[optimize(size)]
-pub fn reset() {
-    unsafe { SPARE = [0; ARMOR_KINDS as usize] };
-}
+pub fn reset() {}
 
 #[optimize(size)]
 pub fn spare_get() -> [u16; ARMOR_KINDS as usize] {
-    unsafe { SPARE }
+    [0; ARMOR_KINDS as usize]
 }
 
 #[optimize(size)]
-pub fn spare_set(v: [u16; ARMOR_KINDS as usize]) {
-    unsafe { SPARE = v };
-}
+pub fn spare_set(_v: [u16; ARMOR_KINDS as usize]) {}
 
 /// Wear the armour piece `kind` from the inventory. A piece already in that
 /// slot goes back to the inventory first. Err is the line for the screen.
 #[optimize(size)]
 pub fn wear(p: &mut Player, kind: u8) -> Result<(), &'static str> {
-    let Some((t, slot)) = armor_piece(kind) else {
+    let Some((_t, slot)) = armor_piece(kind) else {
         return Err("NOT ARMOR");
     };
-    if unsafe { INV[kind as usize] } == 0 {
+    if unsafe { STOCK.count_item(kind) } == 0 {
         return Err("YOU HAVE NONE");
     }
-    if p.worn[slot] != AIR {
+    if !unsafe { STOCK.armor[slot] }.is_empty() {
         take_off(p, slot)?;
     }
-    let k = (kind - ARMOR0) as usize;
+    // Take one matching armor piece stack out of the pack (armor is max 1).
+    let mut found = None;
     unsafe {
-        INV[kind as usize] -= 1;
-        p.armor_dur[slot] = if SPARE[k] > 0 {
-            SPARE[k]
-        } else {
-            ARMOR_DUR[t][slot]
-        };
-        SPARE[k] = 0;
+        let mut i = 0usize;
+        while i < inventory::INV_SLOTS {
+            if STOCK.slots[i].item == kind && !STOCK.slots[i].is_empty() {
+                found = Some(i);
+                break;
+            }
+            i += 1;
+        }
+        if let Some(i) = found {
+            let st = STOCK.slots[i];
+            STOCK.slots[i] = inventory::ItemStack::EMPTY;
+            STOCK.armor[slot] = st;
+        }
     }
-    p.worn[slot] = kind;
     Ok(())
 }
 
 /// Take the piece in `slot` off, back into the inventory.
 #[optimize(size)]
-pub fn take_off(p: &mut Player, slot: usize) -> Result<(), &'static str> {
-    let kind = p.worn[slot];
-    let Some((t, _)) = armor_piece(kind) else {
+pub fn take_off(_p: &mut Player, slot: usize) -> Result<(), &'static str> {
+    let st = unsafe { STOCK.armor[slot] };
+    if st.is_empty() {
         return Ok(());
-    };
-    let k = (kind - ARMOR0) as usize;
-    let left = p.armor_dur[slot];
-    unsafe {
-        if left < ARMOR_DUR[t][slot] {
-            if SPARE[k] > 0 {
-                return Err("YOU HOLD A WORN ONE ALREADY");
-            }
-            SPARE[k] = left;
-        }
-        INV[kind as usize] = INV[kind as usize].saturating_add(1);
     }
-    p.worn[slot] = AIR;
-    p.armor_dur[slot] = 0;
+    let left = unsafe { STOCK.add_stack(st) };
+    if !left.is_empty() {
+        return Err("INVENTORY FULL");
+    }
+    unsafe { STOCK.armor[slot] = inventory::ItemStack::EMPTY };
     Ok(())
 }
 
@@ -168,41 +159,34 @@ pub fn take_off(p: &mut Player, slot: usize) -> Result<(), &'static str> {
 pub fn take_all_off(p: &mut Player) {
     let mut s = 0;
     while s < 4 {
-        if take_off(p, s).is_err() {
-            // A second worn copy: it is still the same kind, so keep the
-            // count and let the older worn one stand for both.
-            unsafe { INV[p.worn[s] as usize] = INV[p.worn[s] as usize].saturating_add(1) };
-            p.worn[s] = AIR;
-            p.armor_dur[s] = 0;
-        }
+        let _ = take_off(p, s);
         s += 1;
     }
 }
 
-/// Swap the held hotbar item with the off-hand one (Java's swap-hands key).
-/// A kind lives in one place, so the two just trade.
+/// Swap the held hotbar stack with the off-hand stack (Java's swap-hands key).
 #[optimize(size)]
 pub fn swap_hands(p: &mut Player) {
+    let empty = unsafe { STOCK.selected_stack().is_empty() && STOCK.offhand.is_empty() };
+    if empty {
+        return;
+    }
     unsafe {
-        let sel = HOTBAR_SEL;
-        let held = HOTBAR[sel];
-        if held == AIR && p.offhand == AIR {
-            return;
-        }
-        HOTBAR[sel] = p.offhand;
-        p.offhand = held;
-        p.selected = HOTBAR[sel];
+        let held = STOCK.selected_stack();
+        let off = STOCK.offhand;
+        *STOCK.selected_stack_mut() = off;
+        STOCK.offhand = held;
+        p.selected = STOCK.selected_stack().item;
     }
     p.attack_t = 0; // switching items restarts the attack cooldown
     sfx::blip();
 }
 
-/// Drop an off-hand reference that lost its stack, as hotbar_sync does.
+/// Keep the cached held item kind in sync (off-hand stacks die with their
+/// slot now, so there is no dangling reference to clear).
 #[optimize(size)]
 pub fn sync(p: &mut Player) {
-    if p.offhand != AIR && unsafe { INV[p.offhand as usize] } == 0 {
-        p.offhand = AIR;
-    }
+    p.selected = held_item();
 }
 
 // -- the figure --------------------------------------------------------------
@@ -250,7 +234,8 @@ pub fn draw_figure(x: i16, y: i16, p: &Player) {
     rect(x + 16, y + 58, 8, 6, SHOE.0, SHOE.1, SHOE.2);
 
     // Boots, leggings, chestplate, helmet: each in its tier's colours.
-    if let Some((t, _)) = armor_piece(p.worn[3]) {
+    let armor = unsafe { STOCK.armor };
+    if let Some((t, _)) = armor_piece(armor[3].item) {
         let m = metal(t);
         rect(x + 8, y + 56, 8, 8, m[1].0, m[1].1, m[1].2);
         rect(x + 16, y + 56, 8, 8, m[1].0, m[1].1, m[1].2);
@@ -259,14 +244,14 @@ pub fn draw_figure(x: i16, y: i16, p: &Player) {
         rect(x + 8, y + 62, 8, 2, m[2].0, m[2].1, m[2].2);
         rect(x + 16, y + 62, 8, 2, m[2].0, m[2].1, m[2].2);
     }
-    if let Some((t, _)) = armor_piece(p.worn[2]) {
+    if let Some((t, _)) = armor_piece(armor[2].item) {
         let m = metal(t);
         rect(x + 8, y + 38, 16, 18, m[1].0, m[1].1, m[1].2);
         rect(x + 8, y + 38, 16, 2, m[0].0, m[0].1, m[0].2);
         rect(x + 15, y + 40, 2, 16, m[2].0, m[2].1, m[2].2);
         rect(x + 8, y + 54, 16, 2, m[2].0, m[2].1, m[2].2);
     }
-    if let Some((t, _)) = armor_piece(p.worn[1]) {
+    if let Some((t, _)) = armor_piece(armor[1].item) {
         let m = metal(t);
         rect(x + 8, y + 16, 16, 22, m[1].0, m[1].1, m[1].2);
         rect(x, y + 16, 8, 10, m[1].0, m[1].1, m[1].2);
@@ -277,7 +262,7 @@ pub fn draw_figure(x: i16, y: i16, p: &Player) {
         rect(x + 15, y + 18, 2, 18, m[2].0, m[2].1, m[2].2);
         rect(x + 8, y + 36, 16, 2, m[2].0, m[2].1, m[2].2);
     }
-    if let Some((t, _)) = armor_piece(p.worn[0]) {
+    if let Some((t, _)) = armor_piece(armor[0].item) {
         let m = metal(t);
         // The dome and the cheek guards; the eyes stay in the opening.
         rect(x + 7, y - 1, 18, 8, m[1].0, m[1].1, m[1].2);
