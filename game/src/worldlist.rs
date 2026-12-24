@@ -423,8 +423,44 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
     let _ = grey;
 }
 
+/// Reload the card's world list after a delete/copy and keep the selection valid.
+#[inline(never)]
+#[optimize(size)]
+fn reload_worlds(
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+    list: &mut save::Worlds,
+    sel: &mut usize,
+    extra: usize,
+) {
+    show_card_reading(font, fb);
+    *list = save::worlds();
+    if *sel >= list.count + extra {
+        *sel = (list.count + extra).saturating_sub(1);
+    }
+}
+
+/// Run a world copy to completion behind the memory-card screen. Returns
+/// None when the copy succeeded, otherwise the message to show.
+#[inline(never)]
+#[optimize(size)]
+fn copy_screen(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) -> Option<&'static str> {
+    if let Some(msg) = save::copy_world(slot) {
+        return Some(msg);
+    }
+    loop {
+        sfx::tick();
+        music::tick();
+        if let Some(msg) = save::copy_poll() {
+            crate::clear_saving_screen();
+            return if msg.is_empty() { None } else { Some(msg) };
+        }
+        crate::present_saving(fb, font);
+    }
+}
+
 /// Open the worlds menu. With `allow_create`, the first row creates a new
-/// world; saved worlds load on Cross and delete on Square.
+/// world; saved worlds load on Cross, copy/backup on Select and delete on Square.
 #[inline(never)]
 #[optimize(size)]
 pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
@@ -447,6 +483,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
     }
     let mut confirm = false;
     let mut failed = false;
+    let mut notice: &'static str = "";
     let mut prev = poll_pad().buttons;
     loop {
         let create_rows = allow_create as usize;
@@ -464,17 +501,15 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             if pad.pressed_since(prev, button::CIRCLE) {
                 confirm = false;
                 failed = false;
+                notice = "";
                 sfx::blip();
             } else if pad.pressed_since(prev, button::CROSS) {
                 let slot = list.entries[sel - create_rows].slot;
                 if save::delete_world(slot) {
                     confirm = false;
                     failed = false;
-                    show_card_reading(font, fb);
-                    list = save::worlds();
-                    if sel >= list.count + create_rows {
-                        sel = (list.count + create_rows).saturating_sub(1);
-                    }
+                    notice = "";
+                    reload_worlds(font, fb, &mut list, &mut sel, create_rows);
                     sfx::blip();
                 } else {
                     failed = true;
@@ -486,20 +521,23 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             return Action::None;
         } else if pad.pressed_since(prev, button::UP) {
             sel = if sel == 0 { rows - 1 } else { sel - 1 };
+            notice = "";
             sfx::blip();
         } else if pad.pressed_since(prev, button::DOWN) {
             sel = (sel + 1) % rows;
+            notice = "";
             sfx::blip();
         } else if pad.pressed_since(prev, button::TRIANGLE) {
+            notice = "";
             if let Some(slot) = demos_menu(font, fb) {
                 sfx::confirm();
                 return Action::PlayDemo(slot);
             }
             prev = poll_pad().buttons;
-            show_card_reading(font, fb);
-            list = save::worlds();
+            reload_worlds(font, fb, &mut list, &mut sel, create_rows);
             continue;
         } else if pad.pressed_since(prev, button::CROSS) {
+            notice = "";
             if allow_create && sel == 0 {
                 if let Some(w) = create_screen(font, fb, entropy) {
                     sfx::confirm();
@@ -510,9 +548,24 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             }
             let slot = list.entries[sel - create_rows].slot;
             return Action::Load(slot);
+        } else if pad.pressed_since(prev, button::SELECT) && (!allow_create || sel > 0) {
+            let slot = list.entries[sel - create_rows].slot;
+            failed = false;
+            match copy_screen(font, fb, slot) {
+                None => {
+                    notice = "COPIED";
+                    reload_worlds(font, fb, &mut list, &mut sel, create_rows);
+                    sfx::confirm();
+                }
+                Some(msg) => {
+                    notice = msg;
+                    sfx::blip();
+                }
+            }
         } else if pad.pressed_since(prev, button::SQUARE) && (!allow_create || sel > 0) {
             confirm = true;
             failed = false;
+            notice = "";
             sfx::blip();
         }
         prev = pad;
@@ -591,6 +644,9 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             if !(allow_create && sel == 0) && rows > 0 {
                 draw_details(font, &list.entries[sel - create_rows]);
             }
+            if !notice.is_empty() {
+                text(font, 148, notice, amber);
+            }
             if allow_create && sel == 0 {
                 text(font, 224, "X: CREATE  O: BACK", white);
             } else if rows == 0 {
@@ -598,7 +654,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 text(font, 224, "O: BACK", white);
             } else {
                 text(font, 212, "TRIANGLE: DEMOS", grey);
-                text(font, 224, "X: LOAD  []: DELETE  O: BACK", white);
+                text(font, 224, "X:LOAD []:DEL SEL:COPY O:BACK", white);
             }
         }
         draw_brightness_now();

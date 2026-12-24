@@ -2864,6 +2864,7 @@ fn can_craft(i: usize) -> bool {
 
 /// Consume a recipe's inputs and grant its output (item to INV, or tool upgrade).
 #[inline(never)]
+#[optimize(size)]
 fn craft(i: usize, player: &mut Player) {
     if !can_craft(i) {
         return;
@@ -5941,7 +5942,7 @@ static mut SAVING_SCREEN: bool = false;
 /// the pause menu until `save::pump` reports the outcome.
 #[optimize(size)]
 #[inline(never)]
-fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
+pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     if !unsafe { SAVING_SCREEN } {
         settle_gpu();
         loading::set_kind(loading::Kind::Save);
@@ -5958,6 +5959,12 @@ fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     draw_brightness_now();
     gpu::draw_sync();
     fb.swap();
+}
+
+/// Leave the memory-card screen after a world copy finishes.
+#[optimize(size)]
+pub(crate) fn clear_saving_screen() {
+    unsafe { SAVING_SCREEN = false };
 }
 
 /// Draw the front-end mark from flat pixel runs instead of textured quads.
@@ -10586,6 +10593,7 @@ pub(crate) fn spawn_stack_drop(
 
 /// Spawn a whole stack as a dropped item entity in front of the player. Used
 /// by inventory/container screens when CIRCLE is pressed with a carried stack.
+#[optimize(size)]
 pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, seed: u32) -> bool {
     let sy = sincos::sin_q12(player.yaw) as i32;
     let cy = sincos::cos_q12(player.yaw) as i32;
@@ -10606,6 +10614,7 @@ pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, see
 
 /// Drop overflow from a full player inventory on the ground at the player's
 /// current position (split into normal max-size stacks).
+#[optimize(size)]
 pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
     let item = normalize_item(item);
     if item == AIR || !inventory::is_valid_item(item) || n == 0 {
@@ -16251,6 +16260,7 @@ fn furn_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
     None
 }
 
+#[optimize(size)]
 fn furn_register(x: i32, y: i32, z: i32) {
     furn_register_in(x, y, z, world::dimension());
 }
@@ -16282,6 +16292,7 @@ fn furn_register_in(x: i32, y: i32, z: i32, d: u8) {
 }
 
 /// Remove a furnace, spilling its slots back into the player inventory.
+#[optimize(size)]
 fn furn_remove(x: i32, y: i32, z: i32) {
     if let Some(i) = furn_find(x, y, z) {
         unsafe {

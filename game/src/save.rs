@@ -579,6 +579,64 @@ pub fn delete_world(slot: u8) -> bool {
     c.delete(world_name_str(&name)).is_ok()
 }
 
+/// Statics for a copy in progress, sharing the save job and its staged writer.
+static mut JOB_COPY: bool = false;
+static mut COPY_DONE: bool = false;
+
+/// Start copying a saved world into the first free slot. Returns None when
+/// the card job has started, otherwise the message for the refusal. The source
+/// save is only read, never modified. Split-region experimental worlds are
+/// refused because their region files share global names.
+#[inline(never)]
+#[optimize(size)]
+pub fn copy_world(slot: u8) -> Option<&'static str> {
+    if crate::demo_run::playing() || busy() {
+        return Some("COPY FAILED");
+    }
+    let src = world_name(slot);
+    let buf = unsafe { &mut BUF[..] };
+    let len = match card().read(world_name_str(&src), buf) {
+        Ok(len) if len <= MAX_PAYLOAD => len,
+        Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
+        _ => return Some("COPY FAILED"),
+    };
+    if !payload_valid(&buf[..len]) {
+        return Some("COPY FAILED");
+    }
+    if len >= OFF_REGION + REGION_BYTES && buf[OFF_REGION] > 1 {
+        return Some("SPLIT WORLD");
+    }
+    unsafe {
+        PAYLOAD = len;
+        JOB_COPY = true;
+        COPY_DONE = false;
+        WRONG_CARD = false;
+        WRITING = false;
+        FORMAT_OK = false;
+        JOB.begin();
+    }
+    None
+}
+
+/// One frame of a copy in progress. Some("") when it copied, Some(message)
+/// when it failed, None while still running.
+#[optimize(size)]
+pub fn copy_poll() -> Option<&'static str> {
+    let out = pump();
+    unsafe {
+        if COPY_DONE {
+            COPY_DONE = false;
+            return Some("");
+        }
+        match out {
+            None => None,
+            Some(Outcome::Full) => Some("MEMORY CARD FULL"),
+            Some(Outcome::NoCard) | Some(Outcome::Removed) => Some("NO MEMORY CARD IN SLOT 1"),
+            Some(_) => Some("COPY FAILED"),
+        }
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn space(settings_file: &str) -> Space {
@@ -1231,6 +1289,8 @@ fn fail(o: Outcome) -> Option<Outcome> {
         JOB.abort();
         WRITING = false;
         JOB_DEMO = false;
+        JOB_COPY = false;
+        COPY_DONE = false;
         DEMO_SLOT = 0xFF;
         // A partial demo file is never left behind on a card that is still
         // answering; the demos menu also ignores/cleans invalid leftovers.
@@ -1266,6 +1326,11 @@ pub fn pump() -> Option<Outcome> {
         Ok(Step::Done) => unsafe {
             WRITING = false;
             FORMAT_OK = false;
+            if JOB_COPY {
+                JOB_COPY = false;
+                COPY_DONE = true;
+                return None;
+            }
             if JOB_DEMO {
                 JOB_DEMO = false;
                 DEMO_SAVED_SLOT = DEMO_SLOT;
@@ -1327,7 +1392,8 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if unsafe { JOB_DEMO } {
         return plan_demo(card);
     }
-    crate::settings_menu::prepare_card(card, unsafe { FORMAT_OK })?;
+    let copy = unsafe { JOB_COPY };
+    crate::settings_menu::prepare_card(card, if copy { false } else { unsafe { FORMAT_OK } })?;
     let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
     let n = card.list(&mut list)?;
     let mut used = 0;
@@ -1337,9 +1403,9 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     let (regions, table, next, owned) = unsafe { (REGIONS, TABLE, NEXT, OWNED) };
     let region = file_of(crate::world::dimension());
     let main = unsafe { &BUF[..PAYLOAD] };
-    let part = unsafe { &BUF[PAYLOAD..PAYLOAD + REGION_LEN] };
+    let part: &[u8] = if copy { &[] } else { unsafe { &BUF[PAYLOAD..PAYLOAD + REGION_LEN] } };
     // Saving a world onto a card that lacks its other regions would lose them.
-    if owned && regions > 1 {
+    if !copy && owned && regions > 1 {
         for r in 0..FILES {
             let rewritten = r == region && !part.is_empty();
             if !rewritten
@@ -1351,7 +1417,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             }
         }
     }
-    let cur = unsafe { CUR_SLOT };
+    let cur = if copy { None } else { unsafe { CUR_SLOT } };
     let target = match cur {
         Some(slot) => {
             if owned && !listed_name(&list, n, slot) {

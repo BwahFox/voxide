@@ -109,6 +109,11 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
   back without leaving the title screen.
+- Press **Select** on a saved world in the WORLDS list to copy it into the
+  first free world slot as a backup. The source save is only read; the copy
+  shows the memory-card progress screen and reports `COPIED` or the reason it
+  could not finish (including `MEMORY CARD FULL` before any write). Split-region
+  experimental worlds cannot be copied because their region files share names.
 - **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
   list them, play one with Cross or delete it with Square. Recorded demos use
   one hidden card file each (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`).
