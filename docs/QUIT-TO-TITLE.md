@@ -55,6 +55,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Equip toast, sleep prompt, footstep state, wet edge, HUD name popup, shown off hand and tool wear | main.rs | `reset_runtime_state` |
 | Last death point and toast, unsaved-change flag, latched sneak | main.rs | `reset_game_state` clears `HAS_DEATH`, `DEATH_TOAST_T`, `WORLD_DIRTY` and `SNEAK_LATCH` |
 | Load-world confirmation arm | menus.rs | `menus::reset_session` and `clear_msg` |
+| Live gameplay resting-stick centre (worn DualShock calibration) | main.rs | `reset_session` clears `LIVE_STICK_CENTER_VALID`, so the next play session captures a fresh rest centre |
 | Sim tick (blast seeds, animation clock) | main.rs | `reset_session` sets 0, as at a cold boot |
 | The world clock, frame counter, game clock, player, hotbar timers, mining state, portal dwell | main() locals | declared inside the loop pass, so new each pass |
 | Pause-menu page, every cursor, the cheats cursor, quit flags, menu message | menus.rs | `menus::reset_session` |

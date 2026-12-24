@@ -225,7 +225,9 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   TITLE.
   OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
   view bobbing, show coordinates), MUSIC & SOUNDS (music and SFX volumes),
-  STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone)
+  STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone;
+  each play session also calibrates a DualShock's resting stick centre from
+  its first near-centre poll so a worn or off-centre pad reads neutral)
   and GAMEPLAY (tutorial, TOGGLE SPRINT, TOGGLE SNEAK, CHEATS and RESET
   CHUNK...), then SAVE SETTINGS to keep what you changed. The death screen
   shows where you died; loading a different world with unsaved changes asks
