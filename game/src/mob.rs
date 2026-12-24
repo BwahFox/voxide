@@ -2526,7 +2526,7 @@ pub fn contact_damage(px: i32, py: i32, pz: i32) -> i32 {
 fn java_half_w(kind: u8) -> i32 {
     match kind {
         PIG | COW | SHEEP => 29,
-        CHICKEN => 13,
+        CHICKEN => 18, // visual wings span ~32 units; keep the pick box forgiving
         SPIDER => 45,
         CHARRED_SK => 22,
         _ => 19,

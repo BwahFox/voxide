@@ -9421,7 +9421,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             base, face, fdir, m, count,
         );
         emit_mob_parts(
-            cam, x, z, fx, fz, hw, h, 0,
+            cam, x, z, fx, fz, hw, h, y,
             &CHICKEN_PARTS, base, face, fdir, uv4(0, 0, 16, 16), flash, count,
         );
     } else if m.kind == mob::SPIDER {
@@ -9567,7 +9567,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         };
         emit_mob_parts(
             cam, x, z, fx, fz, hw, h,
-            if sitting { -h / 4 } else { 0 },
+            y - if sitting { h / 4 } else { 0 },
             parts, base, face, fdir, uv, flash, count,
         );
     }
