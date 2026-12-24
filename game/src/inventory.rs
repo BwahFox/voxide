@@ -467,8 +467,27 @@ pub fn migrate_legacy(legacy: &LegacyPlayer) -> (SlotInventory, [u16; LEGACY_KIN
         h += 1;
     }
 
-    // Old off-hand references the same count pool; move one stack there.
+    // Old off-hand references the same count pool; move one stack there. If
+    // the hotbar already took every one of that kind, split one back out so
+    // the off-hand item is not lost (old hotbar slots and off-hand shared the
+    // per-kind count).
     let off = legacy.offhand;
+    if off != AIR && off < LEGACY_KINDS as u8 && rem[off as usize] == 0 {
+        let mut i = 0usize;
+        while i < INV_SLOTS {
+            let st = inv.slots[i];
+            if st.item == off && !st.is_empty() {
+                if st.count > 1 {
+                    inv.slots[i].count -= 1;
+                } else {
+                    inv.slots[i] = ItemStack::EMPTY;
+                }
+                rem[off as usize] = 1;
+                break;
+            }
+            i += 1;
+        }
+    }
     if off != AIR && off < LEGACY_KINDS as u8 && rem[off as usize] > 0 {
         let max = item_max_stack(off) as u16;
         let take = rem[off as usize].min(max) as u8;

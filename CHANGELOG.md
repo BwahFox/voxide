@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (1.0 / 0.10 slot inventory)
+
+- Slot inventory overhaul on `exp/slot-inventory`: 36 real stacks (+ hotbar), 4 armor slots, real off-hand stack with torch light and L2 fallback placement, per-stack tool/armor durability, held-item tools, 27-slot chests, slot UI, VOXS v25 with v23/v24 migration, and shared `inventory.rs` model. Old creative demo snapshots migrate to the virtual catalogue with their hotbar/stacks preserved up to the 36-slot cap.
+- Foliage on top of a broken block (tall grass, flowers, saplings) now pops off automatically; tall grass still rolls its 1-in-8 seed drop. Generated meadow foliage density was reduced from 32% to about 12% of grass columns so clearing land leaves fewer AIR edits.
+- PC save format follows VOXS v25 (byte-compatible layout, v24/v23 migration, shared slot records) and PC matches the lighter meadow foliage and foliage pop-off behavior; the PC slot UI/runtime is still being ported.
+
 ## 0.9.1 | 2026-12-23
 
 - PS1 demo/attract playback no longer cancels from a DualShock that rests off-centre: each demo start captures the pad's resting stick centre, stick cancel uses a 60-count deadzone (the top gameplay setting), garbled/unknown pad polls are ignored for cancel, and the calibration clears on session reset. Buttons still cancel immediately and deliberate stick movement still returns to the title. Verified in the gate with a DualShock held 52 counts off-centre (stays in the demo) and a 120-count stick push (returns to title). Shipping link has 14,376 B free RAM.
