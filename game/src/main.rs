@@ -42,6 +42,7 @@ mod flame;
 mod grid;
 mod hand;
 mod inv;
+mod inventory;
 mod jukebox;
 #[cfg(not(any(
     feature = "block-lab",
@@ -723,6 +724,14 @@ fn armor_recipe_slot(out: u8) -> Option<usize> {
 /// the 16 chest inventories.
 const BLOCK_KINDS: usize = 128;
 
+const _: () = assert!(
+    inventory::TOOL_ITEM_BASE as usize >= bstate::EXT0 as usize + bstate::EXT_USED
+);
+const _: () = assert!(
+    inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
+        <= CRAFT_HELMET as usize
+);
+
 // Worn-armour tier (0 none, 1 iron, 2 diamond) scales incoming combat damage.
 /// Per piece (helmet, chestplate, leggings, boots) for iron and diamond, from
 /// minecraft.wiki/w/Armor: defense points, toughness, durability.
@@ -772,12 +781,13 @@ fn armor_tint(tier: usize) -> (u8, u8, u8) {
 }
 
 /// Defense points and toughness of the pieces still worn.
-fn armor_points(p: &Player) -> (i32, i32) {
+fn armor_points(_p: &Player) -> (i32, i32) {
     let (mut pts, mut tough) = (0, 0);
     let mut k = 0;
     while k < 4 {
-        if let Some((t, _)) = armor_piece(p.worn[k]) {
-            if p.armor_dur[k] > 0 {
+        let st = unsafe { STOCK.armor[k] };
+        if !st.is_empty() && st.durability > 0 {
+            if let Some((t, _)) = armor_piece(st.item) {
                 pts += ARMOR_POINTS[t][k];
                 tough += ARMOR_TOUGH[t];
             }
@@ -790,67 +800,62 @@ fn armor_points(p: &Player) -> (i32, i32) {
 /// Armour takes a hit of `raw` damage: each worn piece loses max(1, raw / 4)
 /// uses (minecraft.wiki/w/Durability#Armor durability). A piece at 0 breaks
 /// and is gone.
-fn wear_armor(p: &mut Player, raw: i32) {
+fn wear_armor(_p: &mut Player, raw: i32) {
     if raw <= 0 || crate::mode::creative() {
         return;
     }
     let loss = (raw / 4).max(1) as u16;
     let mut k = 0;
     while k < 4 {
-        if p.worn[k] != AIR {
-            p.armor_dur[k] = p.armor_dur[k].saturating_sub(loss);
-            if p.armor_dur[k] == 0 {
-                p.worn[k] = AIR;
-                sfx::break_block();
+        unsafe {
+            let st = STOCK.armor[k];
+            if !st.is_empty() && st.durability > 0 {
+                let mut s = st;
+                if s.damage(loss) {
+                    STOCK.armor[k] = inventory::ItemStack::EMPTY;
+                    sfx::break_block();
+                } else {
+                    STOCK.armor[k] = s;
+                }
             }
         }
         k += 1;
     }
 }
 
-/// The durability slot for a tool class.
-fn tool_slot(class: u8) -> usize {
-    match class {
-        TOOL_PICK => 0,
-        TOOL_AXE => 1,
-        TOOL_SHOVEL => 2,
-        _ => 3,
-    }
-}
-
 /// A tool of `class` is used `uses` times (minecraft.wiki/w/Durability: 1 for
-/// a block that does not break instantly, 1 for a sword hit). At 0 it breaks
-/// and its tier is gone.
-fn wear_tool(p: &mut Player, class: u8, uses: u16) {
-    if crate::mode::creative() {
+/// a block that does not break instantly, 1 for a sword hit). Durability is
+/// on the held item stack; at 0 the stack breaks and is gone.
+fn wear_tool(_p: &mut Player, class: u8, uses: u16) {
+    if crate::mode::creative() || class == TOOL_NONE {
         return;
     }
-    let tier = tool_tier(p, class);
-    if tier == 0 || class == TOOL_NONE {
+    let item = held_item();
+    let Some((c, _tier)) = inventory::tool_item_info(item) else {
+        return;
+    };
+    if c != class {
         return;
     }
-    let max = TOOL_DUR[tier as usize];
-    let d = &mut p.tool_dur[tool_slot(class)];
-    if *d == 0 || *d > max {
-        *d = max;
+    let before = held_stack();
+    let max = inventory::item_max_durability(item);
+    let mut s = before;
+    if s.durability == 0 || s.durability > max {
+        s.durability = max;
     }
-    let before = *d;
-    *d = d.saturating_sub(uses);
-    if *d == 0 {
-        match class {
-            TOOL_PICK => p.pick = 0,
-            TOOL_AXE => p.axe = 0,
-            TOOL_SHOVEL => p.shovel = 0,
-            _ => p.sword = 0,
-        }
+    let d0 = s.durability;
+    if s.damage(uses) {
+        unsafe { *STOCK.selected_stack_mut() = inventory::ItemStack::EMPTY };
         sfx::break_block();
         unsafe {
             EQUIP_MSG = "TOOL BROKE";
             EQUIP_T = 100;
         }
+        hotbar_sync_sync_kind();
     } else {
+        unsafe { *STOCK.selected_stack_mut() = s };
         let warn = (max / 10).max(4);
-        if before > warn && *d <= warn {
+        if d0 > warn && s.durability <= warn {
             unsafe {
                 EQUIP_MSG = "TOOL ALMOST BROKEN";
                 EQUIP_T = 100;
@@ -859,67 +864,45 @@ fn wear_tool(p: &mut Player, class: u8, uses: u16) {
     }
 }
 
-/// One use of the current bow, rod or flint and steel; when it runs out the
-/// item breaks (one is taken) and the next one starts fresh.
-fn wear_item(p: &mut Player, item: u8) {
+/// One use of the current bow, rod or flint and steel; durability lives on
+/// the held stack and the stack breaks at zero.
+fn wear_item(_p: &mut Player, item: u8) {
     if crate::mode::creative() {
         return;
     }
-    let mut k = 0;
-    while k < 3 {
-        let (it, max) = ITEM_DUR[k];
-        if it == item {
-            let d = &mut p.item_dur[k];
-            if *d == 0 || *d > max {
-                *d = max;
+    if held_item() != item {
+        return;
+    }
+    let max = inventory::item_max_durability(item);
+    if max == 0 {
+        return;
+    }
+    let mut s = held_stack();
+    if s.durability == 0 || s.durability > max {
+        s.durability = max;
+    }
+    s.durability -= 1;
+    if s.durability == 0 {
+        unsafe { *STOCK.selected_stack_mut() = inventory::ItemStack::EMPTY };
+        sfx::break_block();
+        hotbar_sync_sync_kind();
+    } else {
+        unsafe { *STOCK.selected_stack_mut() = s };
+        if s.durability <= 2 {
+            unsafe {
+                EQUIP_MSG = "ITEM ALMOST BROKEN";
+                EQUIP_T = 100;
             }
-            *d -= 1;
-            if *d == 0 {
-                inv_take(item);
-                *d = max;
-                sfx::break_block();
-            } else if *d <= 2 {
-                unsafe {
-                    EQUIP_MSG = "ITEM ALMOST BROKEN";
-                    EQUIP_T = 100;
-                }
-            }
-            return;
         }
-        k += 1;
     }
 }
 
-/// Every owned tool and armour piece at full durability (loading a save made
-/// before durability existed).
-pub(crate) fn full_durability(p: &mut Player) {
-    let tiers = [p.pick, p.axe, p.shovel, p.sword];
-    let mut k = 0;
-    while k < 4 {
-        p.tool_dur[k] = TOOL_DUR[(tiers[k] as usize).min(4)];
-        k += 1;
-    }
-    let mut k = 0;
-    while k < 4 {
-        p.armor_dur[k] = match armor_piece(p.worn[k]) {
-            Some((t, _)) => ARMOR_DUR[t][k],
-            None => 0,
-        };
-        k += 1;
-    }
-    p.item_dur = [0; 3];
-}
+/// Kept for the old save bridge / callers; stack durability is per item now.
+pub(crate) fn full_durability(_p: &mut Player) {}
 
-/// Whether a tiered recipe's output is already owned at that tier and
-/// undamaged (so crafting it again would waste the ingredients).
-pub(crate) fn tier_full(p: &Player, out: u8, tier: u8) -> bool {
-    let class = match out {
-        CRAFT_AXE => TOOL_AXE,
-        CRAFT_SHOVEL => TOOL_SHOVEL,
-        CRAFT_SWORD => TOOL_SWORD,
-        _ => TOOL_PICK,
-    };
-    p.tool_dur[tool_slot(class)] >= TOOL_DUR[tier as usize]
+/// Kept for the recipe screen; tiered recipes can always be crafted again.
+pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
+    false
 }
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
@@ -1317,8 +1300,8 @@ fn publish_settings(context: u32, selected: usize, page: u32, world: Option<(&Pl
         if let Some((p, day)) = world {
             let mut items = 0u32;
             let mut i = 0;
-            while i < BLOCK_KINDS {
-                items += INV[i] as u32;
+            while i < inventory::INV_SLOTS {
+                items += STOCK.slots[i].count as u32;
                 i += 1;
             }
             let mut live = 0u32;
@@ -1334,7 +1317,7 @@ fn publish_settings(context: u32, selected: usize, page: u32, world: Option<(&Pl
                 i += 1;
             }
             state[11] = items;
-            state[12] = HOTBAR[0] as u32;
+            state[12] = STOCK.slots[0].item as u32;
             state[13] = mob::alive_count();
             state[14] = day;
             state[15] = weather::raining() as u32
@@ -1342,7 +1325,7 @@ fn publish_settings(context: u32, selected: usize, page: u32, world: Option<(&Pl
                 | (p.fly as u32) << 2
                 | (cheat::god() as u32) << 3
                 | (cheat::hud() as u32) << 4
-                | (p.worn.iter().any(|&w| w != AIR) as u32) << 5;
+                | (STOCK.armor.iter().any(|s| !s.is_empty()) as u32) << 5;
             state[16] = p.xp as u32;
             state[17] = live;
             state[18] = drops;
@@ -2098,13 +2081,10 @@ static mut NIGHT_BIAS: u8 = 0;
 /// 0..255 sunset strength, so the TERRAIN warms with the sky rather than
 /// drifting cold while the horizon burns orange.
 static mut SUN_WARMTH: u8 = 0; // global sky light, set each frame from time-of-day
-static mut INV: [u16; BLOCK_KINDS] = [0; BLOCK_KINDS]; // block counts by block id
-                                                       // Vanilla hotbar: 9 REAL slots holding item ids (AIR = empty), not a scrolling
-                                                       // window over the catalogue. A kind you did not own claims the first free slot
-                                                       // when acquired (Bedrock's rule); an emptied stack vacates its slot and the
-                                                       // gap stays, exactly like the original.
-static mut HOTBAR: [u8; HOTBAR_VIS] = [AIR; HOTBAR_VIS];
-static mut HOTBAR_SEL: usize = 0;
+/// Real player slot inventory: 0..9 hotbar, 9..36 main storage, 4 armor
+/// slots, off-hand stack and selected hotbar index. Shared with save v25 and
+/// the new slot UI.
+pub(crate) static mut STOCK: inventory::SlotInventory = inventory::SlotInventory::new();
 
 // Edited-block deltas vs the seeded terrain. This is not just the memory-card
 // payload: world::publish_chunk replays a chunk's edits into it as it is
@@ -2218,7 +2198,8 @@ const MAX_CHESTS: usize = 16;
 static mut CHEST_X: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Y: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Z: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
-static mut CHEST_INV: [[u16; BLOCK_KINDS]; MAX_CHESTS] = [[0; BLOCK_KINDS]; MAX_CHESTS];
+static mut CHEST_INV: [[inventory::ItemStack; inventory::CHEST_SLOTS]; MAX_CHESTS] =
+    [[inventory::ItemStack::EMPTY; inventory::CHEST_SLOTS]; MAX_CHESTS];
 static mut CHEST_USED: [bool; MAX_CHESTS] = [false; MAX_CHESTS];
 /// The dimension each chest stands in. The three dimensions share one
 /// coordinate space, so x,y,z alone let an Inferno chest open an overworld
@@ -2293,22 +2274,8 @@ struct Player {
     food_items: i32, // raw food carried (mob drops); auto-eaten when hungry
     exhaustion: i32, // Java's exhaustion, EXH_POINT to a point; 4 points cost a hunger point
     saturation: i32, // Java's saturation, hundredths, never above food
-    // A tier per tool TYPE (0 none, 1 wood .. 4 diamond). They are player
-    // stats rather than inventory items: there is no durability, the best of
-    // each auto-equips, and the right one is chosen for whatever you swing at.
-    pick: u8,
-    axe: u8,
-    shovel: u8,
-    sword: u8,
-    worn: [u8; 4], // the armour piece kind in each slot (helmet, chest, legs, boots), AIR = bare
-    offhand: u8,   // the off-hand kind (a reference into INV, like a hotbar slot), AIR = empty
-    weapon: u8, // the tool class swung at mobs: TOOL_SWORD, TOOL_AXE, TOOL_PICK, TOOL_SHOVEL, or TOOL_NONE (fist)
-    // Uses left, Java's durability: the tool tiers (pick, axe, shovel, sword),
-    // the four armour pieces (helmet, chest, legs, boots; 0 = broken), and the
-    // current bow, fishing rod and flint and steel (0 = a fresh one).
-    tool_dur: [u16; 4],
-    armor_dur: [u16; 4],
-    item_dur: [u16; 3],
+    /// Cached item kind of the selected hotbar stack (kept in sync by
+    /// hotbar_sync so render/use code can read it without touching STOCK).
     selected: u8,
     xp: i32,         // total experience points (xp_level for the level)
     efficiency: u8,  // mining-speed enchant level (0..3), bought with XP at a table
@@ -2785,12 +2752,12 @@ fn tut_tick(player: &Player) {
             0 => TUT_LOOK > 1024, // ~90 degrees of accumulated look
             1 => TUT_WALK > 8 * BLOCK,
             2 => TUT_JUMPED,
-            3 => INV[WOOD as usize] > 0,
-            4 => INV[PLANK as usize] > 0,
-            5 => INV[CRAFT_TABLE as usize] > 0 || TUT_TABLE_PLACED,
+            3 => inv_count(WOOD) > 0,
+            4 => inv_count(PLANK) > 0,
+            5 => inv_count(CRAFT_TABLE) > 0 || TUT_TABLE_PLACED,
             6 => TUT_TABLE_PLACED,
             7 => TUT_BENCHED,
-            8 => player.pick >= 1,
+            8 => has_tool(TOOL_PICK),
             9 => TUT_TIMER > 120, // point at the new tool slot for ~4s
             _ => TUT_TIMER > 150, // the sign-off lingers ~5s, then retires
         };
@@ -2876,7 +2843,7 @@ fn can_craft(i: usize) -> bool {
     }
     let mut k = 0;
     while k < r.n_in as usize {
-        if unsafe { INV[r.in_item[k] as usize] } < r.in_qty[k] {
+        if inv_count(r.in_item[k]) < r.in_qty[k] {
             return false;
         }
         k += 1;
@@ -2895,41 +2862,30 @@ fn craft(i: usize, player: &mut Player) {
     if !crate::mode::creative() {
         let mut k = 0;
         while k < r.n_in as usize {
-            unsafe {
-                INV[r.in_item[k] as usize] -= r.in_qty[k];
-            }
+            unsafe { STOCK.remove_item(r.in_item[k], r.in_qty[k]) };
             k += 1;
         }
     }
     if is_tool_recipe(r.out) {
-        let tier = r.out_qty as u8;
-        let slot = match r.out {
-            CRAFT_AXE => &mut player.axe,
-            CRAFT_SHOVEL => &mut player.shovel,
-            CRAFT_SWORD => &mut player.sword,
-            _ => &mut player.pick,
+        let class = match r.out {
+            CRAFT_AXE => TOOL_AXE,
+            CRAFT_SHOVEL => TOOL_SHOVEL,
+            CRAFT_SWORD => TOOL_SWORD,
+            _ => TOOL_PICK,
         };
-        if tier >= *slot {
-            *slot = tier;
-            if r.out == CRAFT_SWORD && player.weapon == TOOL_NONE {
-                player.weapon = TOOL_SWORD; // the first sword you make is the one in hand
-            }
-            player.tool_dur[match r.out {
-                CRAFT_AXE => 1,
-                CRAFT_SHOVEL => 2,
-                CRAFT_SWORD => 3,
-                _ => 0,
-            }] = TOOL_DUR[tier as usize];
-            unsafe {
-                EQUIP_MSG = match r.out {
-                    CRAFT_AXE => "AXE EQUIPPED",
-                    CRAFT_SHOVEL => "SHOVEL EQUIPPED",
-                    CRAFT_SWORD => "SWORD EQUIPPED",
-                    _ => "PICKAXE EQUIPPED",
-                };
-                EQUIP_T = 100;
-            }
+        let tier = r.out_qty as u8;
+        let item = inventory::tool_item(class, tier);
+        let _ = unsafe { STOCK.add_stack(inventory::ItemStack::new(item, 1)) };
+        unsafe {
+            EQUIP_MSG = match r.out {
+                CRAFT_AXE => "AXE CRAFTED",
+                CRAFT_SHOVEL => "SHOVEL CRAFTED",
+                CRAFT_SWORD => "SWORD CRAFTED",
+                _ => "PICKAXE CRAFTED",
+            };
+            EQUIP_T = 100;
         }
+        let _ = player;
     } else if let Some(slot) = armor_recipe_slot(r.out) {
         // A piece goes to the inventory; the inventory screen wears it.
         inv_give(armor_item(r.out_qty as usize - 1, slot), 1);
@@ -3411,9 +3367,7 @@ fn main() {
                         // The inventory survives a death, so the armour on your
                         // back goes into it, and the off hand stays.
                         equip::take_all_off(&mut player);
-                        let off = player.offhand;
                         player = spawn_player();
-                        player.offhand = off;
                         unstuck_player(&mut player);
                         unsafe {
                             SNEAK_LATCH = false;
@@ -3601,14 +3555,17 @@ fn main() {
                     }
                 } else if menu == 1 {
                     craft::craft_input(pad, previous, &mut player);
+                    player.selected = held_item();
                     if craft::take_to_grid() {
                         menu = MENU_INV;
                         inv::inventory_open_grid();
                     }
                 } else if menu == 2 {
                     inv::chest_input(chest_idx, pad, previous);
+                    player.selected = held_item();
                 } else {
                     inv::furnace_input(chest_idx, pad, previous);
+                    player.selected = held_item();
                 }
             } else {
                 // Hotbar select: L1/R1 step the 9 real slots (Bedrock's shoulder
@@ -3625,13 +3582,15 @@ fn main() {
                     player.attack_t = 0; // switching items restarts the attack cooldown
                 }
                 if pad.pressed_since(previous, button::R1) {
-                    unsafe { HOTBAR_SEL = (HOTBAR_SEL + 1) % HOTBAR_VIS };
-                    player.selected = unsafe { HOTBAR[HOTBAR_SEL] };
+                    let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
+                    unsafe { STOCK.set_selected(next) };
+                    player.selected = held_item();
                     sfx::blip();
                 }
                 if pad.pressed_since(previous, button::L1) {
-                    unsafe { HOTBAR_SEL = (HOTBAR_SEL + HOTBAR_VIS - 1) % HOTBAR_VIS };
-                    player.selected = unsafe { HOTBAR[HOTBAR_SEL] };
+                    let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
+                    unsafe { STOCK.set_selected(prev) };
+                    player.selected = held_item();
                     sfx::blip();
                 }
                 // L1 and R1 together (one pressed with the other held) swap the
@@ -3925,7 +3884,7 @@ fn main() {
                             menu = 2;
                             chest_idx = ci;
                             menu_sel = 0;
-                            inv::container_open();
+                            inv::container_open(ci);
                             sfx::chest_open();
                         }
                     } else if tb == FURNACE {
@@ -3934,7 +3893,7 @@ fn main() {
                             menu = 3;
                             chest_idx = fi;
                             menu_sel = 0;
-                            inv::container_open();
+                            inv::container_open(fi);
                             sfx::chest_open();
                         }
                     } else if tb == JUKEBOX {
@@ -4203,7 +4162,7 @@ fn main() {
                 // in love mode (two fed animals breed); meat heals a tamed wolf.
                 if let (false, true, Some(t)) = (used, use_pressed, target) {
                     let item = player.selected;
-                    if unsafe { INV[item as usize] } > 0 && mob::feed(t, item) {
+                    if inv_count(item) > 0 && mob::feed(t, item) {
                         inv_take(item);
                         sfx::eat();
                         used = true;
@@ -4212,6 +4171,28 @@ fn main() {
 
                 // Place: tap L2. Seeds plant a crop on soil; everything else places
                 // the selected block, consuming one from the inventory.
+                let mut offhand_used = false;
+                {
+                    let off = unsafe { STOCK.offhand };
+                    let main = player.selected;
+                    let can_offhand = !off.is_empty()
+                        && in_placeable(off.item)
+                        && (main == AIR || inventory::is_tool_item(main));
+                    if !used
+                        && can_offhand
+                        && pick.hit
+                        && (use_pressed || use_repeat)
+                    {
+                        let sel = unsafe { STOCK.selected } as usize;
+                        let held = unsafe { STOCK.slots[sel] };
+                        unsafe {
+                            STOCK.slots[sel] = off;
+                            STOCK.offhand = held;
+                            player.selected = held_item();
+                        }
+                        offhand_used = true;
+                    }
+                }
                 if !used
                     && player.selected != BOW
                     && player.selected != WHEAT_ITEM
@@ -4362,6 +4343,17 @@ fn main() {
                     } else {
                         sfx::blip(); // nothing placed (empty stack or blocked cell)
                     }
+                }
+
+                if offhand_used {
+                    let sel = unsafe { STOCK.selected } as usize;
+                    unsafe {
+                        let placed = STOCK.slots[sel];
+                        let main_hand = STOCK.offhand;
+                        STOCK.slots[sel] = main_hand;
+                        STOCK.offhand = placed;
+                    }
+                    player.selected = held_item();
                 }
 
                 // Fishing: a cast line counts down to a bite, then lands a fish.
@@ -4531,7 +4523,9 @@ fn main() {
             telemetry::stage_begin(ST_RENDER);
             gte_load_camera(&cam);
             telemetry::stage_begin(ST_R_WORLD);
-            let (_world_quads, _face_work) = render_world(&cam, player.selected == TORCH);
+            let held_torch = player.selected == TORCH
+                || unsafe { STOCK.offhand.item == TORCH && !STOCK.offhand.is_empty() };
+            let (_world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam)) };
@@ -4680,7 +4674,7 @@ fn reset_session() {
     // is carried over in them either (the carried stack, the crafting output).
     inv::inventory_open_grid();
     inv::inventory_open(AIR);
-    inv::container_open();
+    inv::container_open(0);
     reset_runtime_state();
 }
 
@@ -4721,8 +4715,6 @@ pub(crate) fn reset_runtime_state() {
         STEP_PX = 0;
         STEP_PZ = 0;
         WAS_WET = false;
-        OFFHAND_SHOWN = AIR;
-        TOOL_DUR_SHOWN = 0;
         HUD_NAME_T = 0;
         HUD_NAME_LAST = 0xFF;
         SNEAK_LATCH = false;
@@ -5589,29 +5581,20 @@ fn reset_game_state() {
     sleep::cancel();
     bow::reset();
     unsafe {
+        STOCK.clear();
+        STOCK.set_selected(0);
+        let starter = [
+            (DIRT, 16u8),
+            (SEEDS, 6),
+            (BOW, 1),
+            (ARROW, 8),
+            (BUCKET, 1),
+        ];
         let mut i = 0;
-        while i < BLOCK_KINDS {
-            INV[i] = 0;
+        while i < starter.len() {
+            STOCK.add_stack(inventory::ItemStack::new(starter[i].0, starter[i].1));
             i += 1;
         }
-        let mut h = 0;
-        while h < HOTBAR_VIS {
-            HOTBAR[h] = AIR;
-            h += 1;
-        }
-        HOTBAR_SEL = 0;
-        INV[DIRT as usize] = 16;
-        INV[SEEDS as usize] = 6;
-        INV[BOW as usize] = 1;
-        INV[ARROW as usize] = 8;
-        INV[BUCKET as usize] = 1;
-        // The starter kit claims hotbar slots in grant order (the same
-        // first-free-slot rule every later pickup follows).
-        hotbar_add(DIRT);
-        hotbar_add(SEEDS);
-        hotbar_add(BOW);
-        hotbar_add(ARROW);
-        hotbar_add(BUCKET);
         #[cfg(feature = "ui-fixture")]
         fixture::seed();
         #[cfg(feature = "block-lab")]
@@ -5957,16 +5940,6 @@ fn spawn_player() -> Player {
         bob: 0,
         bob_amp: 0,
         hurt_tilt: 0,
-        pick: 0,
-        axe: 0,
-        shovel: 0,
-        sword: 0,
-        worn: [AIR; 4],
-        offhand: AIR,
-        weapon: TOOL_NONE,
-        tool_dur: [0; 4],
-        armor_dur: [0; 4],
-        item_dur: [0; 3],
         selected: DIRT,
         xp: 0,
         efficiency: 0,
@@ -6742,7 +6715,7 @@ fn gate_snapshot(player: &Player) {
         VOXIDE_GATE_STATE[12] = redstone::emitters() as u32;
         VOXIDE_GATE_STATE[13] = bow::held_ticks();
         VOXIDE_GATE_STATE[14] = mob::player_arrows() as u32;
-        VOXIDE_GATE_STATE[15] = INV[ARROW as usize] as u32;
+        VOXIDE_GATE_STATE[15] = inv_count(ARROW) as u32;
         VOXIDE_GATE_STATE[16] = sleep::darkness() as u32;
         VOXIDE_GATE_STATE[18] = redstone::worked();
         VOXIDE_GATE_STATE[20] = player.yaw as u32;
@@ -7218,21 +7191,15 @@ fn update_survival(player: &mut Player) {
     // Auto-eat, best food first, at Java's hunger and saturation values: steak
     // 8 and 12.8, bread 5 and 6, raw beef 3 and 1.8, raw cod 2 and 0.4
     // (minecraft.wiki/w/Steak, Bread, Raw Beef, Raw Cod).
-    if player.food <= MAX_FOOD - 8 && unsafe { INV[COOKED_MEAT as usize] } > 0 {
-        unsafe {
-            INV[COOKED_MEAT as usize] -= 1;
-        }
+    if player.food <= MAX_FOOD - 8 && inv_count(COOKED_MEAT) > 0 {
+        let _ = inv_take(COOKED_MEAT);
         eat(player, 8, 1280);
-    } else if player.food <= MAX_FOOD - 5 && unsafe { INV[BREAD as usize] } > 0 {
-        unsafe {
-            INV[BREAD as usize] -= 1;
-        }
+    } else if player.food <= MAX_FOOD - 5 && inv_count(BREAD) > 0 {
+        let _ = inv_take(BREAD);
         eat(player, 5, 600);
-    } else if player.food <= MAX_FOOD - 3 && unsafe { INV[RAW_MEAT as usize] } > 0 {
+    } else if player.food <= MAX_FOOD - 3 && inv_count(RAW_MEAT) > 0 {
         // Raw meat is the last resort; cook it for double the value.
-        unsafe {
-            INV[RAW_MEAT as usize] -= 1;
-        }
+        let _ = inv_take(RAW_MEAT);
         eat(player, 3, 180);
     } else if player.food <= MAX_FOOD - 2 && player.food_items > 0 {
         // Fish from the rod, eaten raw: Java's raw cod.
@@ -8360,6 +8327,32 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let l = unsafe { LIGHT } as u32;
     if selected == BOW {
         return; // drawn under the arm, above
+    }
+    if let Some((class, tier)) = inventory::tool_item_info(selected) {
+        let base = tool_tint(tier);
+        let f = (48 + l * 80 / 128).clamp(16, 255) as u32;
+        let tint = (
+            ((base.0 as u32 * f) / 128).clamp(16, 255) as u8,
+            ((base.1 as u32 * f) / 128).clamp(16, 255) as u8,
+            ((base.2 as u32 * f) / 128).clamp(16, 255) as u8,
+        );
+        let tile = tool_tile(class);
+        let (u, v) = tex::tile_uv(tile);
+        let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
+        let btx = unsafe { BLOCK_TEX };
+        let mat = TextureMaterial::opaque(btx.clut[tile as usize], btx.tpage, tint)
+            .with_texture_window(win);
+        ui_quad_textured(
+            [
+                (wx - 58, wy - 66),
+                (wx + 8, wy - 52),
+                (wx - 44, wy - 4),
+                (wx + 22, wy + 10),
+            ],
+            [(16, 0), (0, 0), (16, 16), (0, 16)],
+            mat,
+        );
+        return;
     }
     if held_flat(selected) {
         // Java holds items, and the blocks whose item form is a sprite
@@ -9843,6 +9836,7 @@ const DROP_GRAVITY: i32 = PART_GRAVITY;
 
 static mut DROP_ITEM: [u8; MAX_DROPS] = [AIR; MAX_DROPS]; // AIR = free slot
 static mut DROP_N: [u16; MAX_DROPS] = [0; MAX_DROPS]; // stack size carried by the drop
+static mut DROP_DUR: [u16; MAX_DROPS] = [0; MAX_DROPS]; // durability carried by tool drops
 static mut DROP_FLY: [u8; MAX_DROPS] = [0; MAX_DROPS]; // >0: cosmetic zoom, frames left
 static mut DROP_X: [i32; MAX_DROPS] = [0; MAX_DROPS];
 static mut DROP_Y: [i32; MAX_DROPS] = [0; MAX_DROPS];
@@ -9896,8 +9890,8 @@ fn spawn_drop(wx: i32, wy: i32, wz: i32, block: u8, seed: u32) {
 /// Spawn an already-resolved item (mob loot, sapling rolls) rather than a block
 /// to run through `drop_of`. Returns the slot, or MAX_DROPS when the pool is full.
 fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) -> usize {
-    let item = kind_of(item);
-    if item as usize >= BLOCK_KINDS {
+    let item = normalize_item(item);
+    if item == AIR || !inventory::is_valid_item(item) {
         return MAX_DROPS;
     }
     let mut i = 0usize;
@@ -9907,6 +9901,7 @@ fn give_drop(wx: i32, wy: i32, wz: i32, item: u8, seed: u32) -> usize {
             unsafe {
                 DROP_ITEM[i] = item;
                 DROP_N[i] = 1;
+                DROP_DUR[i] = 0;
                 DROP_X[i] = wx << 2;
                 DROP_Y[i] = wy << 2;
                 DROP_Z[i] = wz << 2;
@@ -9979,12 +9974,9 @@ pub(crate) fn push_drops_up(bx: i32, by: i32, bz: i32) {
 #[inline(never)]
 #[optimize(size)]
 fn drop_held(player: &mut Player, seed: u32) {
-    let item = player.selected;
-    if item == AIR {
-        return;
-    }
     let creative = crate::mode::creative();
-    if !creative && unsafe { INV[item as usize] } == 0 {
+    let held = held_stack();
+    if held.is_empty() {
         return;
     }
     let mut slot = 0usize;
@@ -9994,26 +9986,27 @@ fn drop_held(player: &mut Player, seed: u32) {
     if slot >= MAX_DROPS {
         return;
     }
-    if !creative {
-        unsafe { INV[item as usize] -= 1 };
-        mark_world_dirty();
-    }
+    let drop = if creative {
+        inventory::ItemStack { item: held.item, count: 1, durability: held.durability }
+    } else {
+        unsafe { STOCK.selected_stack_mut().split(1) }
+    };
     let sy = sincos::sin_q12(player.yaw) as i32;
     let cy = sincos::cos_q12(player.yaw) as i32;
     let wx = player.x + ((sy * 24) >> 12);
     let wz = player.z + ((cy * 24) >> 12);
     let wy = player.y + EYE_HEIGHT - 8;
-    let spawned = give_drop(wx, wy, wz, item, seed);
+    let spawned = give_drop(wx, wy, wz, drop.item, seed);
     if spawned < MAX_DROPS {
         unsafe {
+            DROP_N[spawned] = drop.count as u16;
+            DROP_DUR[spawned] = drop.durability;
             DROP_VX[spawned] = (sy * 40) >> 12;
             DROP_VZ[spawned] = (cy * 40) >> 12;
             DROP_VY[spawned] = 18;
         }
     }
-    if !creative && unsafe { INV[item as usize] } == 0 {
-        hotbar_sync(player);
-    }
+    hotbar_sync(player);
     sfx::blip();
 }
 
@@ -10022,12 +10015,7 @@ fn drop_held(player: &mut Player, seed: u32) {
 #[inline(never)]
 #[optimize(size)]
 fn drop_held_stack(player: &mut Player, seed: u32) {
-    let item = player.selected;
-    if item == AIR || crate::mode::creative() {
-        return;
-    }
-    let n = unsafe { INV[item as usize] };
-    if n == 0 {
+    if held_stack().is_empty() || crate::mode::creative() {
         return;
     }
     let mut slot = 0usize;
@@ -10037,16 +10025,22 @@ fn drop_held_stack(player: &mut Player, seed: u32) {
     if slot >= MAX_DROPS {
         return;
     }
-    unsafe { INV[item as usize] = 0 };
+    let drop = unsafe {
+        let s = STOCK.selected_stack_mut();
+        let taken = *s;
+        *s = inventory::ItemStack::EMPTY;
+        taken
+    };
     let sy = sincos::sin_q12(player.yaw) as i32;
     let cy = sincos::cos_q12(player.yaw) as i32;
     let wx = player.x + ((sy * 24) >> 12);
     let wz = player.z + ((cy * 24) >> 12);
     let wy = player.y + EYE_HEIGHT - 8;
-    let spawned = give_drop(wx, wy, wz, item, seed);
+    let spawned = give_drop(wx, wy, wz, drop.item, seed);
     if spawned < MAX_DROPS {
         unsafe {
-            DROP_N[spawned] = n;
+            DROP_N[spawned] = drop.count as u16;
+            DROP_DUR[spawned] = drop.durability;
             DROP_VX[spawned] = (sy * 40) >> 12;
             DROP_VZ[spawned] = (cy * 40) >> 12;
             DROP_VY[spawned] = 18;
@@ -10161,9 +10155,14 @@ fn tick_drops(player: &Player) {
                     && dy < PLAYER_HEIGHT + BLOCK / 2
                 {
                     let n = unsafe { DROP_N[i] }.max(1);
-                    inv_give(item, n);
-                    DROP_FLY[i] = DROP_FLY_FRAMES;
-                    sfx::blip();
+                    let dur = unsafe { DROP_DUR[i] };
+                    let left = inv_give_drop(item, n, dur);
+                    if left == 0 {
+                        DROP_FLY[i] = DROP_FLY_FRAMES;
+                        sfx::blip();
+                    } else {
+                        DROP_N[i] = left;
+                    }
                 }
             }
         }
@@ -12795,7 +12794,7 @@ const HUD_ROW_Y: i16 = HUD_XP_Y - 10; // hearts + hunger (7px)
 const HUD_ROW2_Y: i16 = HUD_ROW_Y - 9; // armour (7px)
 const HUD_ROW3_Y: i16 = HUD_ROW2_Y - 9; // air bubbles (5px)
 const HUD_NAME_Y: i16 = HUD_ROW3_Y - 12; // item-name popup, clear of every pip row
-const HUD_CHUNK_Y: i16 = HUD_ROW_Y; // centered between hearts/hunger, above the XP bar
+const HUD_CHUNK_Y: i16 = 4; // top-centre, out of the hearts/hunger/XP stack
                                          // Hotbar tray geometry, shared so the XP bar can line up with it.
 const HOTBAR_SLOT: i16 = 18;
 const HOTBAR_W: i16 = HOTBAR_VIS as i16 * HOTBAR_SLOT;
@@ -12862,6 +12861,9 @@ fn icon_tile(item: u8) -> u8 {
         SLAB => tex::T_I_SLAB,
         STAIRS_N => tex::T_I_STAIRS,
         SAPLING => tex::T_SAPLING_CROSS,
+        _ if inventory::tool_item_info(item).is_some() => {
+            tool_tile(inventory::tool_item_info(item).unwrap().0)
+        }
         _ if armor_piece(item).is_some() => armor_tile(armor_piece(item).map_or(1, |a| a.1)),
         _ => face_tile(item, 0),
     }
@@ -12909,8 +12911,20 @@ fn draw_icon(x: i16, y: i16, item: u8, lum: u8) {
         let c = armor_tint(t);
         let s = |v: u8| (v as u16 * lum as u16 / 128).min(255) as u8;
         tint = (s(c.0), s(c.1), s(c.2));
+    } else if let Some((_, tier)) = inventory::tool_item_info(item) {
+        let c = tool_tint(tier);
+        let s = |v: u8| (v as u16 * lum as u16 / 128).min(255) as u8;
+        tint = (s(c.0), s(c.1), s(c.2));
     }
     draw_material(x, y, icon_material(item), tint);
+}
+
+#[inline(never)]
+fn draw_item_icon(x: i16, y: i16, stack: inventory::ItemStack, lum: u8) {
+    if stack.is_empty() {
+        return;
+    }
+    draw_icon(x, y, stack.item, lum);
 }
 
 /// Stack count in the bottom-right of the 17px slot at (x, y), in the 3x5
@@ -12940,11 +12954,7 @@ fn draw_count(x: i16, y: i16, n: u16) {
     }
 }
 
-fn draw_hotbar(tool: (u8, u8)) {
-    // Vanilla hotbar: 9 real slots. Only stacks you actually own appear (no
-    // greyed-out catalogue -- the original never shows what you don't have),
-    // empty slots are just chrome, and the fat white frame overhangs the
-    // selected slot by a pixel like the real one.
+fn draw_hotbar(_tool: (u8, u8)) {
     let bt = unsafe { BLOCK_TEX };
     let slot = HOTBAR_SLOT;
     let x0 = (SCREEN_W as i16 - HOTBAR_VIS as i16 * slot) / 2;
@@ -12960,27 +12970,31 @@ fn draw_hotbar(tool: (u8, u8)) {
     );
     let mut j = 0usize;
     while j < HOTBAR_VIS {
-        let b = unsafe { HOTBAR[j] };
+        let st = unsafe { STOCK.slots[j] };
         let sx = x0 + j as i16 * slot;
-        rect(sx, y0, 17, 17, 54, 54, 62); // slot face
-        ui_line(sx, y0, sx + 16, y0, 30, 30, 36); // bevel: dark top
-        ui_line(sx, y0, sx, y0 + 16, 30, 30, 36); // dark left
-        ui_line(sx, y0 + 16, sx + 16, y0 + 16, 96, 96, 106); // light bottom
-        ui_line(sx + 16, y0, sx + 16, y0 + 16, 96, 96, 106); // light right
-        if b != AIR {
-            draw_icon(sx + 1, y0 + 1, b, 128);
-            // Stack count in the slot's bottom-right corner in the 3x5
-            // digits, shadow baked in. Hidden at 1, like vanilla. 0 IS shown:
-            // a menu craft can drain a stack while hotbar_sync is paused, and
-            // an unnumbered icon would read as "one left".
-            let cnt = unsafe { INV[b as usize] };
-            if cnt != 1 && !crate::mode::creative() {
-                draw_count(sx, y0, cnt);
+        rect(sx, y0, 17, 17, 54, 54, 62);
+        ui_line(sx, y0, sx + 16, y0, 30, 30, 36);
+        ui_line(sx, y0, sx, y0 + 16, 30, 30, 36);
+        ui_line(sx, y0 + 16, sx + 16, y0 + 16, 96, 96, 106);
+        ui_line(sx + 16, y0, sx + 16, y0 + 16, 96, 96, 106);
+        if !st.is_empty() {
+            draw_item_icon(sx + 1, y0 + 1, st, 128);
+            if st.count != 1 && !crate::mode::creative() {
+                draw_count(sx, y0, st.count as u16);
+            }
+            // Durability bar on any worn durable stack (tools, armor, bow...).
+            let max = inventory::item_max_durability(st.item);
+            if max > 0 && st.durability > 0 && st.durability < max && !crate::mode::creative() {
+                let left = st.durability as i32;
+                let m = max as i32;
+                let w = (14 * left / m).max(1) as i16;
+                let g = (255 * left / m) as u8;
+                rect(sx + 2, y0 + 13, 14, 2, 0, 0, 0);
+                rect(sx + 2, y0 + 13, w, 1, 255 - g, g, 0);
             }
         }
-        if j == unsafe { HOTBAR_SEL } {
+        if j == unsafe { STOCK.selected } as usize {
             let (r, g, bl) = (245, 245, 245);
-            // Double-thick white frame overhanging the slot by 1px.
             ui_line(sx - 1, y0 - 1, sx + 18, y0 - 1, r, g, bl);
             ui_line(sx - 1, y0 - 2, sx + 18, y0 - 2, r, g, bl);
             ui_line(sx - 1, y0 + 18, sx + 18, y0 + 18, r, g, bl);
@@ -12992,50 +13006,23 @@ fn draw_hotbar(tool: (u8, u8)) {
         }
         j += 1;
     }
-    // The equipped tool in its own slot left of the bar (Bedrock's offhand
-    // position). Tools are not hotbar items here -- no durability, the best
-    // crafted tier auto-equips -- so this slot is how the equip is SEEN.
-    let tx = x0 - 24;
-    rect(tx - 2, y0 - 2, 21, 21, 24, 24, 30);
-    rect(tx, y0, 17, 17, 54, 54, 62);
-    ui_line(tx, y0, tx + 16, y0, 30, 30, 36);
-    ui_line(tx, y0, tx, y0 + 16, 30, 30, 36);
-    ui_line(tx, y0 + 16, tx + 16, y0 + 16, 96, 96, 106);
-    ui_line(tx + 16, y0, tx + 16, y0 + 16, 96, 96, 106);
-    if tool.1 > 0 {
-        let tile = tool_tile(tool.0);
-        let uv = tex::tile_uv(tile);
-        let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tool_tint(tool.1));
-        ui_sprite(tx + 1, y0 + 1, 16, 16, uv, mat);
-        // Java's durability bar, once the tool is worn: green to red.
-        let max = TOOL_DUR[(tool.1 as usize).min(4)] as i32;
-        let left = (unsafe { TOOL_DUR_SHOWN } as i32).min(max);
-        if left > 0 && left < max && !crate::mode::creative() {
-            let w = (14 * left / max).max(1) as i16;
-            let g = (255 * left / max) as u8;
-            rect(tx + 2, y0 + 13, 14, 2, 0, 0, 0);
-            rect(tx + 2, y0 + 13, w, 1, 255 - g, g, 0);
-        }
-    }
-    // The off hand, left of the tool slot, only while it holds something.
-    let off = unsafe { OFFHAND_SHOWN };
-    if off != AIR {
-        let ox = tx - 22;
+    // Off-hand slot left of the bar, only while it holds a real stack.
+    let off = unsafe { STOCK.offhand };
+    if !off.is_empty() {
+        let ox = x0 - 24;
         rect(ox - 2, y0 - 2, 21, 21, 24, 24, 30);
         rect(ox, y0, 17, 17, 54, 54, 62);
-        draw_icon(ox + 1, y0 + 1, off, 128);
-        let cnt = unsafe { INV[off as usize] };
-        if cnt != 1 && !crate::mode::creative() {
-            draw_count(ox, y0, cnt);
+        ui_line(ox, y0, ox + 16, y0, 30, 30, 36);
+        ui_line(ox, y0, ox, y0 + 16, 30, 30, 36);
+        ui_line(ox, y0 + 16, ox + 16, y0 + 16, 96, 96, 106);
+        ui_line(ox + 16, y0, ox + 16, y0 + 16, 96, 96, 106);
+        draw_item_icon(ox + 1, y0 + 1, off, 128);
+        if off.count != 1 && !crate::mode::creative() {
+            draw_count(ox, y0, off.count as u16);
         }
     }
+    let _ = bt;
 }
-
-/// The off-hand kind to draw, set by draw_all_hud for draw_hotbar.
-static mut OFFHAND_SHOWN: u8 = AIR;
-
-/// The shown tool's uses left, set by draw_all_hud for draw_hotbar.
-static mut TOOL_DUR_SHOWN: u16 = 0;
 
 /// Ten heart pips, left of the hotbar (2 hp each, rounded up).
 /// Experience bar (green) just above the hotbar, filling toward the next level.
@@ -13065,7 +13052,7 @@ fn draw_armor(p: &Player) {
     let mut diamond = false;
     let mut k = 0;
     while k < 4 {
-        if let Some((1, _)) = armor_piece(p.worn[k]) {
+        if let Some((1, _)) = armor_piece(unsafe { STOCK.armor[k] }.item) {
             diamond = true;
         }
         k += 1;
@@ -13075,7 +13062,7 @@ fn draw_armor(p: &Player) {
     } else {
         (184, 184, 196)
     };
-    let x0 = 8i16;
+    let x0 = HOTBAR_X0;
     let y = HUD_ROW2_Y;
     let mut i = 0i16;
     while i < 10 {
@@ -13083,7 +13070,7 @@ fn draw_armor(p: &Player) {
         let half = !full && (i as i32) * 2 < points;
         if full || half {
             rect(
-                x0 + i * 9,
+                x0 + i * 8,
                 y,
                 if full { 7 } else { 3 },
                 7,
@@ -13099,13 +13086,13 @@ fn draw_armor(p: &Player) {
 fn draw_hearts(health: i32) {
     let total = (MAX_HEALTH / 2) as i16;
     let hearts = ((health + 1) / 2).clamp(0, MAX_HEALTH / 2) as i16;
-    let x0 = 8i16;
+    let x0 = HOTBAR_X0;
     let y = HUD_ROW_Y;
     let mut i = 0i16;
     while i < total {
         let on = i < hearts;
         let (r, g, b) = if on { (208, 36, 36) } else { (46, 24, 24) };
-        let x = x0 + i * 9;
+        let x = x0 + i * 8;
         // Pixel heart: two 3-wide lobes, a full middle row, a tapering tip.
         rect(x, y, 3, 2, r, g, b);
         rect(x + 4, y, 3, 2, r, g, b);
@@ -13121,13 +13108,13 @@ fn draw_hearts(health: i32) {
 fn draw_food(food: i32) {
     let total = (MAX_FOOD / 2) as i16;
     let pips = ((food + 1) / 2).clamp(0, MAX_FOOD / 2) as i16;
-    let x0 = SCREEN_W as i16 - 8 - total * 9;
+    let x0 = HOTBAR_X0 + HOTBAR_W - (total * 8 - 1);
     let y = HUD_ROW_Y;
     let mut i = 0i16;
     while i < total {
         let on = i < pips;
         let c = if on { (190, 130, 50) } else { (50, 38, 22) };
-        rect(x0 + i * 9, y, 7, 7, c.0, c.1, c.2);
+        rect(x0 + i * 8, y, 7, 7, c.0, c.1, c.2);
         i += 1;
     }
 }
@@ -13944,10 +13931,6 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         draw_sleep_prompt(font);
     }
     if menu != MENU_INV && !(1..=3).contains(&menu) {
-        unsafe {
-            TOOL_DUR_SHOWN = player.tool_dur[tool_slot(tool.0)];
-            OFFHAND_SHOWN = player.offhand;
-        };
         draw_hotbar(tool); // these menus draw it over their dimming
     }
     if !crate::mode::creative() {
@@ -13983,22 +13966,40 @@ fn pick_block_action(block: u8, player: &mut Player) {
         return;
     }
     let creative = crate::mode::creative();
-    if !creative && unsafe { INV[item as usize] } == 0 {
+    if !creative && inv_count(item) == 0 {
         sfx::blip();
         return;
     }
-    if creative && unsafe { INV[item as usize] } == 0 {
-        unsafe { INV[item as usize] = 64 };
-    }
     if let Some(j) = inv::hotbar_slot_of(item) {
+        unsafe { STOCK.set_selected(j) };
+        player.selected = held_item();
+    } else if creative {
         unsafe {
-            HOTBAR_SEL = j;
-            player.selected = item;
+            let sel = STOCK.selected as usize;
+            STOCK.slots[sel] = inventory::ItemStack::new(item, 64);
+            player.selected = held_item();
         }
-    } else {
+    } else if let Some(j) = {
+        let mut found = None;
         unsafe {
-            HOTBAR[HOTBAR_SEL] = item;
-            player.selected = item;
+            let mut k = 0;
+            while k < inventory::INV_SLOTS {
+                if STOCK.slots[k].is_empty() {
+                    found = Some(k);
+                    break;
+                }
+                k += 1;
+            }
+        }
+        found
+    } {
+        // Pick-block in survival moves the matching stack onto the hotbar if
+        // possible; if the item only lives in main storage, swap with the
+        // selected hotbar slot so no items are lost.
+        unsafe {
+            let sel = STOCK.selected as usize;
+            STOCK.slots.swap(sel, j);
+            player.selected = held_item();
         }
     }
     player.attack_t = 0;
@@ -14017,7 +14018,7 @@ fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
     };
-    let wheat = unsafe { INV[WHEAT_ITEM as usize] };
+    let wheat = inv_count(WHEAT_ITEM);
     match mob::interact(t, held, wheat) {
         mob::Interact::Tamed => {
             inv_take(BONE);
@@ -14205,7 +14206,11 @@ fn draw_chunk_label(font: &FontAtlas, player: &Player) {
     };
     let w = ln as i16 * 8;
     let x = (SCREEN_W as i16 - w) / 2;
-    let y = HUD_CHUNK_Y;
+    let y = if mob::dragon_status().is_some() {
+        HUD_CHUNK_Y + 22
+    } else {
+        HUD_CHUNK_Y
+    };
     rect(x - 4, y - 2, w + 8, 11, 20, 20, 26);
     ui_text(font, x, y, s, (0xF0, 0xE0, 0xA0));
 }
@@ -14276,7 +14281,7 @@ fn draw_hud(font: &FontAtlas, player: Player) {
                 let mut digits = [0u8; 3];
                 let cnt = u32_dec_padded(
                     &mut digits,
-                    u32::from(INV[player.selected as usize].min(999)),
+                    u32::from(held_stack().count.min(255) as u32 % 1000),
                     3,
                 );
                 // Name and count centred as one unit, with a space between.
@@ -14297,11 +14302,11 @@ fn draw_hud(font: &FontAtlas, player: Player) {
     // Air bubbles (blue pips) above the hearts only while submerged.
     if player.air < MAX_AIR {
         let bubbles = (player.air * 10 / MAX_AIR).clamp(0, 10) as i16;
-        let x0 = (SCREEN_W as i16 - 10 * 9) / 2;
+        let x0 = HOTBAR_X0 + (HOTBAR_W - 79) / 2;
         let y = HUD_ROW3_Y;
         let mut i = 0i16;
         while i < bubbles {
-            rect(x0 + i * 9, y, 7, 5, 80, 150, 230);
+            rect(x0 + i * 8, y, 7, 5, 80, 150, 230);
             i += 1;
         }
     }
@@ -14336,7 +14341,7 @@ fn use_bed(bx: i32, by: i32, bz: i32, day: u32) {
 /// loop cannot take more.
 #[inline(never)]
 fn bow_use(player: &mut Player, cam: &Camera, used: bool, pressed: bool, held: bool, ticks: u32) {
-    let usable = !used && unsafe { INV[ARROW as usize] } > 0;
+    let usable = !used && inv_count(ARROW) > 0;
     match bow::update(player.selected == BOW, usable, pressed, held, ticks) {
         bow::Event::Loose(power) => {
             if inv_take(ARROW) {
@@ -15207,6 +15212,12 @@ fn block_name(block: u8) -> &'static str {
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
+        _ if inventory::tool_item_info(block).is_some() => match inventory::tool_item_info(block).unwrap().0 {
+            TOOL_AXE => "AXE",
+            TOOL_SHOVEL => "SHOVEL",
+            TOOL_SWORD => "SWORD",
+            _ => "PICKAXE",
+        },
         _ => "BLOCK",
     }
 }
@@ -15243,26 +15254,105 @@ fn inv_add(block: u8) {
     }
 }
 
-/// Central inventory gain: every acquisition routes through here so a newly
-/// owned kind auto-fills the first free hotbar slot, as in Bedrock.
+/// Normalise a block-state cell id to its item kind, while keeping real tool
+/// item ids (which live above the block-state palette).
+pub(crate) fn normalize_item(item: u8) -> u8 {
+    if (item as usize) < BLOCK_KINDS {
+        kind_of(item)
+    } else if inventory::is_tool_item(item) {
+        item
+    } else {
+        AIR
+    }
+}
+
+pub(crate) fn held_stack() -> inventory::ItemStack {
+    unsafe { STOCK.selected_stack() }
+}
+
+pub(crate) fn held_item() -> u8 {
+    held_stack().item
+}
+
+pub(crate) fn held_tool() -> (u8, u8) {
+    inventory::tool_item_info(held_item()).unwrap_or((TOOL_NONE, 0))
+}
+
+pub(crate) fn inv_count(item: u8) -> u16 {
+    unsafe { STOCK.count_item(item) }
+}
+
+pub(crate) fn has_tool(class: u8) -> bool {
+    unsafe {
+        let mut i = 0usize;
+        while i < inventory::INV_SLOTS {
+            if let Some((c, _)) = inventory::tool_item_info(STOCK.slots[i].item) {
+                if c == class && !STOCK.slots[i].is_empty() {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Central inventory gain: every acquisition adds real stacks, filling
+/// matching stacks then empty hotbar/storage slots. Overflow is dropped for
+/// now (callers that can drop at a position use give_drop directly).
 fn inv_give(item: u8, n: u16) {
     if n == 0 {
         return;
     }
-    // Defense in depth: a cell id (stateful block, >= 128) is not an item
-    // id. Normalising here keeps any stray drop from indexing INV out of
-    // bounds.
-    let item = kind_of(item);
-    if item as usize >= BLOCK_KINDS {
+    let item = normalize_item(item);
+    if item == AIR || !inventory::is_valid_item(item) {
         return;
     }
-    unsafe {
-        if INV[item as usize] == 0 {
-            hotbar_add(item);
+    let max = inventory::item_max_stack(item) as u16;
+    if max == 0 {
+        return;
+    }
+    let mut left = n;
+    while left > 0 {
+        let take = if left > max { max } else { left } as u8;
+        let stack = inventory::ItemStack::new(item, take);
+        let rem = unsafe { STOCK.add_stack(stack) };
+        let placed = take as u16 - rem.count as u16;
+        left -= placed;
+        if !rem.is_empty() || placed == 0 {
+            break;
         }
-        INV[item as usize] = INV[item as usize].saturating_add(n);
     }
     mark_world_dirty();
+}
+
+/// Add a dropped stack (with durability) to the inventory; returns leftover.
+fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
+    let item = normalize_item(item);
+    if item == AIR || !inventory::is_valid_item(item) {
+        return n;
+    }
+    let max = inventory::item_max_stack(item) as u16;
+    if max == 0 {
+        return n;
+    }
+    let mut left = n;
+    while left > 0 {
+        let take = if left > max { max } else { left } as u8;
+        let st = if durability > 0 {
+            inventory::ItemStack::with_durability(item, take, durability)
+        } else {
+            inventory::ItemStack::new(item, take)
+        };
+        let rem = unsafe { STOCK.add_stack(st) };
+        let placed = take as u16 - rem.count as u16;
+        left -= placed;
+        if placed == 0 || !rem.is_empty() {
+            break;
+        }
+    }
+    mark_world_dirty();
+    left
 }
 
 fn in_placeable(item: u8) -> bool {
@@ -15277,68 +15367,31 @@ fn in_placeable(item: u8) -> bool {
 }
 
 /// What a hotbar slot may hold: anything Java would, which is every item you
-/// own. The blocks and items with a use of their own are in PLACEABLE; the
-/// crafting materials (ores, ingots, sticks, drops) and the armour pieces are
-/// held too, doing nothing in the hand, so what you mine shows on the bar.
+/// own. Kept for compatibility with old hotbar auto-add callers; new gains use
+/// STOCK.add_stack, which fills the first free slot itself.
 fn holdable(item: u8) -> bool {
-    in_placeable(item) || inv::is_material(item) || armor_piece(item).is_some()
+    in_placeable(item) || inv::is_material(item) || armor_piece(item).is_some() || inventory::is_tool_item(item)
 }
 
-/// First free slot, unless the item already holds one. Only the items with no
-/// holdable form (world-only block kinds) stay off the bar.
-fn hotbar_add(item: u8) {
-    if !holdable(item) {
-        return;
-    }
-    unsafe {
-        let mut i = 0;
-        while i < HOTBAR_VIS {
-            if HOTBAR[i] == item {
-                return;
-            }
-            i += 1;
-        }
-        let mut i = 0;
-        while i < HOTBAR_VIS {
-            if HOTBAR[i] == AIR {
-                HOTBAR[i] = item;
-                return;
-            }
-            i += 1;
-        }
-    }
-}
+fn hotbar_add(_item: u8) {}
 
-/// Once per frame: emptied stacks vacate their slot (the gap stays), and the
-/// held item is re-derived from the selected slot -- so every INV decrement
-/// site is covered without hooks.
+/// Once per frame: keep the cached selected item kind in sync with the real
+/// selected hotbar stack.
 fn hotbar_sync(player: &mut Player) {
-    unsafe {
-        if !crate::mode::creative() {
-            let mut i = 0;
-            while i < HOTBAR_VIS {
-                if HOTBAR[i] != AIR && INV[HOTBAR[i] as usize] == 0 {
-                    HOTBAR[i] = AIR;
-                }
-                i += 1;
-            }
-        }
-        player.selected = HOTBAR[HOTBAR_SEL];
-    }
+    player.selected = held_item();
 }
+
+fn hotbar_sync_sync_kind() {}
 
 fn inv_take(block: u8) -> bool {
     if crate::mode::creative() {
         return true;
     }
-    unsafe {
-        if INV[block as usize] > 0 {
-            INV[block as usize] -= 1;
-            mark_world_dirty();
-            true
-        } else {
-            false
-        }
+    if unsafe { STOCK.remove_item(block, 1) } > 0 {
+        mark_world_dirty();
+        true
+    } else {
+        false
     }
 }
 
@@ -15434,7 +15487,7 @@ fn chest_register_in(x: i32, y: i32, z: i32, d: u8) {
                 CHEST_Y[i] = y;
                 CHEST_Z[i] = z;
                 CHEST_D[i] = d;
-                CHEST_INV[i] = [0; BLOCK_KINDS];
+                CHEST_INV[i] = [inventory::ItemStack::EMPTY; inventory::CHEST_SLOTS];
                 return;
             }
         }
@@ -15446,10 +15499,13 @@ fn chest_register_in(x: i32, y: i32, z: i32, d: u8) {
 fn chest_remove(x: i32, y: i32, z: i32) {
     if let Some(i) = chest_find(x, y, z) {
         let mut k = 0;
-        while k < BLOCK_KINDS {
+        while k < inventory::CHEST_SLOTS {
             unsafe {
-                inv_give(k as u8, CHEST_INV[i][k]);
-                CHEST_INV[i][k] = 0;
+                let st = CHEST_INV[i][k];
+                if !st.is_empty() {
+                    let left = STOCK.add_stack(st);
+                    CHEST_INV[i][k] = left;
+                }
             }
             k += 1;
         }
@@ -15528,12 +15584,12 @@ fn furn_remove(x: i32, y: i32, z: i32) {
 fn furn_deposit(i: usize, item: u8) {
     unsafe {
         let creative = crate::mode::creative();
-        let have = INV[item as usize] > 0 || crate::mode::virtual_creative();
+        let have = inv_count(item) > 0 || crate::mode::virtual_creative();
         let f = fuel_smelts(item);
         if f > 0 {
             if have {
                 if !creative {
-                    INV[item as usize] -= 1;
+                    let _ = inv_take(item);
                 }
                 FURN_FUEL[i] = FURN_FUEL[i].saturating_add(f); // coal 8 smelts, wood/planks 1.5
             }
@@ -15542,7 +15598,7 @@ fn furn_deposit(i: usize, item: u8) {
             && (FURN_IN[i] == AIR || FURN_IN[i] == item)
         {
             if !creative {
-                INV[item as usize] -= 1;
+                let _ = inv_take(item);
             }
             FURN_IN[i] = item;
             FURN_IN_N[i] = FURN_IN_N[i].saturating_add(1);
@@ -15618,12 +15674,13 @@ const TOOL_SPEED: [i32; 5] = [1, 2, 4, 6, 8];
 /// and the enchanting table wood; iron ore stone; gold and diamond ore iron;
 /// obsidian diamond); a snow block needs a shovel. Everything else harvests
 /// by hand.
-fn can_harvest(p: &Player, block: u8) -> bool {
+fn can_harvest(_p: &Player, block: u8) -> bool {
+    let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
         | ENCHANT | CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
-        | OBSIDIAN => p.pick >= mine_min_tier(block).max(1),
-        SNOW => p.shovel >= 1,
+        | OBSIDIAN => class == TOOL_PICK && tier >= mine_min_tier(block).max(1),
+        SNOW => class == TOOL_SHOVEL && tier >= 1,
         _ => true,
     }
 }
@@ -15676,27 +15733,8 @@ fn mine_min_tier(block: u8) -> u8 {
 /// The tool the HUD and the hand should show: whatever suits the block under
 /// the crosshair, falling back to the equipped weapon (what you would swing at a mob)
 /// and finally to the best tool owned, so the slot is never blank for nothing.
-fn hud_tool(p: &Player, target: u8) -> (u8, u8) {
-    let class = tool_for(target);
-    if class != TOOL_NONE && tool_tier(p, class) > 0 {
-        return (class, tool_tier(p, class));
-    }
-    let w = equip::weapon_of(p);
-    if w.1 > 0 {
-        return w;
-    }
-    let best = [TOOL_PICK, TOOL_AXE, TOOL_SHOVEL];
-    let mut i = 0;
-    let (mut bc, mut bt) = (TOOL_PICK, 0);
-    while i < best.len() {
-        let tier = tool_tier(p, best[i]);
-        if tier > bt {
-            bc = best[i];
-            bt = tier;
-        }
-        i += 1;
-    }
-    (bc, bt)
+fn hud_tool(_p: &Player, _target: u8) -> (u8, u8) {
+    held_tool()
 }
 
 /// Tier colour: wood, stone, iron, diamond.
@@ -15750,13 +15788,12 @@ fn tool_for(block: u8) -> u8 {
 }
 
 /// The player's tier in one tool class.
-fn tool_tier(p: &Player, class: u8) -> u8 {
-    match class {
-        TOOL_PICK => p.pick,
-        TOOL_AXE => p.axe,
-        TOOL_SHOVEL => p.shovel,
-        TOOL_SWORD => p.sword,
-        _ => 0,
+fn tool_tier(_p: &Player, class: u8) -> u8 {
+    let (c, tier) = held_tool();
+    if c == class {
+        tier
+    } else {
+        0
     }
 }
 

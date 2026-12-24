@@ -43,11 +43,6 @@ static mut PLAY_AUDIO_POS: usize = 0;
 static mut PLAY_CD: bool = false;
 static mut PLAY_MODAL: bool = false;
 static mut CHEAT_FLAGS: u16 = 0;
-/// Normal virtual-creative inventory saved before a demo recording materialises
-/// the catalogue into `INV`, restored when recording ends.
-static mut SAVED_CREATIVE_INV: [u16; BLOCK_KINDS] = [0; BLOCK_KINDS];
-static mut SAVED_CREATIVE_INV_VALID: bool = false;
-
 pub(crate) fn recording() -> bool {
     unsafe { STATE == RECORDING }
 }
@@ -215,20 +210,7 @@ pub(crate) fn sim_ticks() -> u32 {
 /// save that was already a materialised creative inventory before recording.
 #[inline(never)]
 #[optimize(size)]
-fn restore_recording_creative_inv() {
-    if unsafe { SAVED_CREATIVE_INV_VALID } {
-        unsafe {
-            INV = SAVED_CREATIVE_INV;
-            SAVED_CREATIVE_INV_VALID = false;
-        }
-        crate::mode::set_creative_inv(false);
-    }
-}
-
-#[inline(never)]
-#[optimize(size)]
 pub(crate) fn reset_session() {
-    restore_recording_creative_inv();
     crate::layout::reset();
     unsafe {
         STATE = IDLE;
@@ -569,7 +551,6 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         SIM = demo::SimEncoder::new();
         SIM_LEN = 0;
     }
-    restore_recording_creative_inv();
     save::reset_demo_scratch();
     Some(total)
 }
@@ -678,7 +659,7 @@ fn reset_transient() {
     grid::reset();
     inv::inventory_open_grid();
     inv::inventory_open(crate::AIR);
-    inv::container_open();
+    inv::container_open(0);
     crate::reset_runtime_state();
 }
 
@@ -832,16 +813,6 @@ pub(crate) fn start_recording_flow(
         save::reset_demo_scratch();
         return false;
     };
-    // A normal creative world uses the live virtual catalogue; materialise it
-    // only for the demo snapshot (and restore the original INV when the take
-    // ends). A save that is already materialised stays as it is.
-    let materialize_creative = mode::creative() && !mode::creative_inv();
-    if materialize_creative {
-        unsafe {
-            SAVED_CREATIVE_INV = INV;
-            SAVED_CREATIVE_INV_VALID = true;
-        }
-    }
     let cheats = capture_cheats(player);
     let scratch = save::demo_snapshot_scratch();
     let payload = &scratch[..snapshot_len];
@@ -855,24 +826,11 @@ pub(crate) fn start_recording_flow(
     )
     .is_err()
     {
-        restore_recording_creative_inv();
         save::reset_demo_scratch();
         unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
         return false;
     }
-    if materialize_creative {
-        inv::stock_creative();
-        let scratch = save::demo_snapshot_scratch();
-        let materialized_len = save::serialize_into(scratch, player, *day);
-        if materialized_len != snapshot_len {
-            restore_recording_creative_inv();
-            save::reset_demo_scratch();
-            unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
-            return false;
-        }
-    }
     if !begin_recording(player, snapshot_len, chosen, cheats) {
-        restore_recording_creative_inv();
         save::reset_demo_scratch();
         unsafe { OPT_MSG = "DEMO PREPARATION FAILED" };
         return false;

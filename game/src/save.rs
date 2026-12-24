@@ -13,26 +13,24 @@ mod load_error;
 pub use load_error::LoadError;
 
 use crate::bstate;
+use crate::inventory::{
+    self, ItemStack, SlotInventory, CHEST_SLOTS, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES,
+};
 use crate::{
     Player, AIR, BLOCK_KINDS, CHEST, CHEST_D, CHEST_INV, CHEST_USED, CHEST_X, CHEST_Y, CHEST_Z,
     EDITS, FURNACE, FURN_D, FURN_FUEL, FURN_IN, FURN_IN_N, FURN_OUT, FURN_OUT_N, FURN_PROG,
-    FURN_USED, FURN_X, FURN_Y, FURN_Z, HOTBAR, HOTBAR_SEL, HOTBAR_VIS, INV, MAX_CHESTS, MAX_EDITS,
-    MAX_FURNACES, PLACEABLE,
+    FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS, MAX_EDITS, MAX_FURNACES, STOCK,
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
 use psx_mc::{
     queue_frames, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step, FORMAT_FRAMES,
 };
 
-/// Version 1: the original layout. No version field; counts were one byte
-/// each, and chests, furnaces and the hotbar layout were not saved at all.
-/// Still read, never written.
-const MAGIC_V1: [u8; 4] = *b"MCPX";
-/// Version 2 on: this magic, then a u16 layout version. A new layout bumps
+/// Payload magic. A new layout bumps
 /// VERSION and teaches `layout` where its sections moved; every older version
 /// still loads.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 24;
+const VERSION: u16 = 25;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -109,12 +107,6 @@ pub(crate) fn demo_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
 const FILE_TITLE: &str = "VOXIDE DELUXE";
 /// Demo files' memory-card title.
 pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
-
-// Version 1 offsets. The header ends with the progression fields; edit
-// records follow at V1_HDR, 8 bytes apiece (x i16, y i16, z i16, block u8, dim).
-const V1_EDIT_COUNT: usize = 28 + BLOCK_KINDS;
-const V1_PROGRESS: usize = 30 + BLOCK_KINDS;
-const V1_HDR: usize = V1_PROGRESS + 9; // armor u8, efficiency u8, xp i32, 3 tool tiers
 
 // Version 2 layout, all little-endian:
 //   0 magic, 4 version u16, 6 reserved u16
@@ -426,32 +418,23 @@ pub fn worlds() -> Worlds {
                 if let Ok(len) = c.read(list[i].name(), buf) {
                     let len = len.min(buf.len());
                     if readable_seq(len).is_some() {
-                        let v1 = len >= V1_HDR && buf[..4] == MAGIC_V1;
-                        let ver = if !v1 && len >= 6 && buf[..4] == MAGIC {
-                            get_u16(buf, 4)
-                        } else {
-                            1
-                        };
-                        if ver >= 17 && len >= OFF_NAME + NAME_BYTES {
+                        let ver = get_u16(buf, 4);
+                        if len >= OFF_NAME + NAME_BYTES {
                             name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
                             name = clean_name(name);
                         }
-                        if v1 {
-                            edits = get_u16(buf, V1_EDIT_COUNT);
-                        } else {
-                            let l = layout(ver);
-                            if len >= l.counts + 4 {
-                                edits = get_u16(buf, l.counts + 2);
-                            }
-                            if l.dim && len > 6 {
-                                dim = buf[6].min(crate::world::DIM_VOID);
-                            }
-                            if l.world && len >= OFF_WORLD + 16 {
-                                day = get_i32(buf, OFF_WORLD + 12) as u32;
-                            }
-                            if ver >= 18 && len > OFF_FLAGS {
-                                flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
-                            }
+                        let l = layout(ver);
+                        if len >= l.counts + 4 {
+                            edits = get_u16(buf, l.counts + 2);
+                        }
+                        if len > 6 {
+                            dim = buf[6].min(crate::world::DIM_VOID);
+                        }
+                        if len >= OFF_WORLD + 16 {
+                            day = get_i32(buf, OFF_WORLD + 12) as u32;
+                        }
+                        if len > OFF_FLAGS {
+                            flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
                         }
                     }
                 }
@@ -642,74 +625,34 @@ const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
     blocks: 0,
 };
 
-/// Where a layout version keeps its sections.
+/// Where a supported layout version keeps its sections. v23 and v24 share
+/// the same packed header; v25 changes only the inventory/chest records.
 #[derive(Copy, Clone)]
 struct Layout {
-    version: u16,
-    extras: bool,
-    /// Byte 6 holds the player's dimension.
-    dim: bool,
-    /// Byte 7 holds the world flags.
-    flags: bool,
     counts: usize,
     hdr: usize,
-    /// Where x,y,z end in a container record: 8 with the dimension, else 6.
+    /// Where x,y,z end in a container record (8 since v4).
     pos: usize,
-    /// Furnace fuel is stored in half smelts (logs and planks burn 1.5).
-    half_fuel: bool,
-    /// Saturation and exhaustion follow the extras.
-    hunger: bool,
-    /// Durability follows the hunger state.
-    durability: bool,
-    /// Seed, respawn, day and tamed wolves follow the durability.
-    world: bool,
-    /// The weather and the save counter follow the wolves.
-    weather: bool,
-    /// The equipment follows the weather.
-    equip: bool,
-    /// The edits are grouped by chunk (version 13); before, flat 8-byte records.
-    grouped: bool,
-    /// Chests and edits are packed (version 14).
-    packed: bool,
-    /// The sign text section follows the edits (version 19).
-    signs: bool,
+    /// v25 real slot inventory and 27-slot chests.
+    slots: bool,
 }
 
 const fn layout(version: u16) -> Layout {
-    let extras = version >= 3;
-    let hunger = version >= 8;
-    let durability = version >= 9;
-    let world = version >= 10;
-    let weather = version >= 11;
-    let equip = version >= 12;
-    let grouped = version >= 13;
     let counts = OFF_EXTRA
-        + if extras { 8 } else { 0 }
-        + if hunger { 8 } else { 0 }
-        + if durability { 24 } else { 0 }
-        + if world { WORLD_BYTES } else { 0 }
-        + if weather { WEATHER_BYTES } else { 0 }
-        + if equip { EQUIP_BYTES } else { 0 }
-        + if version >= 15 { REGION_BYTES } else { 0 }
-        + if version >= 17 { NAME_BYTES } else { 0 }
-        + if version >= 18 { 1 } else { 0 };
+        + 8     // extras
+        + 8     // hunger
+        + 24    // durability
+        + WORLD_BYTES
+        + WEATHER_BYTES
+        + EQUIP_BYTES
+        + REGION_BYTES
+        + NAME_BYTES
+        + 1;    // flags
     Layout {
-        version,
-        extras,
-        dim: version >= 5,
-        flags: version >= 6,
         counts,
         hdr: counts + 4,
-        pos: if version >= 4 { 8 } else { 6 },
-        half_fuel: version >= 7,
-        hunger,
-        durability,
-        world,
-        weather,
-        equip,
-        grouped,
-        packed: version >= 15,
-        signs: version >= 19,
+        pos: 8,
+        slots: version >= 25,
     }
 }
 
@@ -783,12 +726,12 @@ const CHEST_BITS: usize = BLOCK_KINDS / 8;
 #[inline(never)]
 #[optimize(size)]
 fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
-    let len = if l.packed {
+    let len = if l.slots {
+        l.pos + CHEST_SLOTS_BYTES
+    } else {
         let bits = buf.get(at + l.pos..at + l.pos + CHEST_BITS)?;
         let held: u32 = bits.iter().map(|b| b.count_ones()).sum();
         l.pos + CHEST_BITS + held as usize * 2
-    } else {
-        chest_rec(l)
     };
     (at + len <= buf.len()).then_some(len)
 }
@@ -797,18 +740,12 @@ fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
 const fn furn_rec(l: Layout) -> usize {
     l.pos + 10
 }
-/// The flat edit record of versions 1 to 12.
-const EDIT_STRIDE: usize = 8;
-/// The flat records the older layouts could hold at most (their log was 1,024).
-const FLAT_MAX_EDITS: usize = 1024;
 const MAX_PAYLOAD: usize =
     CUR.hdr
         + MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS)
         + MAX_FURNACES * furn_rec(CUR)
         + crate::edits::CARD_MAX
         + crate::sign::SAVE_MAX;
-const _: () = assert!(HOTBAR_VIS <= OFF_INV - OFF_HOTBAR);
-const _: () = assert!(MAX_PAYLOAD >= V1_HDR + FLAT_MAX_EDITS * EDIT_STRIDE);
 
 // Serialization scratch (BSS, not stack: the payload is ~12.5 KiB at most).
 static mut BUF: [u8; MAX_PAYLOAD + REGION_HDR] = [0; MAX_PAYLOAD + REGION_HDR];
@@ -894,29 +831,22 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     put_i32(buf, 12, p.y);
     put_i32(buf, 16, p.z);
     put_u16(buf, 20, p.yaw);
-    buf[22] = p.pick;
-    buf[23] = p.selected;
+    buf[22] = 0;
+    buf[23] = 0;
     put_i32(buf, 24, p.health);
     put_i32(buf, 28, p.food);
     buf[32] = 0;
     buf[33] = p.efficiency;
     put_i32(buf, 34, p.xp);
-    buf[38] = p.axe;
-    buf[39] = p.shovel;
-    buf[40] = p.sword;
+    buf[38] = 0;
+    buf[39] = 0;
+    buf[40] = 0;
     unsafe {
-        buf[OFF_HOTBAR_SEL] = HOTBAR_SEL as u8;
-        let mut h = 0;
-        while h < HOTBAR_VIS {
-            buf[OFF_HOTBAR + h] = HOTBAR[h];
-            h += 1;
-        }
-        buf[OFF_HOTBAR + HOTBAR_VIS..OFF_INV].fill(0);
-        let mut k = 0;
-        while k < BLOCK_KINDS {
-            put_u16(buf, OFF_INV + k * 2, INV[k]);
-            k += 1;
-        }
+        let write_inv = STOCK;
+        buf[OFF_HOTBAR_SEL] = write_inv.selected;
+        buf[OFF_HOTBAR..OFF_INV].fill(0);
+        let _ = inventory::write_player_slots(&write_inv, &mut buf[OFF_INV..]);
+        buf[OFF_INV + PLAYER_SLOTS_BYTES..OFF_EXTRA].fill(0);
     }
     buf[OFF_EXTRA] = p.sharpness;
     buf[OFF_EXTRA + 1] = p.protection;
@@ -924,15 +854,17 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     put_i32(buf, OFF_EXTRA + 4, p.food_items);
     put_i32(buf, OFF_EXTRA + 8, p.saturation);
     put_i32(buf, OFF_EXTRA + 12, p.exhaustion);
+    // v25 carries durability on the slot stacks; the legacy durability block
+    // stays reserved as zeroes so the later header offsets do not move.
     let mut k = 0;
     while k < 4 {
-        put_u16(buf, OFF_EXTRA + 16 + k * 2, p.tool_dur[k]);
-        put_u16(buf, OFF_EXTRA + 24 + k * 2, p.armor_dur[k]);
+        put_u16(buf, OFF_EXTRA + 16 + k * 2, 0);
+        put_u16(buf, OFF_EXTRA + 24 + k * 2, 0);
         k += 1;
     }
     k = 0;
     while k < 3 {
-        put_u16(buf, OFF_EXTRA + 32 + k * 2, p.item_dur[k]);
+        put_u16(buf, OFF_EXTRA + 32 + k * 2, 0);
         k += 1;
     }
     put_u16(buf, OFF_EXTRA + 38, 0);
@@ -969,16 +901,9 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
         OFF_WEATHER + 16,
         unsafe { SAVE_SEQ }.wrapping_add(1) as i32,
     );
-    buf[OFF_EQUIP..OFF_EQUIP + 4].copy_from_slice(&p.worn);
-    buf[OFF_EQUIP + 4] = p.offhand;
-    buf[OFF_EQUIP + 5] = p.weapon;
-    put_u16(buf, OFF_EQUIP + 6, 0);
-    let spare = crate::equip::spare_get();
-    let mut k = 0;
-    while k < spare.len() {
-        put_u16(buf, OFF_EQUIP + 8 + k * 2, spare[k]);
-        k += 1;
-    }
+    // The v25 equipment lives in the slot section; keep the old equip block
+    // reserved/zeroed.
+    buf[OFF_EQUIP..OFF_EQUIP + EQUIP_BYTES].fill(0);
 
     unsafe {
         buf[OFF_REGION] = REGIONS;
@@ -999,19 +924,9 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
                 put_i16(buf, off + 4, CHEST_Z[i] as i16);
                 buf[off + 6] = CHEST_D[i];
                 buf[off + 7] = 0;
-                let bits = off + CUR.pos;
-                buf[bits..bits + CHEST_BITS].fill(0);
-                let mut held = bits + CHEST_BITS;
-                let mut k = 0;
-                while k < BLOCK_KINDS {
-                    if CHEST_INV[i][k] != 0 {
-                        buf[bits + k / 8] |= 1 << (k % 8);
-                        put_u16(buf, held, CHEST_INV[i][k]);
-                        held += 2;
-                    }
-                    k += 1;
-                }
-                off = held;
+                let slots = CHEST_INV[i];
+                let _ = inventory::write_chest_slots(&slots, &mut buf[off + CUR.pos..]);
+                off += CUR.pos + CHEST_SLOTS_BYTES;
                 chests += 1;
             }
         }
@@ -1541,21 +1456,14 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn readable_seq(len: usize) -> Option<u32> {
     let buf = unsafe { &BUF[..len] };
-    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
-        return Some(0);
-    }
-    if len < 6 || buf[..4] != MAGIC || !(2..=VERSION).contains(&get_u16(buf, 4)) || matches!(get_u16(buf, 4), 14 | 15) {
+    if len < 6 || buf[..4] != MAGIC || !(23..=VERSION).contains(&get_u16(buf, 4)) {
         return None;
     }
     let l = layout(get_u16(buf, 4));
     if len < l.hdr {
         return None;
     }
-    Some(if l.weather {
-        get_i32(buf, OFF_WEATHER + 16) as u32
-    } else {
-        0
-    })
+    Some(get_i32(buf, OFF_WEATHER + 16) as u32)
 }
 
 /// Whether a VOXS payload slice is a save this build can read, without
@@ -1564,14 +1472,11 @@ fn readable_seq(len: usize) -> Option<u32> {
 #[optimize(size)]
 pub(crate) fn payload_valid(buf: &[u8]) -> bool {
     let len = buf.len();
-    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
-        return true;
-    }
     if len < 6 || buf[..4] != MAGIC {
         return false;
     }
     let ver = get_u16(buf, 4);
-    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+    if !(23..=VERSION).contains(&ver) {
         return false;
     }
     let l = layout(ver);
@@ -1593,11 +1498,11 @@ pub(crate) fn prune_payload_in_place(
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(21..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+    if !(23..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
-    if len < l.hdr || !l.packed || !l.grouped {
+    if len < l.hdr {
         return None;
     }
     let chests = buf[l.counts] as usize;
@@ -1612,11 +1517,7 @@ pub(crate) fn prune_payload_in_place(
     let edit_off = at;
     let edit_len = crate::edits::Edits::validate_packed(&buf[edit_off..])?;
     let sign_off = edit_off + edit_len;
-    let sign_len = if l.signs {
-        crate::sign::validate(&buf[sign_off..])?
-    } else {
-        0
-    };
+    let sign_len = crate::sign::validate(&buf[sign_off..])?;
     if sign_off > len || sign_off + sign_len > len {
         return None;
     }
@@ -1640,17 +1541,11 @@ pub(crate) fn prune_payload_in_place(
 #[optimize(size)]
 pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)> {
     let len = buf.len();
-    if len >= V1_HDR && buf[..4] == MAGIC_V1 {
-        load_v1(p, buf);
-        crate::mob::set_dragon_slain(false);
-        crate::mob::set_tamed(&[]);
-        return Some((crate::world::DIM_OVERWORLD, WorldMeta::DEFAULT));
-    }
     if len < 6 || buf[..4] != MAGIC {
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(2..=VERSION).contains(&ver) || matches!(ver, 14 | 15) {
+    if !(23..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -1661,15 +1556,15 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     if !load_versioned(p, buf, l) {
         return None;
     }
-    crate::mob::set_dragon_slain(l.flags && buf[7] & 1 != 0);
+    crate::mob::set_dragon_slain(buf[7] & 1 != 0);
     let d = buf[6];
-    let dim = if l.dim && d <= crate::world::DIM_VOID {
+    let dim = if d <= crate::world::DIM_VOID {
         d
     } else {
         crate::world::DIM_OVERWORLD
     };
     let mut meta = WorldMeta::DEFAULT;
-    if l.world {
+    {
         let mut wolves = [crate::mob::NO_PARKED; crate::mob::TAMED_CAP];
         let nw = (buf[OFF_WORLD + 16] as usize).min(crate::mob::TAMED_CAP);
         let mut w = 0;
@@ -1690,10 +1585,8 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         meta.seed = get_i32(buf, OFF_WORLD);
         meta.respawn = Some((get_i32(buf, OFF_WORLD + 4), get_i32(buf, OFF_WORLD + 8)));
         meta.day = get_i32(buf, OFF_WORLD + 12) as u32;
-    } else {
-        crate::mob::set_tamed(&[]);
     }
-    if l.weather {
+    {
         let f = buf[OFF_WEATHER];
         meta.weather = Some(crate::weather::Saved {
             raining: f & 1 != 0,
@@ -1703,16 +1596,26 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
             clear_t: get_i32(buf, OFF_WEATHER + 12) as u32,
         });
     }
-    if ver >= 18 && len > OFF_FLAGS {
+    if len > OFF_FLAGS {
         meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
+        // Pre-v25 creative demo snapshots materialised the whole catalogue
+        // into the old per-kind count pool (FLAG_CREATIVE_INV). The slot
+        // inventory cannot hold every kind in 36 slots, and the frozen
+        // LAYOUT<n>.DAT revision now keeps the catalogue fixed anyway, so
+        // clear the legacy materialised flag on migration: old creative
+        // worlds/demos keep their real migrated hotbar/storage stacks and
+        // fall back to the normal virtual creative catalogue.
+        if ver < 25 && meta.flags & crate::mode::FLAG_CREATIVE_INV != 0 {
+            meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
+        }
     }
-    if ver >= 17 && len >= OFF_NAME + NAME_BYTES {
+    if len >= OFF_NAME + NAME_BYTES {
         let mut n = [b' '; NAME_BYTES];
         n.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
         unsafe { CUR_NAME = clean_name(n) };
     }
     unsafe {
-        if ver >= 16 && len >= OFF_REGION + REGION_BYTES {
+        if len >= OFF_REGION + REGION_BYTES {
             let reg = buf[OFF_REGION];
             REGIONS = if reg as usize <= REGIONS_MAX { reg } else { 0 };
             REGION = if REGIONS == 0 {
@@ -1816,120 +1719,45 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
     out
 }
 
-/// Before version 12 the armour was one tier (1 iron, 2 diamond) of four
-/// pieces. Wear the four pieces of that tier.
-#[optimize(size)]
-fn legacy_armor(p: &mut Player, tier: u8) {
-    let mut k = 0;
-    while k < 4 {
-        p.worn[k] = if tier == 0 {
-            AIR
-        } else {
-            crate::armor_item(tier.min(2) as usize - 1, k)
-        };
-        k += 1;
-    }
-}
-
-/// The equipment block of a version 12 save, every id checked against its slot.
-#[optimize(size)]
-fn read_equip(p: &mut Player, buf: &[u8]) {
-    let mut k = 0;
-    while k < 4 {
-        let w = buf[OFF_EQUIP + k];
-        p.worn[k] = match crate::armor_piece(w) {
-            Some((_, slot)) if slot == k => w,
-            _ => AIR,
-        };
-        if p.worn[k] == AIR || p.armor_dur[k] == 0 {
-            p.worn[k] = AIR;
-            p.armor_dur[k] = 0;
-        }
-        k += 1;
-    }
-    p.offhand = kind(buf[OFF_EQUIP + 4]);
-    let w = buf[OFF_EQUIP + 5];
-    p.weapon = if crate::equip::WEAPONS.contains(&w) {
-        w
-    } else {
-        crate::TOOL_NONE
-    };
-    let mut spare = [0u16; crate::ARMOR_KINDS as usize];
-    k = 0;
-    while k < spare.len() {
-        spare[k] = get_u16(buf, OFF_EQUIP + 8 + k * 2);
-        k += 1;
-    }
-    crate::equip::spare_set(spare);
-}
-
+/// Version 25: decode real slot stacks, then temporarily flatten them into the
+/// old runtime model while gameplay/UI are migrated. Once the runtime uses
+/// SlotInventory directly this downgrade disappears.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-fn load_v1(p: &mut Player, buf: &[u8]) {
-    p.x = get_i32(buf, 4);
-    p.y = get_i32(buf, 8);
-    p.z = get_i32(buf, 12);
-    p.yaw = get_u16(buf, 16);
-    p.pick = buf[18];
-    p.selected = kind(buf[19]);
-    p.health = get_i32(buf, 20);
-    p.food = get_i32(buf, 24);
-    let mut k = 0;
-    while k < BLOCK_KINDS {
-        unsafe { INV[k] = buf[28 + k] as u16 };
-        k += 1;
+fn load_v25(p: &mut Player, buf: &[u8], l: Layout) -> bool {
+    if !check_contents(buf, l) {
+        return false;
     }
-    legacy_armor(p, buf[V1_PROGRESS]);
-    p.efficiency = buf[V1_PROGRESS + 1];
-    p.xp = get_i32(buf, V1_PROGRESS + 2);
-    p.axe = buf[V1_PROGRESS + 6];
-    p.shovel = buf[V1_PROGRESS + 7];
-    p.sword = buf[V1_PROGRESS + 8];
-    p.weapon = if p.sword > 0 {
-        crate::TOOL_SWORD
-    } else {
-        crate::TOOL_NONE
+    p.x = get_i32(buf, 8);
+    p.y = get_i32(buf, 12);
+    p.z = get_i32(buf, 16);
+    p.yaw = get_u16(buf, 20);
+    p.health = get_i32(buf, 24);
+    p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
+    p.efficiency = buf[33];
+    p.xp = get_i32(buf, 34);
+    p.sharpness = buf[OFF_EXTRA];
+    p.protection = buf[OFF_EXTRA + 1];
+    p.food_items = get_i32(buf, OFF_EXTRA + 4);
+    p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
+    p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
+    let selected = buf[OFF_HOTBAR_SEL];
+    let slot_bytes = buf.get(OFF_INV..OFF_INV + PLAYER_SLOTS_BYTES);
+    let Some(inv) = slot_bytes.and_then(|b| inventory::read_player_slots(b, selected)) else {
+        return false;
     };
-    p.offhand = AIR;
-    crate::full_durability(p);
-    let n = (get_u16(buf, V1_EDIT_COUNT) as usize)
-        .min(FLAT_MAX_EDITS)
-        .min((buf.len() - V1_HDR) / EDIT_STRIDE);
-    read_edits(buf, V1_HDR, n);
-    // A version 1 save has no container state: its chests and furnaces come
-    // back EMPTY but usable (before, they were unregistered after a load and
-    // would not even open), and the hotbar is laid out again from what is
-    // owned, the item in hand first.
-    clear_containers();
-    unsafe {
-        // Each edit knows its dimension, so a rebuilt container does too.
-        EDITS.for_each(|d, x, y, z, b| {
-            if b == CHEST {
-                crate::chest_register_in(x, y, z, d);
-            } else if b == FURNACE {
-                crate::furn_register_in(x, y, z, d);
-            }
-        });
-    }
-    unsafe {
-        HOTBAR = [AIR; HOTBAR_VIS];
-        HOTBAR_SEL = 0;
-        if INV[p.selected as usize] > 0 {
-            crate::hotbar_add(p.selected);
-        }
-    }
-    let mut i = 0;
-    while i < PLACEABLE.len() {
-        if unsafe { INV[PLACEABLE[i] as usize] } > 0 {
-            crate::hotbar_add(PLACEABLE[i]);
-        }
-        i += 1;
-    }
+    unsafe { STOCK = inv };
+    p.selected = unsafe { STOCK.selected_stack().item };
+    read_contents(buf, l);
+    true
 }
 
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
+    if l.slots {
+        return load_v25(p, buf, l);
+    }
     // Refuse a truncated or out-of-range file before changing any state.
     if !check_contents(buf, l) {
         return false;
@@ -1938,76 +1766,79 @@ fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
     p.y = get_i32(buf, 12);
     p.z = get_i32(buf, 16);
     p.yaw = get_u16(buf, 20);
-    p.pick = buf[22];
-    p.selected = kind(buf[23]);
     p.health = get_i32(buf, 24);
     p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
-    legacy_armor(p, buf[32]);
     p.efficiency = buf[33];
     p.xp = get_i32(buf, 34);
-    p.axe = buf[38];
-    p.shovel = buf[39];
-    p.sword = buf[40];
-    // Saves before version 3 did not carry these; the session keeps its own.
-    if l.extras {
-        p.sharpness = buf[OFF_EXTRA];
-        p.protection = buf[OFF_EXTRA + 1];
-        p.food_items = get_i32(buf, OFF_EXTRA + 4);
+    p.sharpness = buf[OFF_EXTRA];
+    p.protection = buf[OFF_EXTRA + 1];
+    p.food_items = get_i32(buf, OFF_EXTRA + 4);
+    p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
+    p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
+    let mut legacy = inventory::LegacyPlayer {
+        counts: [0; BLOCK_KINDS],
+        hotbar: [AIR; inventory::HOTBAR_SLOTS],
+        selected: (buf[OFF_HOTBAR_SEL] as usize % inventory::HOTBAR_SLOTS) as u8,
+        tool_tiers: [buf[22], buf[38], buf[39], buf[40]],
+        tool_dur: [0; 4],
+        worn: [AIR; inventory::ARMOR_SLOTS],
+        armor_dur: [0; inventory::ARMOR_SLOTS],
+        offhand: kind(buf[OFF_EQUIP + 4]),
+        item_dur: [0; 3],
+    };
+    let mut k = 0usize;
+    while k < 4 {
+        legacy.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
+        legacy.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
+        k += 1;
     }
-    if l.hunger {
-        p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
-        p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
-    } else {
-        p.saturation = 500.min(p.food * 100);
-        p.exhaustion = 0;
+    k = 0;
+    while k < 3 {
+        legacy.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
+        k += 1;
     }
-    if l.durability {
-        let mut k = 0;
-        while k < 4 {
-            p.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
-            p.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
-            k += 1;
-        }
-        k = 0;
-        while k < 3 {
-            p.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
-            k += 1;
-        }
-    } else {
-        crate::full_durability(p);
+    k = 0;
+    while k < inventory::HOTBAR_SLOTS {
+        legacy.hotbar[k] = kind(buf[OFF_HOTBAR + k]);
+        k += 1;
     }
-    if l.equip {
-        read_equip(p, buf);
-    } else {
-        // A broken piece of the old whole set had 0 uses left.
-        let mut k = 0;
-        while k < 4 {
-            if l.durability && p.armor_dur[k] == 0 {
-                p.worn[k] = AIR;
-            }
-            k += 1;
-        }
-        p.weapon = if p.sword > 0 {
-            crate::TOOL_SWORD
-        } else {
-            crate::TOOL_NONE
+    k = 0;
+    while k < BLOCK_KINDS {
+        legacy.counts[k] = get_u16(buf, OFF_INV + k * 2);
+        k += 1;
+    }
+    k = 0;
+    while k < 4 {
+        let w = buf[OFF_EQUIP + k];
+        legacy.worn[k] = match crate::armor_piece(w) {
+            Some((_, slot)) if slot == k => w,
+            _ => AIR,
         };
-        p.offhand = AIR;
-        crate::equip::spare_set([0; crate::ARMOR_KINDS as usize]);
-    }
-    unsafe {
-        HOTBAR_SEL = (buf[OFF_HOTBAR_SEL] as usize).min(HOTBAR_VIS - 1);
-        let mut h = 0;
-        while h < HOTBAR_VIS {
-            HOTBAR[h] = kind(buf[OFF_HOTBAR + h]);
-            h += 1;
+        if legacy.worn[k] == AIR || legacy.armor_dur[k] == 0 {
+            legacy.worn[k] = AIR;
+            legacy.armor_dur[k] = 0;
         }
-        let mut k = 0;
-        while k < BLOCK_KINDS {
-            INV[k] = get_u16(buf, OFF_INV + k * 2);
-            k += 1;
-        }
+        k += 1;
     }
+    let (inv, _) = inventory::migrate_legacy(&legacy);
+    unsafe { STOCK = inv };
+    // Old spare armor durability (taken-off armor in counts): restore onto a
+    // matching inventory stack when present.
+    let mut si = 0usize;
+    while si < inventory::INV_SLOTS {
+        unsafe {
+            let st = STOCK.slots[si];
+            if let Some((tier, slot)) = crate::armor_piece(st.item) {
+                let idx = (st.item - crate::ARMOR0) as usize;
+                let sp = get_u16(buf, OFF_EQUIP + 8 + idx * 2);
+                if sp > 0 && sp < crate::ARMOR_DUR[tier][slot] {
+                    STOCK.slots[si].durability = sp;
+                }
+            }
+        }
+        si += 1;
+    }
+    p.selected = unsafe { STOCK.selected_stack().item };
     read_contents(buf, l);
     true
 }
@@ -2030,28 +1861,14 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
         at += len;
     }
     at += furnaces * furn_rec(l);
-    let edit_len = if l.packed {
-        match crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])) {
-            Some(n) => n,
-            None => return false,
-        }
-    } else if l.grouped {
-        match crate::edits::Edits::validate_card(buf.get(at..).unwrap_or(&[])) {
-            Some(n) => n,
-            None => return false,
-        }
-    } else {
-        if edits > FLAT_MAX_EDITS || buf.len() < at + edits * EDIT_STRIDE {
-            return false;
-        }
-        edits * EDIT_STRIDE
+    let Some(edit_len) = crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])) else {
+        return false;
     };
-    if l.signs {
-        let at = at + edit_len;
-        if crate::sign::validate(buf.get(at..).unwrap_or(&[])).is_none() {
-            return false;
-        }
+    let at = at + edit_len;
+    if crate::sign::validate(buf.get(at..).unwrap_or(&[])).is_none() {
+        return false;
     }
+    let _ = edits;
     true
 }
 
@@ -2071,20 +1888,26 @@ fn read_contents(buf: &[u8], l: Layout) {
             CHEST_X[i] = get_i16(buf, off) as i32;
             CHEST_Y[i] = get_i16(buf, off + 2) as i32;
             CHEST_Z[i] = get_i16(buf, off + 4) as i32;
-            // Before version 4 every container was an overworld one.
-            CHEST_D[i] = if l.pos > 6 { buf[off + 6] } else { 0 };
-            let mut held = off + l.pos + CHEST_BITS;
-            let mut k = 0;
-            while k < BLOCK_KINDS {
-                CHEST_INV[i][k] = if !l.packed {
-                    get_u16(buf, off + l.pos + k * 2)
-                } else if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
-                    held += 2;
-                    get_u16(buf, held - 2)
-                } else {
-                    0
-                };
-                k += 1;
+            CHEST_D[i] = buf[off + 6];
+            if l.slots {
+                let slots = inventory::read_chest_slots(&buf[off + l.pos..])
+                    .unwrap_or([ItemStack::EMPTY; CHEST_SLOTS]);
+                CHEST_INV[i] = slots;
+            } else {
+                let mut counts = [0u16; BLOCK_KINDS];
+                let mut held = off + l.pos + CHEST_BITS;
+                let mut k = 0;
+                while k < BLOCK_KINDS {
+                    counts[k] = if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
+                        held += 2;
+                        get_u16(buf, held - 2)
+                    } else {
+                        0
+                    };
+                    k += 1;
+                }
+                let (slots, _) = inventory::migrate_legacy_chest(&counts);
+                CHEST_INV[i] = slots;
             }
         }
         // The whole list was measured before anything changed.
@@ -2098,84 +1921,36 @@ fn read_contents(buf: &[u8], l: Layout) {
             FURN_X[i] = get_i16(buf, off) as i32;
             FURN_Y[i] = get_i16(buf, off + 2) as i32;
             FURN_Z[i] = get_i16(buf, off + 4) as i32;
-            FURN_D[i] = if l.pos > 6 { buf[off + 6] } else { 0 };
+            FURN_D[i] = buf[off + 6];
             let o = off + l.pos;
             FURN_IN[i] = kind(buf[o]);
             FURN_OUT[i] = kind(buf[o + 1]);
             FURN_IN_N[i] = get_u16(buf, o + 2);
             FURN_FUEL[i] = get_u16(buf, o + 4);
-            if !l.half_fuel {
-                FURN_FUEL[i] = FURN_FUEL[i].saturating_mul(2);
-            }
             FURN_OUT_N[i] = get_u16(buf, o + 6);
             FURN_PROG[i] = get_u16(buf, o + 8);
         }
         off += furn_rec(l);
         i += 1;
     }
-    if l.grouped {
-        unsafe {
+    unsafe {
+        EDITS.clear();
+        // Checked whole above, so this fills the store or something is badly wrong.
+        if let Some(n) = EDITS.read_packed_direct(&buf[off..], bstate::migrate) {
+            crate::sign::load(&buf[off + n..]);
+            EDITS.compact_blocks();
+        } else {
             EDITS.clear();
-            // Checked whole above, so this fills the store or something is badly wrong.
-            let read = if l.packed {
-                if l.version >= 22 {
-                    EDITS.read_packed_direct(&buf[off..], bstate::migrate)
-                } else {
-                    EDITS.read_packed(&buf[off..], bstate::migrate)
-                }
-            } else {
-                EDITS.read_card(&buf[off..], bstate::migrate)
-            };
-            if let Some(n) = read {
-                if l.signs {
-                    crate::sign::load(&buf[off + n..]);
-                }
-                EDITS.compact_blocks();
-            } else {
-                EDITS.clear();
-            }
         }
-        note_torches();
-    } else {
-        read_edits(buf, off, edits);
     }
+    note_torches();
+    let _ = edits;
 }
 
 /// Tell the mob spawner where the loaded edits put torches.
 #[inline(never)]
 #[optimize(size)]
 fn note_torches() {
-    crate::torch_forget();
-    unsafe {
-        EDITS.for_each(|d, x, y, z, b| {
-            if crate::kind_of(b) == crate::TORCH {
-                crate::torch_note(x, y, z, d);
-            }
-        });
-    }
-}
-
-/// The flat edit records of versions 1 to 12: x y z i16, block, dimension.
-#[inline(never)]
-#[optimize(size)] // card I/O dominates; keep the bytes
-fn read_edits(buf: &[u8], base: usize, n: usize) {
-    unsafe { EDITS.clear() };
-    let mut idx = 0;
-    while idx < n {
-        let off = base + idx * EDIT_STRIDE;
-        // The record's last byte was pad before dimensions existed; it reads
-        // back 0 (= overworld) on saves written before them.
-        unsafe {
-            EDITS.record(
-                buf[off + 7].min(2),
-                get_i16(buf, off) as i32,
-                get_i16(buf, off + 2) as i32,
-                get_i16(buf, off + 4) as i32,
-                bstate::migrate(buf[off + 6]),
-            );
-        }
-        idx += 1;
-    }
     crate::torch_forget();
     unsafe {
         EDITS.for_each(|d, x, y, z, b| {

@@ -1,8 +1,42 @@
 # Slot inventory redesign
 
-Status: proposed design (2026-12-24), not implemented. This changes the PS1
-and PC inventory from count-per-item pools to real Minecraft-style slots. It is
-the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
+Status: in progress (started 2026-12-24 on `exp/slot-inventory`). This changes
+the PS1 and PC inventory from count-per-item pools to real Minecraft-style
+slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
+
+## Progress
+
+- Phase 1 done: `game/src/inventory.rs` + `tools/host-tests/tests/inventory.rs`
+  provide the pure `ItemStack`/`SlotInventory` model, tool item ids, stack and
+  durability metadata, merge/split/remove helpers, a generic fixed-slot helper
+  for chests, 4-byte save-record form, old-counts/tools/armor/off-hand and
+  chest migration, reverse legacy bridge, and fixed-width v25 player/chest slot
+  codecs with tests.
+- Phase 2/3/4 in progress: the runtime now uses `STOCK: SlotInventory` directly
+  (real 36-slot storage/hotbar, per-stack tool/armor durability, real off-hand
+  stack, 27-slot chest arrays, slot-based inventory/player/chest/furnace UI,
+  HUD hotbar/durability/off-hand, curated 36-slot cheat kit), and VOXS v25
+  reads/writes slot records directly while migrating v23/v24 saves. Pre-v23
+  reader code (`MAGIC_V1`, `load_v1`, flat edits, old layout branches) has been
+  removed. The old count-based UI was replaced; `inv.rs` is now the slot UI.
+  Verified: compile + gate-disc + host tests, emulator gate smoke for new
+  world -> place block -> save -> title -> load (edit + inventory restored),
+  storage/player page navigation and off-hand placement. Free RAM rose to about
+  53 KiB after removing count tables/old readers.
+- Off-hand behavior: real stack, swap-hands, off-hand torch light, and L2
+  fallback placement of an off-hand block/torch while the main hand holds a
+  tool or is empty.
+- Still to do: old demo creative-snapshot compatibility, dedicated
+  chest/furnace gate journeys, PC-port parity sync, tests/docs/goldens updated
+  for the new UI, and final 1.0 polish/release gates.
+- Old creative demo/world snapshots: migration v23/v24 clears the legacy
+  materialised-catalogue flag (`FLAG_CREATIVE_INV`) because 36 slots cannot hold
+  the whole old count pool and `LAYOUT<n>.DAT` now freezes the catalogue. The
+  old hotbar and as many storage stacks as fit are preserved; overflow kinds
+  are dropped and creative access falls back to the virtual catalogue. Old
+  demos that open the removed count-based inventory screen are documented as a
+  pre-v25 playback limitation; the 0.13 attract-demo refresh re-records them on
+  the slot UI.
 
 ## Why
 
@@ -211,9 +245,22 @@ Minecraft-like fallback behavior:
 
 ## Save format v25 and migration
 
-Bump `VOXS` layout to v25; keep all old versions 1..24 readable (except
-unreleased 14/15 as before). Change `game/src/save.rs` and `pc/src/save.rs`
-together; card filenames/titles/settings stay compatible.
+Bump `VOXS` layout to v25. **v25 is locked in as the in-development format
+until 1.0 / the next stable release is done**: if later 1.0 work needs more
+format changes, fold them into v25 instead of naming v26 (saves made by
+pre-1.0 development builds are not promised to be compatible with each other).
+After the stable release freezes v25, future format changes bump to the next
+version.
+
+From v25 onward use a **rolling compatibility window of the previous two
+formats**: the v25 build reads and converts v24 and v23 (plus v25 itself) into
+the new model, and drops the old v1..v22 readers to save code/RAM. Older saves are converted by loading and re-saving them in an
+older compatible build first (for example 0.9.1 reads v1..v24 and writes v24);
+see the conversion guide (`docs/SAVE-CONVERSION.md`). Old builds do **not**
+need to read new v25 saves (one-version-apart forward incompatibility is
+expected and fine). Change `game/src/save.rs` and `pc/src/save.rs` together;
+card filenames/titles/settings stay compatible. The 0.9.x demo files embed v24
+snapshots, so they stay inside the rolling two-format window.
 
 v25 payload:
 
@@ -225,8 +272,18 @@ v25 payload:
 - Furnaces keep their existing logical fields; confirm no unintended layout
   change.
 - Keep exact card-space preflight and old-save fallback behavior.
+- Planned placement: keep the pre-inventory header bytes and selected hotbar
+  byte (`41`); use the existing 256-byte inventory area at `52..308` for the
+  fixed 164-byte player section (36 slots + 4 armor + off-hand, 4 bytes each;
+  52..216), leaving the rest zero/padded. Keep the later extras/world/weather/
+  equip offsets unchanged so only the inventory and chest records change;
+  write the old tool/armor/item durability fields as zero. Chest records for
+  v25 become 27 fixed 4-byte stack records (108 B) instead of the old
+  kind-count table. Exact constants and payload bounds are finalized when
+  `save.rs` changes.
 
-Migration v1..v24 -> in-memory v25 model:
+Migration v23/v24 -> in-memory v25 model (v1..v22 go through the older-build
+conversion guide first):
 
 1. Expand old count-per-kind inventory into 36 slots (stack sizes up to 64;
    keep selected/hotbar order first, then remaining kinds into main storage).
@@ -249,16 +306,28 @@ and migration fixtures.
 The frozen layout-revision system freezes creative catalogue/recipe/furnace
 tables, not the underlying inventory mechanics. Before changing playback:
 
-- [ ] Audit committed `assets/demos/DEMO1..8.VXD` and card demo fixtures for
+- [x] Audit committed `assets/demos/DEMO1..8.VXD` and card demo fixtures for
       whether they open the inventory (Triangle) or use hotbar/inventory actions.
-- [ ] Keep the sorted creative catalogue screen behavior so creative demos
-      that only use the catalogue/hotbar continue to replay.
-- [ ] If any old survival demo opens the old count-based inventory, preserve a
-      legacy playback path for its frozen layout revision (or another proven
-      compatibility route) rather than silently desyncing it.
+      DEMO1 has no inventory open; DEMO2 has none; DEMO3/4/5/6/7/8 open the old
+      count-based inventory (DEMO1 is survival with no inventory screen, DEMO7
+      is survival with one inventory open, the rest are creative).
+- [x] Keep the sorted creative catalogue screen behavior so creative demos
+      that only use the catalogue/hotbar continue to replay. Creative catalogue
+      tabs still read the frozen `LAYOUT<n>.DAT` tables.
+- [x] Old creative materialised snapshots (`FLAG_CREATIVE_INV` in v23/v24)
+      migrate to the virtual creative catalogue on load while preserving the
+      old hotbar and up-to-36-slot storage; overflow is dropped because the old
+      count pool could hold every kind at once. Survival count pools migrate to
+      36 slots deterministically (hotbar first, then ascending item id).
+- [ ] A full legacy count-based inventory-screen playback path for pre-v25
+      demos is intentionally not carried (RAM/code budget); old demos that
+      opened that screen may replay differently. Re-record/refresh the attract
+      pack on the slot UI in 0.13, and document this limitation for card demos
+      in release/README notes.
 - [ ] Demo snapshots are VOXS payloads; old snapshots load via migration. Check
       whether migrating a demo's starting snapshot changes any replay-relevant
-      state (item counts/tools/durability must match).
+      state (item counts/tools/durability must match). Creative hotbar/selected
+      order is preserved; survival overflow beyond 36 slots is dropped.
 - [ ] Re-run attract/chain/demo gate journeys on PS1 and PC parity scenarios;
       document any intentional old-demo limitation before 1.0.
 
@@ -283,7 +352,8 @@ tables, not the underlying inventory mechanics. Before changing playback:
    stack/durability/merge/sort helpers; host tests in `tools/host-tests` and PC
    tests.
 2. **Save v25 + migration**: PS1 and PC serializers/readers together; fixtures
-   for old versions and round-trip; save-inspect/vacuum updates.
+   for v23/v24 migration and v25 round-trip; drop pre-v23 reader code to
+   reclaim RAM; create `docs/SAVE-CONVERSION.md` and update save-inspect/vacuum.
 3. **Core gameplay**: held tool mining/combat, armor slots, durability on
    stacks, drops/pickup, crafting outputs into slots, off-hand fallback/light.
 4. **UI**: 36-slot grid/hotbar, armor/off-hand/2x2 craft page, chest 27-slot

@@ -236,7 +236,7 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
         }
         R_GIVE => {
             give_all(player);
-            mark("64 OF EVERYTHING, DIAMOND KIT");
+            mark("KIT GIVEN, DIAMOND GEAR");
         }
         R_KIT => {
             build_kit(player);
@@ -319,44 +319,80 @@ pub fn input(pad: ButtonState, prev: ButtonState, sel: usize, player: &mut Playe
 fn build_kit(p: &mut Player) {
     const KIT: [u8; HOTBAR_VIS] = [STONE, DOOR_C, BED, LEVER, WIRE, RSTORCH, PISTON, TNT, BOW];
     unsafe {
-        HOTBAR = [AIR; HOTBAR_VIS];
         let mut i = 0;
         while i < KIT.len() {
-            INV[KIT[i] as usize] = if KIT[i] == BOW { 1 } else { 64 };
-            HOTBAR[i] = KIT[i];
+            STOCK.slots[i] = crate::inventory::ItemStack::new(
+                KIT[i],
+                if KIT[i] == BOW { 1 } else { 64 },
+            );
             i += 1;
         }
-        INV[ARROW as usize] = 64;
-        HOTBAR_SEL = 0;
-        p.selected = HOTBAR[0];
+        let _ = STOCK.add_stack(crate::inventory::ItemStack::new(ARROW, 64));
+        STOCK.set_selected(0);
+        p.selected = crate::held_item();
     }
     hotbar_sync(p);
 }
 
-/// A creative-style stock: 64 of every block and item, the diamond tier of
-/// every tool and the diamond armour.
+/// A full survival-oriented kit in the real 36-slot inventory: diamond tools
+/// and armor, utility stacks on the hotbar and common building/redstone/farm
+/// stacks in storage. (The old count-per-kind model could stock every kind at
+/// once; a real 36-slot inventory cannot hold all 88 kinds.)
 #[optimize(size)]
 fn give_all(p: &mut Player) {
-    let mut i = 0;
-    while i < PLACEABLE.len() + MATERIALS.len() {
-        let k = if i < PLACEABLE.len() {
-            PLACEABLE[i]
-        } else {
-            MATERIALS[i - PLACEABLE.len()]
-        };
-        let have = unsafe { INV[k as usize] };
-        if have < 64 {
-            inv_give(k, 64 - have);
+    unsafe {
+        STOCK.clear();
+        STOCK.set_selected(0);
+        let hotbar: [u8; 9] = [
+            crate::TOOL_NONE, // filled with tools below
+            crate::TOOL_NONE,
+            crate::TOOL_NONE,
+            crate::TOOL_NONE,
+            TORCH,
+            TNT,
+            FLINT_STEEL,
+            BOW,
+            COOKED_MEAT,
+        ];
+        let _ = hotbar;
+        let tools = [
+            crate::inventory::tool_item(crate::TOOL_PICK, 4),
+            crate::inventory::tool_item(crate::TOOL_AXE, 4),
+            crate::inventory::tool_item(crate::TOOL_SHOVEL, 4),
+            crate::inventory::tool_item(crate::TOOL_SWORD, 4),
+        ];
+        let mut i = 0;
+        while i < 4 {
+            STOCK.slots[i] = crate::inventory::ItemStack::new(tools[i], 1);
+            i += 1;
         }
-        i += 1;
+        let util = [TORCH, TNT, FLINT_STEEL, BOW, COOKED_MEAT];
+        i = 0;
+        while i < util.len() {
+            STOCK.slots[4 + i] = crate::inventory::ItemStack::new(
+                util[i],
+                if util[i] == BOW { 1 } else { 64 },
+            );
+            i += 1;
+        }
+        let storage = [
+            GRASS, DIRT, STONE, COBBLE, PLANK, WOOD, GLASS, BRICK, OBSIDIAN, SAND, SNOW, WOOL,
+            SLAB, STAIRS_N, LADDER, DOOR_C, CRAFT_TABLE, CHEST, FURNACE, SIGN, BED, WIRE,
+            RSTORCH, PISTON, SEEDS, ARROW,
+        ];
+        i = 0;
+        while i < storage.len() && i + 9 < crate::inventory::INV_SLOTS {
+            STOCK.slots[9 + i] = crate::inventory::ItemStack::new(storage[i], 64);
+            i += 1;
+        }
+        let mut a = 0;
+        while a < 4 {
+            STOCK.armor[a] = crate::inventory::ItemStack::new(crate::ARMOR0 + 4 + a as u8, 1);
+            a += 1;
+        }
+        let _ = p;
     }
-    p.pick = 4;
-    p.axe = 4;
-    p.shovel = 4;
-    p.sword = 4;
-    p.worn = [ARMOR0 + 4, ARMOR0 + 5, ARMOR0 + 6, ARMOR0 + 7];
-    p.weapon = TOOL_SWORD;
-    full_durability(p);
+    p.selected = crate::held_item();
     hotbar_sync(p);
 }
 
