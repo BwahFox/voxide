@@ -2173,6 +2173,11 @@ impl Game {
         self.sneak_latched = false;
         self.hud_hidden = false;
         self.screen = Screen::World;
+        self.inv.page = 0;
+        self.inv.cat_page = 0;
+        self.inv.reset_cursor();
+        self.inv.clear_carry();
+        self.save.player.hotbar_sync();
         self.reset_runtime_pos();
         self.reset_world_systems(true);
         self.music.enter_world(&mut self.audio, self.music_clock);
@@ -2331,6 +2336,11 @@ impl Game {
         self.save_format_ok = false;
         self.unstuck_player();
         self.screen = Screen::World;
+        self.inv.page = 0;
+        self.inv.cat_page = 0;
+        self.inv.reset_cursor();
+        self.inv.clear_carry();
+        self.save.player.hotbar_sync();
         self.reset_runtime_pos();
         self.save.player.pitch = self.save.player.pitch.clamp(-1024, 1024);
         self.reset_world_systems(false);
