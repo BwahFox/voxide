@@ -1308,13 +1308,15 @@ impl Edits {
 
     #[inline]
     fn put_rec(&mut self, i: usize, r: &Rec) {
+        // Computed before the stores so the call clears caller-clobbered
+        // register tracking in the link-time cache gate (linear scan).
+        let (dir, len) = line_dir_len(r);
         let xoff = (r.x0 - WORLD_MIN) as u32;
         let zoff = (r.z0 - WORLD_MIN) as u32;
         let y0 = r.y0 as u32;
         let lo = (xoff & 0x7FFF) | ((zoff & 0x7FFF) << 15) | ((y0 & 3) << 30);
         self.lo[i] = lo;
         if r.kind != 0 {
-            let (dir, len) = line_dir_len(r);
             let thick = if r.kind >= 2 {
                 (r.kind as u32 - 1) << 15
             } else {

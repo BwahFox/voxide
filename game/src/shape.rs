@@ -349,8 +349,11 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
             push(out, &mut n, part([0, 0, 0, 16, 1, 16], all(NO_TILE)));
         }
         RAIL => {
-            // A low flat track plate: walk-over, no body collision.
-            push(out, &mut n, part([0, 0, 0, 16, 2, 16], all(tex::T_LADDER)));
+            // Two low side rails and a cross tie: opaque wood tiles, no cutout
+            // ladder texture (that made rails look like trapdoors).
+            push(out, &mut n, part([2, 0, 0, 4, 2, 16], all(tex::T_WOOD_SIDE)));
+            push(out, &mut n, part([12, 0, 0, 14, 2, 16], all(tex::T_WOOD_SIDE)));
+            push(out, &mut n, part([0, 0, 6, 16, 2, 10], all(tex::T_PLANK)));
         }
         _ => {}
     }

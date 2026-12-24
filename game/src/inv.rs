@@ -1091,6 +1091,41 @@ fn draw_cursor_at(x: i16, y: i16) {
     draw_hand_at(x, y);
 }
 
+/// Name of the item currently under the slot cursor (or carried on it).
+#[inline(never)]
+#[optimize(size)]
+fn cursor_item_name(page: u8) -> &'static str {
+    unsafe {
+        if !CARRY.is_empty() {
+            return block_name(CARRY.item);
+        }
+        let src = match page {
+            0 => storage_loc(CUR_X, CUR_Y),
+            1 => player_loc(CUR_X, CUR_Y),
+            _ => catalogue_loc(CUR_X, CUR_Y),
+        };
+        match src {
+            Some(Src::Catalogue(item)) => block_name(item),
+            Some(Src::Result) => match grid::output() {
+                Some((out, _)) => block_name(out),
+                None => "",
+            },
+            Some(Src::Grid(i)) => {
+                let k = grid::kind(i);
+                if k == AIR { "" } else { block_name(k) }
+            }
+            Some(Src::FurnFuel) => {
+                if FURN_FUEL[OPEN_IDX] > 0 { block_name(COAL_ORE) } else { "" }
+            }
+            Some(s) => {
+                let st = get_src(s);
+                if st.is_empty() { "" } else { block_name(st.item) }
+            }
+            None => "",
+        }
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
@@ -1224,9 +1259,11 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
         }
         catalogue_prompt(font);
     }
-    // carried hand drawn near cursor? drawn at slot; okay
-    if unsafe { CARRY.is_empty() } {
-        // no floating hand
+    // Name of the highlighted/carried item in the open space under the grid.
+    let name = cursor_item_name(page);
+    if !name.is_empty() {
+        let x = (SCREEN_W as i16 - name.len() as i16 * 8) / 2;
+        ui_text(font, x, 156, name, MC_INK);
     }
 }
 

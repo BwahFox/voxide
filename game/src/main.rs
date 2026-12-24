@@ -7630,6 +7630,11 @@ fn update_player(
     };
     let sneaking = sneak_held && !player.fly;
     player.sneaking = sneaking;
+    // Sneaking (Circle) leaves a boat or minecart, as in Java.
+    if crate::vehicle::riding() >= 0 && pad.pressed_since(previous, button::CIRCLE) {
+        crate::vehicle::dismount(player);
+        sfx::blip();
+    }
     // Boats and minecarts: tick every vehicle each sim tick; a ridden one
     // carries the player and skips normal walking/gravity.
     crate::vehicle::tick(player, forward, strafe);
