@@ -25,14 +25,15 @@ changes, then read the document that owns the area you are changing.
 ## Hard rules
 
 1. **Never publish or commit licensed PlayStation content.**
-   - `assets/intro/INTRO.XA` (the Purring Cat Studios intro soundtrack) is
-     local-only and gitignored. Never add it, force-add it, or include it in
-     release artifacts.
    - `build/system-area.bin` (PS logo/license screen extracted from a retail
-     disc) is local-only and gitignored.
-   - Public/release builds must come from a clean checkout with no
-     `SYSTEM_AREA` and without `assets/intro/INTRO.XA`; the intro logo plays
-     silently. `./build.sh --logo <disc.cue>` is only for local builds.
+     disc) is local-only and gitignored. Public/release builds must come from a
+     clean checkout with no `SYSTEM_AREA`; `./build.sh --logo <disc.cue>` is
+     only for local builds.
+   - The Purring Cat Studios boot intro (`game/src/intro.rs`, `introdata.rs`,
+     `assets/intro/INTRO.XA`, `assets/intro/INTRO.json`) is adapted from
+     `PCSLOGO2001.sb3` and uses its non-copyrighted `Purring Cat Studios` MP3;
+     the cooked XA/manifest are tracked and included in clean release builds.
+     Do not restore the old copyrighted Petscop soundtrack or the old cat intro.
    - `release/voxide.bin` and `release/voxide.cue` are generated, may contain
      local licensed data, and are gitignored. Never commit them.
 
@@ -207,7 +208,7 @@ The PC port is experimental and remains secondary to the PS1 build, but now
 covers the PS1 gameplay loop (mobs/combat/bows, drops/particles, fluids/fire/
 TNT/blasts, redstone/pistons, crops/trees/fishing, sleep, weather/lightning,
 dimensions/portals, enchant/potions, jukebox/soundtrack). The PS1 system-area
-logo and licensed intro soundtrack are intentionally absent on PC.
+logo and the PS1 boot intro are intentionally absent on PC.
 
 ### Shared simulation conventions
 
@@ -290,9 +291,8 @@ logo and licensed intro soundtrack are intentionally absent on PC.
    release-format check).
 5. Push `main`, `pc-port`, and the tag `v<VERSION>` to `origin` and `server`.
    Tagging triggers `.github/workflows/release.yml`, which builds from a clean
-   checkout (no `SYSTEM_AREA`, no `INTRO.XA`), packages the PS1 zip, PC zip,
-   license, READMEs, credits and `SHA256SUMS`, and publishes the GitHub
-   release. Watch the workflow to completion and verify assets.
+   checkout (no `SYSTEM_AREA`), packages the PS1 zip, PC zip, license, READMEs,
+   credits and `SHA256SUMS`, and publishes the GitHub release. Watch the workflow to completion and verify assets.
 6. Never reuse a published tag silently; bump the version for a new release.
 
 ## Gotchas

@@ -36,6 +36,15 @@ pub fn creative_inv() -> bool {
     unsafe { CREATIVE_INV }
 }
 
+/// True when creative play is using the live catalogue (normal gameplay):
+/// the creative screen lists every catalogue entry even with no saved count,
+/// and nothing is materialised into `INV` until the player takes an item.
+/// Demo snapshots set `FLAG_CREATIVE_INV` and use their real saved inventory.
+#[inline]
+pub fn virtual_creative() -> bool {
+    creative() && !creative_inv()
+}
+
 pub fn set_creative_inv(on: bool) {
     unsafe { CREATIVE_INV = on };
 }

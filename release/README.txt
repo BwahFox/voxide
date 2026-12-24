@@ -5,8 +5,8 @@ A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
 
 This public release is built from the repository without the Sony PlayStation
-license/splash screen and without the Purring Cat Studios intro soundtrack;
-the intro logo plays silently.
+license/splash screen. It includes the Purring Cat Studios boot intro and its
+non-copyrighted soundtrack from PCSLOGO2001.
 
 New in v0.9.0:
 - Demo recording and playback: Start > RECORD DEMO records a deterministic
@@ -32,9 +32,11 @@ New in v0.9.0:
   the lower screen and no clipped sun/moon).
 - Wheat/crop fields render completely (larger per-frame plant quad pool and per-chunk plant/shape list).
 - Legacy v1 demo conversion now uses exact signed stick axes, fixing drift/desync on long converted takes (Sun Pyramid demo 2 reconverted); title attract avoids repeating the last demo when another is available.
-- Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative worlds, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
+- New Purring Cat Studios boot intro from PCSLOGO2001: the white logo fades in with a slight zoom on black, holds, and fades out over 4.07 s, with the project's own non-copyrighted 3.24 s soundtrack included on the disc (`assets/intro/INTRO.XA`). Skip still works with Cross/Circle/Start.
+- Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative catalogue, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
+- Normal creative play keeps the classic virtual catalogue; switching to creative from the cheats menu no longer fills the inventory with 64 of everything. Only creative demo recordings materialise the catalogue into their snapshot and mark VOXS flag bit 5, so existing demos stay stable while normal saves remain virtual.
 - Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
-- PS1 size pass: release opt-level 2; shipping link has 22,456 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 21,576 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

@@ -76,11 +76,14 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   archipelago of floating grass-topped stone islands with open sky between
   them; falling off the edge drops you into the void and respawns you at the
   island spawn point.
-- Creative mode puts a short cooldown between broken blocks, gives fresh
-  catalogue picks a full stack, and copies stacks into chests without emptying
-  your own. Peaceful worlds stop hostile mobs spawning or hurting the player.
+- Creative mode keeps the classic virtual catalogue: every catalogue item is
+  available with unlimited placement/crafting/copying without filling your saved
+  inventory first, gives a fresh pick a full stack, and copies stacks into
+  chests without emptying your own. Switching to creative from the cheats menu
+  does not stock your inventory. Peaceful worlds stop hostile mobs spawning or
+  hurting the player.
 - **Colored wool**: all 16 wool colors are placeable and appear in the BLOCKS
-  inventory tab (after the sign) and in fresh creative inventories. Survival
+  inventory tab (after the sign) and in the creative catalogue. Survival
   dyes one white wool with an existing colored material at a crafting table:
   orange = magma paste, magenta = regen potion, light blue = glass, yellow =
   wheat, lime = sapling, pink = raw meat, gray = stone, light gray = iron
@@ -150,13 +153,13 @@ Keep each BIN/CUE pair together. For smoke tests, build the separate
 `make smoke FRONTEND=/absolute/path/to/frontend`. `PSOXIDE_FROM` is an
 explicit source override for SDK development and demo-disc integration.
 
-Release builds from GitHub use no `SYSTEM_AREA` and the repository does not
-include `assets/intro/INTRO.XA`, so downloadable builds ship **without the
-PlayStation license/splash screen and without the Purring Cat Studios intro
-soundtrack** (the intro logo plays silently). For a local build with the PS
-license screen, pass a retail disc to `./build.sh --logo path/to/disc.cue`.
-Local copies of `assets/intro/INTRO.XA` and `build/system-area.bin` are ignored
-by git and never committed.
+Release builds from GitHub use no `SYSTEM_AREA`, so downloadable builds ship
+**without the Sony PlayStation license/splash screen**. The Purring Cat
+Studios boot intro and its non-copyrighted soundtrack (`PCSLOGO2001.sb3`,
+cooked to the tracked `assets/intro/INTRO.XA`) are included in clean builds.
+For a local build with the PS license screen, pass a retail disc to
+`./build.sh --logo path/to/disc.cue`. Local `build/system-area.bin` copies are
+ignored by git and never committed.
 
 ## Controls
 
@@ -278,10 +281,13 @@ cheats such as HIDE HUD, GOD MODE and flight are captured with the recording
 and restored during playback; the CHEATS menu and settings/difficulty rows are
 locked while recording so mid-take changes cannot desync the replay, and the
 input stream stores compact semantic stick direction/speed states plus a
-separate run-length sim-tick stream. Creative worlds stock the actual
-inventory snapshot (64 of every creative catalogue item, marked by a VOXS
-flag), so future creative-menu layout changes cannot shift an old demo while
-creative placement/crafting still gives unlimited items. While
+separate run-length sim-tick stream. Normally creative mode keeps the live
+virtual catalogue; recording a creative demo materialises the actual inventory
+snapshot (64 of every creative catalogue item, marked by VOXS flag bit 5) only
+for the demo, so future creative-menu layout changes cannot shift an old demo
+while creative placement/crafting still gives unlimited items; materialised
+snapshots use their real saved inventory, and normal creative play keeps
+virtual mode. While
 recording, Start opens the menu with the take suspended and the row changes to
 STOP RECORDING..., which offers resume, save or discard. Saving prunes the
 starting snapshot to the chunks the take visited and writes one hidden
@@ -420,16 +426,23 @@ Greenvale farm), legacy v1 demos convert with exact signed axes so long takes
 do not drift (Sun Pyramid demo 2 fixed), title attract avoids repeating the
 last demo when another exists, and locked setting rows only beep on an attempted
 change, not on highlight. All 16 wool colors are now placeable (15 new colored
-wool kinds, extra per-color CLUT rows, creative stock and crafting-table dye
+wool kinds, extra per-color CLUT rows, creative catalogue and crafting-table dye
 recipes using existing colored materials), and placing a block over a dropped
 item pushes the drop up onto the block's top surface instead of burying it.
-Snow now spreads to open dirt like grass; closing a
+Normal creative stays virtual (switching from the cheats menu no longer fills
+the inventory with 64 of everything); only demo snapshots materialise the
+catalogue and mark VOXS flag bit 5, so old saves without it load virtual and
+the save layout stays v24. The boot intro is now adapted from `PCSLOGO2001.sb3`:
+the white Purring Cat Studios logo fades in and out with a slight zoom on black
+over 4.07 s, with the project's own non-copyrighted 3.24 s soundtrack baked to
+the tracked `assets/intro/INTRO.XA` (the old cat-face/Petscop intro is gone and
+the soundtrack now ships in public builds). Snow now spreads to open dirt like grass; closing a
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **22,456 B free RAM** (updated after the entity-sync,
-menu, plant-render, demo-fix, colored-wool and drop-push changes; see the changelog
-for details).
+`opt-level = 2`; shipping link: **21,576 B free RAM** (updated after the entity-sync,
+menu, plant-render, demo-fix, colored-wool, drop-push and virtual-creative changes;
+see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on
 real hardware when a non-default BRIGHTNESS setting was active, across boot,

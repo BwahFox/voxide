@@ -322,11 +322,16 @@ fn chest_spot(idx: usize) -> Spot {
 #[optimize(size)]
 fn chest_move(idx: usize, item: u8, m: u16, to_chest: bool) -> u16 {
     unsafe {
-        let m = m.min(if to_chest {
-            INV[item as usize]
+        let unlimited = to_chest && crate::mode::virtual_creative();
+        let m = if unlimited {
+            m
         } else {
-            CHEST_INV[idx][item as usize]
-        });
+            m.min(if to_chest {
+                INV[item as usize]
+            } else {
+                CHEST_INV[idx][item as usize]
+            })
+        };
         if m == 0 {
             return 0;
         }
@@ -357,7 +362,11 @@ fn chest_place(idx: usize, to_chest: bool, want: u16) {
         let m = chest_move(idx, item, want.min(CARRY_N), to_chest);
         CARRY_N -= m;
         let left = if to_chest {
-            INV[item as usize]
+            if crate::mode::virtual_creative() {
+                CARRY_N
+            } else {
+                INV[item as usize]
+            }
         } else {
             CHEST_INV[idx][item as usize]
         };
@@ -1197,10 +1206,11 @@ fn stock_table(table: &[u8]) {
     }
 }
 
-/// Materialise the creative catalogue into the real INV array, so the
-/// creative inventory is an ordinary saved inventory and future catalogue
-/// changes cannot shift an old demo's slots. Keeps every old creative world
-/// usable with unlimited stacks: creative paths never consume these counts.
+/// Materialise the creative catalogue into the real INV array for a creative
+/// demo snapshot (called when recording starts or when loading a materialised
+/// snapshot), so future catalogue changes cannot shift an old demo's slots.
+/// Normal creative play keeps the live virtual catalogue; creative paths never
+/// consume these counts.
 #[optimize(size)]
 pub fn stock_creative() {
     stock_table(&TAB_BLOCKS);
@@ -1211,11 +1221,16 @@ pub fn stock_creative() {
 }
 
 /// A tab's kinds: the owned ones, or every table entry in the SELECT all
-/// view (survival only). Creative uses the same owned-items path over its
-/// materialised INV, never the live catalogue table.
+/// view (survival only) or normal virtual creative. Materialised creative
+/// demo snapshots (`FLAG_CREATIVE_INV`) list their real saved inventory.
 #[optimize(size)]
 fn tab_list(tab: usize, all: bool, out: &mut [u8; BLOCK_KINDS]) -> usize {
-    tab_kinds(tab, all, unsafe { &INV }, out)
+    tab_kinds(
+        tab,
+        all || crate::mode::virtual_creative(),
+        unsafe { &INV },
+        out,
+    )
 }
 
 /// `tab_list` over any count table: the player's, or a chest's.
@@ -1554,7 +1569,8 @@ fn item_spot(hot: bool, kind: u8) -> Spot {
     } else {
         unsafe { INV[kind as usize] }
     };
-    let full = kind != AIR && (hot || (count > 0 && holdable(kind)));
+    let full = kind != AIR
+        && (hot || ((count > 0 || crate::mode::virtual_creative()) && holdable(kind)));
     spot(
         if hot { Zone::Hotbar } else { Zone::Grid },
         kind,
@@ -1732,7 +1748,12 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
             let b = list[i];
             let c = unsafe { INV[b as usize] };
             let creative = crate::mode::creative();
-            draw_icon(x + 1, y + 1, b, if c == 0 { 48 } else { 128 });
+            draw_icon(
+                x + 1,
+                y + 1,
+                b,
+                if c == 0 && !creative { 48 } else { 128 },
+            );
             if c > 1 && !creative {
                 draw_count(x, y, c);
             }

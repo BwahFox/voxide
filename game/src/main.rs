@@ -3448,6 +3448,9 @@ fn recipe_tab(i: usize) -> usize {
 #[inline(never)]
 fn can_craft(i: usize) -> bool {
     let r = &RECIPES[i];
+    if crate::mode::virtual_creative() {
+        return true;
+    }
     let mut k = 0;
     while k < r.n_in as usize {
         if unsafe { INV[r.in_item[k] as usize] } < r.in_qty[k] {
@@ -3579,9 +3582,6 @@ fn main() {
         // The starter kit for both a fresh boot and however many NEW WORLD
         // reseeds happened in the menu.
         reset_game_state();
-        if mode::creative() {
-            inv::stock_creative();
-        }
         let mut player = spawn_player();
         #[cfg(feature = "ui-fixture")]
         fixture::spawn_pitch(&mut player);
@@ -7114,9 +7114,6 @@ fn restore_world_state(
     meta: &save::WorldMeta,
 ) {
     mode::apply_flags(meta.flags);
-    if mode::creative() && !mode::creative_inv() {
-        inv::stock_creative();
-    }
     player.fly = false;
     player.fly_tap = 0;
     // Transient player fields not in the VOXS snapshot: deterministic cold
@@ -16074,16 +16071,17 @@ fn furn_remove(x: i32, y: i32, z: i32) {
 fn furn_deposit(i: usize, item: u8) {
     unsafe {
         let creative = crate::mode::creative();
+        let have = INV[item as usize] > 0 || crate::mode::virtual_creative();
         let f = fuel_smelts(item);
         if f > 0 {
-            if INV[item as usize] > 0 {
+            if have {
                 if !creative {
                     INV[item as usize] -= 1;
                 }
                 FURN_FUEL[i] = FURN_FUEL[i].saturating_add(f); // coal 8 smelts, wood/planks 1.5
             }
         } else if smelt_result(item) != AIR
-            && INV[item as usize] > 0
+            && have
             && (FURN_IN[i] == AIR || FURN_IN[i] == item)
         {
             if !creative {

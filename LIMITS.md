@@ -23,7 +23,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.7.3 (tamed wolf sit/stand; leaf saplings; grown-tree edits) | 8,248 B |
 | 0.8.0 (Sky Islands, ores, cheats, v24 ribbons, size pass) | 9,656 B |
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
-| 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push) | 22,456 B |
+| 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro) | 21,576 B |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -47,12 +47,12 @@ left intact so `busy()` stays false while recording; the only new static state i
 at most 4 card blocks (`payload_capacity(4)` = 32,496 B), matching the `BUF` practical
 ceiling (`VXDM` v2 header 44 B + up to 256 B audio + event stream + sim-tick RLE + pruned snapshot); the semantic stick tables add about 0.6 KB of `.rodata` and the codec adds about 4.5 KB of text; materialising the creative inventory into the saved INV adds a few hundred bytes of code. Release
 codegen moved to `opt-level = 2` to pay for the demo/menu code and the refreshed PGO
-layout leaves 22,456 B free in the shipping link (the refreshed layout after the
-colored wool and drop-push additions packs the hot sections more tightly): the
-deterministic demo entity/reset hooks add 304 B, the raised plant render caps (256
-plant-pool quads and 192 per-chunk plant/shape entries) add 12,544 B of `.bss` so
-dense wheat fields do not drop cells or quads, and the raw-axis decode/attract-last
-hooks add 1,056 B. Colored wool adds 15 extra material rows (three 143-entry
+layout leaves 21,576 B free in the shipping link: the deterministic demo
+entity/reset hooks add 304 B, the raised plant render caps (256 plant-pool quads
+and 192 per-chunk plant/shape entries) add 12,544 B of `.bss` so dense wheat
+fields do not drop cells or quads, the raw-axis decode/attract-last hooks add
+1,056 B, and the demo-only virtual-creative backup adds the 256 B saved `INV`
+plus a small restore helper. Colored wool adds 15 extra material rows (three 143-entry
 `MAT_*` tables, +360 B of `.bss` and +60 B in `BlockTex` for the extra CLUT words);
 its 15 CLUTs live in free VRAM at `x=640..655`, `y=256..270`, and the extra 15
 recipes + lookup code are small `.rodata`/`.text` additions. Drop push adds a

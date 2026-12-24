@@ -294,12 +294,14 @@ pub fn fill_recipe(out: u8) -> bool {
         }
         i += 1;
     }
-    let mut k = 0;
-    while k < BLOCK_KINDS {
-        if need[k] > unsafe { INV[k] } {
-            return false;
+    if !crate::mode::virtual_creative() {
+        let mut k = 0;
+        while k < BLOCK_KINDS {
+            if need[k] > unsafe { INV[k] } {
+                return false;
+            }
+            k += 1;
         }
-        k += 1;
     }
     let (w, h) = (sh.w as usize, sh.h as usize);
     let mut yy = 0;

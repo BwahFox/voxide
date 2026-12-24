@@ -15,13 +15,18 @@ Implementation notes (0.9.0):
   decoded result to gameplay *and* the stream, so replay cannot desync. The
   recording profile (look speeds, invert Y, sprint/sneak toggles, bobbing) is
   stored in the header; settings and difficulty rows are locked while recording
-  and playback uses the recorded profile. Creative worlds stock the actual
-  `INV` inventory with 64 of every creative-catalogue tab item and set VOXS
-  flag bit 5 (`FLAG_CREATIVE_INV`); the creative inventory screen lists the
-  real inventory (not the live catalogue table), creative placement/crafting/
-  container paths keep stacks unlimited, and old creative snapshots stock once
-  on load. The CHEATS page (including GAME MODE) is locked while recording so
-  the saved creative-inventory layout cannot change mid-take. `demo-convert`
+  and playback uses the recorded profile. Normal creative play stays on the
+  live virtual catalogue and does not stock `INV`; recording a creative demo
+  reloads the starting snapshot, materialises 64 of every creative-catalogue
+  tab item into `INV`, sets VOXS flag bit 5 (`FLAG_CREATIVE_INV`) and
+  re-serialises the snapshot so the demo carries the real inventory. A
+  snapshot with flag bit 5 (including old creative demo snapshots that were
+  stocked and marked) lists and uses its real saved inventory; normal saves
+  without the bit load with virtual creative. When the take ends, the live
+  session restores its pre-recording virtual-creative `INV`. Creative
+  placement/crafting/container paths keep stacks unlimited in both modes. The
+  CHEATS page (including GAME MODE) is locked while recording so the saved
+  creative-inventory layout cannot change mid-take. `demo-convert`
   converts legacy VXDM v1 files or every demo on a card to v2 using exact
   signed deadzone-scaled axes (`PROFILE_RAW_AXES`), avoiding semantic-codec
   rounding drift on long v1 takes.
@@ -48,7 +53,7 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 17,576 B
+- The release build uses `opt-level = 2`; the shipping PGO link has 21,576 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
