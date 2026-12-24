@@ -14,8 +14,11 @@ New in v0.9.0:
   BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
   Triangle on the WORLDS screen (with delete). Playback is sandboxed from all
   card/save/exit actions and ends normally or on a real Start/Cross/Circle.
-- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root and recorded
-  card demos share the title-song-end random pool.
+- CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root carry one
+  recorded demo per original example world (Castle Town, Metropolis, Grand
+  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
+  Dwarven Deep Mine) and share the title-song-end random pool with recorded
+  card demos.
 - Recording captures active HIDE HUD / GOD MODE / flight cheats and restores
   them on playback; cheats are locked while a take is recording.
 - Entities stay synced in demos: mobs, arrows, drops, particles, TNT, lightning

@@ -31,9 +31,12 @@ Implementation notes (0.9.0):
 - `tools/voxide-tools/src/bin/make-demo.rs` builds `DEMO*.VXD` from a packed
   VOXS snapshot and a PXITAPE1/PXITAPE2 tape (validating the snapshot and
   tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
-  `assets/demos/DEMO1.VXD` is the committed small flat-world attract demo,
-  packaged by `make pack` with `--file`. `tools/voxide-tools/src/bin/demo-convert.rs`
-  converts v1 `.VXD` files or cards (`BESLES-00000VXDEMO*`) in place to v2.
+  `assets/demos/DEMO1.VXD`..`DEMO8.VXD` are the committed CD attract demos, one
+  recorded take per original example world (Castle Town, Metropolis, Grand
+  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
+  Dwarven Deep Mine), packaged by `make pack` with `--file`.
+  `tools/voxide-tools/src/bin/demo-convert.rs` converts v1 `.VXD` files or
+  cards (`BESLES-00000VXDEMO*`) in place to v2.
 - `TITLE_DEMO`/`TITLE_NOTICE` drive the title attract and warning banner;
   `loading::Kind::DemoPrep/DemoSave/DemoCD` provide the loading text.
 - Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and

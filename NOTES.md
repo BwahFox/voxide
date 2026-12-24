@@ -156,8 +156,9 @@ direction was dropped.
   card demos checked when the choice is made), jukebox side-table,
   recording guards/stop/block-budget screens, and full playback sandboxing.
   `tools/voxide-tools` gained `make-demo` (snapshot+tape -> `.VXD`, optional
-  card image) and `validate_payload`; `assets/demos/DEMO1.VXD` is packaged by
-  `make pack`. VOXS stays v24. Snow now spreads to open dirt like grass (5/20,
+  card image) and `validate_payload`; `assets/demos/DEMO1.VXD..DEMO8.VXD` (one
+  recorded demo per original example world) are packaged by `make pack`. VOXS
+  stays v24. Snow now spreads to open dirt like grass (5/20,
   grass priority). Closing a menu no longer leaks Circle/Cross/Start/Square into
   the world on the closing poll (menu-owned latch through release). Release
   codegen moved to `opt-level = 2`; refreshed PGO layout leaves 37,384 B free

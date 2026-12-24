@@ -404,7 +404,8 @@ semantic direction/speed sticks, event + sim-tick RLE input, optional audio and
 a pruned VOXS snapshot, Triangle DEMOS list with play/delete, CD `DEMO*.VXD`
 title attract with CD loading/removal warnings, and full playback sandboxing;
 existing demos were converted to VXDM v2 (all example-card demos now fit 2
-blocks each). Mobs, arrows, drops, particles, TNT, lightning and fire replay
+blocks each); the CD attract set holds one recorded demo per original example
+world (`DEMO1..DEMO8`). Mobs, arrows, drops, particles, TNT, lightning and fire replay
 deterministically from the same cold start (mob fights and explosions stay in
 sync with the recording), dense wheat/crop fields render completely again (the
 per-frame plant quad pool and per-chunk plant/shape list were raised for the
