@@ -29,9 +29,11 @@ Allowed differences:
 These are the concrete reasons PC still feels like a half-baked
 reimplementation rather than a port:
 
-- **Rendering**: PC draws mobs as flat-coloured cuboids with a box head, while
-  PS1 has multi-box, face/body-textured models with legs, arms, gait and
-  distance LOD. Dropped items and particles are also much simpler on PC.
+- **Rendering**: PC now draws species-specific multi-box mob silhouettes
+  (bipeds, quadrupeds, chickens, spiders, flyers, dragon) with gait, shadows
+  and hurt/priming/charged flashes, but its models are still flat-coloured
+  rather than PS1's face/body-textured models and distance LOD. Dropped items
+  and particles are also simpler on PC.
 - **UI**: PC now uses the PS1-style slot inventory/chest/furnace screens and
   held-item grammar; its recipe book and creative catalogue are still PC-local
   tables rather than loaded `LAYOUT<n>.DAT` revisions, and the full UI pass
@@ -166,7 +168,7 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 | Mobs/AI/combat | shared rules | shared rules | shared `mob.rs` | rendering differs |
 | Fluid/fire/TNT/redstone/weather | working | working | shared/shims | add state compare |
 | UI screens | PS1 layout | compact PC UI | shared specs | full pass needed |
-| Mobs/entity rendering | textured cuboids | flat boxes | shared model data | full pass needed |
+| Mobs/entity rendering | textured cuboids + LOD | species box silhouettes + gait/shadows | shared mob rules; model pass pending | textured faces/bodies still needed on PC |
 | Audio/music/jukebox | disc/XA + CD | decoded XA + mixer | shared plan/data | no audio-CD swap |
 | Boot intro | Purring Cat | missing | shared intro assets | add |
 | Demos/attract | VXDM + CD/card | missing | demo format + layout revisions | add + cross-play |
