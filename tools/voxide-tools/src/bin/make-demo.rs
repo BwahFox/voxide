@@ -97,6 +97,7 @@ fn main() {
     let mut slot: u8 = 0;
     let mut sim_n: u32 = 1;
     let mut cheat_flags: u16 = 0;
+    let mut layout: u8 = 0;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let val = |args: &mut std::iter::Skip<std::env::Args>, name: &str| {
@@ -120,8 +121,13 @@ fn main() {
                     .parse()
                     .unwrap_or_else(|_| fail("bad --sim-n"))
             }
+            "--layout" => {
+                layout = val(&mut args, "--layout")
+                    .parse()
+                    .unwrap_or_else(|_| fail("bad --layout"))
+            }
             "-h" | "--help" => {
-                println!("Usage: make-demo (--card CARD [--world NAME] | --snapshot FILE) --tape TAPE --out FILE [--slot N] [--sim-n N] [--god] [--hide-hud] [--fly]");
+                println!("Usage: make-demo (--card CARD [--world NAME] | --snapshot FILE) --tape TAPE --out FILE [--slot N] [--sim-n N] [--layout N] [--god] [--hide-hud] [--fly]");
                 return;
             }
             other => fail(&format!("unknown argument {other}")),
@@ -129,6 +135,9 @@ fn main() {
     }
     if slot as usize >= MAX_SLOTS {
         fail("slot out of range");
+    }
+    if layout >= demo::MAX_LAYOUT_ID {
+        fail("layout out of range");
     }
     let tape = tape.unwrap_or_else(|| fail("--tape is required"));
     let out = out.unwrap_or_else(|| fail("--out is required"));
@@ -204,6 +213,7 @@ fn main() {
         look_speed_x: 100,
         look_speed_y: 100,
         profile_flags: 0,
+        layout,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);

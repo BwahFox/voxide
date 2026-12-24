@@ -451,14 +451,15 @@ fn draw_halves(font: &FontAtlas, x: i16, y: i16, halves: u16) -> i16 {
     end
 }
 
-/// Your smeltables and fuels, in FURN_ITEMS order.
+/// Your smeltables and fuels, in the active layout revision's furnace order.
 #[optimize(size)]
 fn furnace_list(out: &mut [u8; BLOCK_KINDS]) -> usize {
+    let items = crate::layout::furnace_items();
     let mut n = 0;
     let mut i = 0;
-    while i < FURN_ITEMS.len() {
-        if unsafe { INV[FURN_ITEMS[i] as usize] } > 0 {
-            out[n] = FURN_ITEMS[i];
+    while i < items.len() {
+        if unsafe { INV[items[i] as usize] } > 0 {
+            out[n] = items[i];
             n += 1;
         }
         i += 1;
@@ -785,7 +786,8 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, player: &Player) {
     dim_screen();
     panel(8, 3, 304, 207);
     draw_centered(font, 8, "CHEST", MC_INK);
-    tabs(font, 20, &TAB_TILES, tab);
+    let tiles = crate::layout::tab_tiles();
+    tabs(font, 20, &tiles, tab);
     ui_text(font, YOU_X, 43, "YOU", MC_INK);
     ui_text(font, BOX_X, 43, "CHEST", MC_INK);
     let (inv, boxed) = unsafe { (&INV, &CHEST_INV[idx]) };
@@ -1059,122 +1061,16 @@ const HOT_ROW: usize = ROWS;
 const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 
 const TABS: usize = 4;
-const TAB_NAME: [&str; TABS] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
-const TAB_BLOCKS: [u8; 52] = [
-    GRASS,
-    DIRT,
-    STONE,
-    COBBLE,
-    SLAB,
-    STAIRS_N,
-    BRICK,
-    WOOD,
-    PLANK,
-    FENCE,
-    LEAVES,
-    SAND,
-    SNOW,
-    GLASS,
-    WOOL,
-    OBSIDIAN,
-    CINDERSTONE,
-    SINK_SAND,
-    LUMISTONE,
-    VOID_STONE,
-    CACTUS,
-    SAPLING,
-    LADDER,
-    DOOR_C,
-    CRAFT_TABLE,
-    CHEST,
-    FURNACE,
-    ENCHANT,
-    BED,
-    TORCH,
-    WIRE,
-    PISTON,
-    TNT,
-    // After TNT, so the journeys' cursor still lands on it.
-    RSTORCH,
-    LEVER,
-    JUKEBOX,
-    SIGN,
-    // Colored wool is appended so every older entry keeps its catalogue slot
-    // (and existing creative-demo inventory navigation stays aligned).
-    ORANGE_WOOL,
-    MAGENTA_WOOL,
-    LIGHT_BLUE_WOOL,
-    YELLOW_WOOL,
-    LIME_WOOL,
-    PINK_WOOL,
-    GRAY_WOOL,
-    LIGHT_GRAY_WOOL,
-    CYAN_WOOL,
-    PURPLE_WOOL,
-    BLUE_WOOL,
-    BROWN_WOOL,
-    GREEN_WOOL,
-    RED_WOOL,
-    BLACK_WOOL,
-];
-const TAB_ITEMS: [u8; 21] = [
-    BOW,
-    FISHING_ROD,
-    BUCKET,
-    WATER_BUCKET,
-    LAVA_BUCKET,
-    FLINT_STEEL,
-    VOID_EYE,
-    BONEMEAL,
-    BOTTLE,
-    POTION_SPEED,
-    POTION_STRENGTH,
-    POTION_REGEN,
-    POTION_FIRE,
-    ARMOR0,
-    ARMOR0 + 1,
-    ARMOR0 + 2,
-    ARMOR0 + 3,
-    ARMOR0 + 4,
-    ARMOR0 + 5,
-    ARMOR0 + 6,
-    ARMOR0 + 7,
-];
-const TAB_FOOD: [u8; 5] = [BREAD, COOKED_MEAT, RAW_MEAT, WHEAT_ITEM, SEEDS];
+
 /// True for the crafting materials the inventory lists under MATERIALS.
 #[optimize(size)]
 pub fn is_material(item: u8) -> bool {
-    TAB_MATERIALS.contains(&item)
+    crate::layout::tab_table(TABS - 1).contains(&item)
 }
-const TAB_MATERIALS: [u8; 18] = [
-    COAL_ORE,
-    IRON_ORE,
-    IRON_INGOT,
-    GOLD_ORE,
-    DIAMOND_ORE,
-    STICK,
-    STRING,
-    BONE,
-    GUNPOWDER,
-    ARROW,
-    CLAY,
-    SUGAR_CANE,
-    EMBER_CAP,
-    EMBER_ROD,
-    MAGMA_PASTE,
-    WAILER_TEAR,
-    VOID_PEARL,
-    POTION_AWKWARD,
-];
 
 #[optimize(size)]
 fn tab_table(tab: usize) -> &'static [u8] {
-    match tab {
-        0 => &TAB_BLOCKS,
-        1 => &TAB_ITEMS,
-        2 => &TAB_FOOD,
-        _ => &TAB_MATERIALS,
-    }
+    crate::layout::tab_table(tab)
 }
 
 #[optimize(size)]
@@ -1213,10 +1109,11 @@ fn stock_table(table: &[u8]) {
 /// consume these counts.
 #[optimize(size)]
 pub fn stock_creative() {
-    stock_table(&TAB_BLOCKS);
-    stock_table(&TAB_ITEMS);
-    stock_table(&TAB_FOOD);
-    stock_table(&TAB_MATERIALS);
+    let mut t = 0;
+    while t < TABS {
+        stock_table(crate::layout::tab_table(t));
+        t += 1;
+    }
     crate::mode::set_creative_inv(true);
 }
 
@@ -1681,12 +1578,6 @@ fn purpose(item: u8) -> &'static str {
     }
 }
 
-const TAB_TILES: [u8; TABS] = [
-    tex::T_GRASS_SIDE,
-    tex::T_I_BOW,
-    tex::T_I_BREAD,
-    tex::T_I_COAL,
-];
 const LABEL: (u8, u8, u8) = (0xE0, 0xE0, 0xE0);
 const GREY: (u8, u8, u8) = (0xA8, 0xA8, 0xA8);
 
@@ -1707,7 +1598,7 @@ pub fn draw_inventory(font: &FontAtlas, player: &Player) {
         return;
     }
     tabs(font, 20, &PAGE_TILES, tab + 1);
-    ui_text(font, GRID_X, 43, TAB_NAME[tab], MC_INK);
+    ui_text(font, GRID_X, 43, crate::layout::tab_name(tab), MC_INK);
     let mut pb = [0u8; 5];
     let mut pc = [0u8; 5];
     let p1 = number(page as u16 + 1, &mut pb);

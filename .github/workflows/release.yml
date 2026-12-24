@@ -45,7 +45,7 @@ jobs:
           version="$(tr -d '[:space:]' < VERSION)"
           tag="v${version}"
           rm -rf dist-release && mkdir -p dist-release
-          # PS1 package: clean build, no local system area or intro audio.
+          # PS1 package: clean build, no local system area; intro audio and layouts are tracked.
           (cd release && zip -9 "../dist-release/VoXide-${tag}-PS1.zip" voxide.bin voxide.cue README.txt)
           cp LICENSE "dist-release/PS1-LICENSE.txt"
           # PC package: native port + map editor.

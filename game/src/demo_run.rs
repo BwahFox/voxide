@@ -56,10 +56,6 @@ pub(crate) fn playing() -> bool {
     unsafe { STATE == PLAYING }
 }
 
-pub(crate) fn playing_cd() -> bool {
-    unsafe { STATE == PLAYING && PLAY_CD }
-}
-
 /// True while a recording or demo playback drives semantic stick input.
 pub(crate) fn input_semantic() -> bool {
     unsafe { STATE != IDLE }
@@ -183,6 +179,7 @@ fn restore_recording_creative_inv() {
 #[optimize(size)]
 pub(crate) fn reset_session() {
     restore_recording_creative_inv();
+    crate::layout::reset();
     unsafe {
         STATE = IDLE;
         INPUT_CAP = 0;
@@ -503,6 +500,7 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     h.look_speed_x = unsafe { PROFILE_X };
     h.look_speed_y = unsafe { PROFILE_Y };
     h.profile_flags = unsafe { PROFILE_FLAGS };
+    h.layout = crate::layout::current_id();
     let mut hdr = [0u8; HEADER_LEN];
     demo::write_header(&mut hdr, &h);
     buf[..HEADER_LEN].copy_from_slice(&hdr);
@@ -740,6 +738,7 @@ pub(crate) fn start_recording_flow(
     if save::busy() || recording() || playing() {
         return false;
     }
+    crate::layout::reset();
     if save::world_regions() >= 2 {
         unsafe { OPT_MSG = "DEMO NEEDS AN ENDLESS WORLD" };
         sfx::blip();
@@ -1069,20 +1068,24 @@ fn note_attract(d: AttractDemo) {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn pick_title_attract(seed: u32) -> Option<AttractDemo> {
-    let cd_count = if music::disc_is_game() {
+    let disc = music::disc_is_game();
+    let cd_count = if disc {
         music::cd_demo_count()
     } else {
         0
     };
-    // Check the card only when a demo is actually being chosen.
+    // Demo playback needs the game disc (layout tables live there); only
+    // include the card demos when it is in the drive.
     let card = save::demos();
     let mut card_count = 0usize;
     let mut i = 0;
-    while i < card.count {
-        if card.entries[i].valid {
-            card_count += 1;
+    if disc {
+        while i < card.count {
+            if card.entries[i].valid {
+                card_count += 1;
+            }
+            i += 1;
         }
-        i += 1;
     }
     let total = cd_count + card_count;
     if total == 0 {
@@ -1169,14 +1172,24 @@ fn finish_demo_load(
     if snap_end != len || !save::payload_valid(&buf[snap_at..snap_end]) {
         return Err(LoadFailure::BadDemo);
     }
+    if !music::disc_is_game() {
+        return Err(LoadFailure::DiscRemoved);
+    }
+    match crate::layout::load_from_disc(h.layout) {
+        crate::layout::LoadLayout::Ok => {}
+        crate::layout::LoadLayout::DiscMissing => return Err(LoadFailure::DiscRemoved),
+        crate::layout::LoadLayout::Bad => {
+            crate::layout::reset();
+            return Err(LoadFailure::BadDemo);
+        }
+    }
     if restore_snapshot(player, day, fb, font, &buf[snap_at..snap_end], kind).is_err() {
+        crate::layout::reset();
         return Err(LoadFailure::BadDemo);
     }
     apply_cheats(player, h.flags);
     start_playback(h, source_cd);
-    if source_cd {
-        music::enter_world();
-    }
+    music::enter_world();
     Ok(())
 }
 
@@ -1189,8 +1202,11 @@ pub(crate) fn load_card_demo(
     fb: &mut screen::Screen,
     font: &FontAtlas,
 ) -> Result<(), LoadFailure> {
+    if !music::disc_is_game() {
+        return Err(LoadFailure::DiscRemoved);
+    }
     settle_gpu();
-    music::jukebox_stop();
+    music::park_for_disc_read();
     loading::set_kind(loading::Kind::Load);
     present_loading(fb, font, 0, 1);
     let name = save::demo_name(slot);

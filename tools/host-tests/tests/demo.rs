@@ -233,6 +233,7 @@ fn header_checksum_and_slot_patch_round_trip() {
         look_speed_x: 120,
         look_speed_y: 80,
         profile_flags: PROFILE_INVERT_Y | PROFILE_BOBBING,
+        layout: 7,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);
@@ -246,6 +247,7 @@ fn header_checksum_and_slot_patch_round_trip() {
     assert_eq!(parsed.look_speed_x, 120);
     assert_eq!(parsed.look_speed_y, 80);
     assert_eq!(parsed.profile_flags, PROFILE_INVERT_Y | PROFILE_BOBBING);
+    assert_eq!(parsed.layout, 7);
     assert!(patch_slot(&mut file, 41));
     let parsed = parse_file(&file).unwrap();
     assert_eq!(parsed.slot, 41);
@@ -275,6 +277,7 @@ fn header_cheat_flags_round_trip_and_unknown_bits_are_rejected() {
         look_speed_x: 100,
         look_speed_y: 100,
         profile_flags: 0,
+        layout: 0,
     };
     let mut hdr = [0u8; HEADER_LEN];
     write_header(&mut hdr, &h);

@@ -187,13 +187,23 @@ direction was dropped.
   recording materialises the catalogue into its snapshot with VOXS flag bit 5
   and restores the pre-recording INV when the take ends (flag bit 5, not a
   format bump, marks materialised demo snapshots; old saves load virtual).
-  PGO layout refreshed; shipping link has 21,576 B free RAM.
+  PGO layout refreshed; shipping link has 16,488 B free RAM.
 - Boot intro updated to `PCSLOGO2001.sb3`: new white vector logo texture
   (247x51) with fade-in/zoom/hold/fade-out on black over 4.07 s; the new
   non-copyrighted `Purring Cat Studios` 3.24 s MP3 is cooked to
   `assets/intro/INTRO.XA` (tracked/committed now), replacing the old
   9.53 s cat-face/Petscop-soundtrack intro. `INTRO.json` updated with the new
   manifest; AGENTS/README/release notes no longer treat INTRO.XA as local-only.
+- Demo layout freeze: VXDM header byte 42 stores a layout revision byte
+  (old v2 demos byte 0 map to revision 0); `game/src/layoutfile.rs` defines
+  fixed 2672-byte `LAYOUT<n>.DAT` descriptors (creative inventory tabs and
+  order, furnace list, crafting recipes/tabs/labels), `assets/layouts/LAYOUT0.*`
+  freeze the 0.9.0 tables, `convert-layout` + `make layout-check` maintain
+  them, and `game/src/layout.rs` reads only the demo's revision from the disc
+  into `save::JOB` scratch (requiring the game disc for recording and all demo
+  playback; card demo playback and title attract now also require the disc).
+  `inv.rs`/`craft.rs`/main read the active revision instead of hard-coded
+  tables.
 - 0.8.0 work (unreleased): Sky Islands world type (floating grass/dirt/stone
   archipelago, deterministic noise shared PS1/PC, spawn search and void
   fall/respawn; mode flag bit 3), persistent time-of-day lock (mode flag bit

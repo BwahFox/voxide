@@ -12,8 +12,12 @@ New in v0.9.0:
 - Demo recording and playback: Start > RECORD DEMO records a deterministic
   input replay with a 1..4 memory-card block budget, saves one hidden
   BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
-  Triangle on the WORLDS screen (with delete). Playback is sandboxed from all
-  card/save/exit actions and ends normally or on a real Start/Cross/Circle.
+  Triangle on the WORLDS screen (with delete). The game disc must be inserted
+  for recording and all playback; frozen UI layout revisions (LAYOUT0.DAT,
+  LAYOUT1.DAT, ...) live on the disc so future creative/crafting layout changes
+  do not shift old demos, and only the demo's revision is loaded. Playback is
+  sandboxed from all card/save/exit actions and ends normally or on a real
+  Start/Cross/Circle.
 - CD demo attract mode: DEMO1.VXD..DEMO8.VXD in the disc root carry one
   recorded demo per original example world (Castle Town, Metropolis, Grand
   Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
@@ -36,7 +40,7 @@ New in v0.9.0:
 - Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative catalogue, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
 - Normal creative play keeps the classic virtual catalogue; switching to creative from the cheats menu no longer fills the inventory with 64 of everything. Only creative demo recordings materialise the catalogue into their snapshot and mark VOXS flag bit 5, so existing demos stay stable while normal saves remain virtual.
 - Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
-- PS1 size pass: release opt-level 2; shipping link has 21,576 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 16,488 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real

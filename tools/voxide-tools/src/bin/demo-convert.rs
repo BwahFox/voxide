@@ -266,6 +266,7 @@ fn convert_v1(data: &[u8], move_dz: i16, look_dz: i16) -> Result<(Vec<u8>, V1Hea
         look_speed_x: 100,
         look_speed_y: 100,
         profile_flags: demo::PROFILE_RAW_AXES,
+        layout: 0,
     };
     let mut hdr = [0u8; demo::HEADER_LEN];
     demo::write_header(&mut hdr, &nh);

@@ -27,6 +27,8 @@ pub const FLAG_MODAL_FRAMES: u16 = 1 << 4;
 pub const FLAG_CHEAT_MASK: u16 = FLAG_CHEAT_GOD | FLAG_CHEAT_HUD | FLAG_CHEAT_FLY;
 /// All known header flags.
 pub const FLAGS_KNOWN: u16 = FLAG_AUDIO | FLAG_CHEAT_MASK | FLAG_MODAL_FRAMES;
+/// Highest frozen UI-layout revision a demo header can name (`LAYOUT0.DAT`..).
+pub const MAX_LAYOUT_ID: u8 = 100;
 /// Profile flag: vertical look is inverted.
 pub const PROFILE_INVERT_Y: u8 = 1 << 0;
 /// Profile flag: L3 toggles sprint.
@@ -89,6 +91,8 @@ pub struct Header {
     pub look_speed_y: u8,
     /// `PROFILE_*` flags captured at recording start.
     pub profile_flags: u8,
+    /// Frozen UI-layout revision (`LAYOUT<n>.DAT`).
+    pub layout: u8,
 }
 
 impl Header {
@@ -106,6 +110,7 @@ impl Header {
         look_speed_x: 100,
         look_speed_y: 100,
         profile_flags: 0,
+        layout: 0,
     };
 
     /// Total file length described by the header.
@@ -192,9 +197,10 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
     let look_speed_x = buf[37];
     let look_speed_y = buf[38];
     let profile_flags = buf[39];
+    let layout = buf[42];
     let sim_len = get_u16(buf, 40);
     if slot as usize >= MAX_SLOTS
-        || buf[42] != 0
+        || layout >= MAX_LAYOUT_ID
         || buf[43] != 0
         || !(25..=200).contains(&look_speed_x)
         || !(25..=200).contains(&look_speed_y)
@@ -228,6 +234,7 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
         look_speed_x,
         look_speed_y,
         profile_flags,
+        layout,
     };
     let total = h.file_len()?;
     if total > buf.len() {
@@ -255,7 +262,7 @@ pub fn write_header(out: &mut [u8; HEADER_LEN], h: &Header) {
     out[38] = h.look_speed_y;
     out[39] = h.profile_flags;
     put_u16(out, 40, h.sim_len);
-    out[42] = 0;
+    out[42] = h.layout;
     out[43] = 0;
 }
 

@@ -20,8 +20,7 @@ const GREY: (u8, u8, u8) = (0xA8, 0xA8, 0xA8);
 const GREEN: (u8, u8, u8) = (0x50, 0xB0, 0x50);
 const RED: (u8, u8, u8) = (0xE0, 0x60, 0x60);
 
-const TAB_NAME: [&str; CRAFT_TABS] = ["BLOCKS", "GEAR", "ITEMS", "FOOD"];
-const TAB_TILES: [u8; CRAFT_TABS] = [tex::T_PLANK, tex::T_PICK, tex::T_I_STICK, tex::T_I_BREAD];
+const RECIPE_CAP: usize = crate::layout::RECIPE_CAP;
 
 /// Set when a recipe was laid in the grid: the caller opens the player page.
 static mut TO_GRID: bool = false;
@@ -85,26 +84,27 @@ fn have_tier(p: &Player, out: u8) -> u8 {
 /// in full (the same tier replaces a worn tool or set).
 #[optimize(size)]
 fn makeable(i: usize, p: &Player) -> bool {
-    let r = &RECIPES[i];
+    let r = crate::layout::recipe(i);
     let t = r.out_qty as u8;
     let have = have_tier(p, r.out);
     // A lower tier is never worth it; the same tier only replaces a worn one.
     craftable_here(i) && !(tiered(r.out) && (t < have || (t == have && tier_full(p, r.out, t))))
 }
 
-/// The recipes of one column: every tier of a tiered output (in RECIPES
+/// The recipes of one column: every tier of a tiered output (in layout
 /// order, which is tier order), or the single recipe.
 #[optimize(size)]
 fn tiers_of(head: usize, out: &mut [u8; 4]) -> usize {
-    let o = RECIPES[head].out;
+    let o = crate::layout::recipe(head).out;
     if !tiered(o) {
         out[0] = head as u8;
         return 1;
     }
     let mut n = 0;
     let mut i = head;
-    while i < RECIPES.len() && n < 4 {
-        if RECIPES[i].out == o && reachable(i) {
+    let count = crate::layout::recipe_count();
+    while i < count && n < 4 {
+        if crate::layout::recipe(i).out == o && reachable(i) {
             out[n] = i as u8;
             n += 1;
         }
@@ -116,18 +116,19 @@ fn tiers_of(head: usize, out: &mut [u8; 4]) -> usize {
 /// The current tab's columns, as the first recipe of each. The can-make
 /// filter keeps a column when any of its tiers can be made.
 #[optimize(size)]
-fn columns(p: &Player, out: &mut [u8; RECIPES.len()]) -> usize {
+fn columns(p: &Player, out: &mut [u8; RECIPE_CAP]) -> usize {
     let (tab, hide) = unsafe { (CRAFT_TAB, CRAFT_HIDE) };
     let mut n = 0;
     let mut i = 0;
-    while i < RECIPES.len() {
-        let o = RECIPES[i].out;
+    let count = crate::layout::recipe_count();
+    while i < count {
+        let o = crate::layout::recipe(i).out;
         // A tiered output's column starts at its first reachable recipe.
         let mut head = true;
         if tiered(o) {
             let mut k = 0;
             while k < i {
-                if RECIPES[k].out == o && reachable(k) {
+                if crate::layout::recipe(k).out == o && reachable(k) {
                     head = false;
                 }
                 k += 1;
@@ -155,14 +156,14 @@ fn columns(p: &Player, out: &mut [u8; RECIPES.len()]) -> usize {
 /// The tier a column opens on: the first one above what you have.
 #[optimize(size)]
 fn default_tier(t: &[u8; 4], nt: usize, p: &Player) -> usize {
-    let o = RECIPES[t[0] as usize].out;
+    let o = crate::layout::recipe(t[0] as usize).out;
     if !tiered(o) {
         return 0;
     }
     let have = have_tier(p, o);
     let mut k = 0;
     while k < nt {
-        if RECIPES[t[k] as usize].out_qty as u8 > have {
+        if crate::layout::recipe(t[k] as usize).out_qty as u8 > have {
             return k;
         }
         k += 1;
@@ -171,7 +172,7 @@ fn default_tier(t: &[u8; 4], nt: usize, p: &Player) -> usize {
 }
 
 #[optimize(size)]
-fn set_col(c: usize, cols: &[u8; RECIPES.len()], p: &Player) {
+fn set_col(c: usize, cols: &[u8; RECIPE_CAP], p: &Player) {
     let mut t = [0u8; 4];
     let nt = tiers_of(cols[c] as usize, &mut t);
     unsafe {
@@ -184,7 +185,7 @@ fn set_col(c: usize, cols: &[u8; RECIPES.len()], p: &Player) {
 /// only a few recipes, and paging through blank tabs looks broken).
 #[optimize(size)]
 fn step_tab(dir: usize, p: &Player) {
-    let mut cols = [0u8; RECIPES.len()];
+    let mut cols = [0u8; RECIPE_CAP];
     let mut k = 0;
     while k < CRAFT_TABS {
         unsafe { CRAFT_TAB = (CRAFT_TAB + dir) % CRAFT_TABS };
@@ -206,7 +207,7 @@ pub fn craft_open(p: &Player) {
         COL = 0;
         TIER = 0;
     }
-    let mut cols = [0u8; RECIPES.len()];
+    let mut cols = [0u8; RECIPE_CAP];
     if columns(p, &mut cols) == 0 {
         step_tab(1, p);
     } else {
@@ -217,7 +218,7 @@ pub fn craft_open(p: &Player) {
 /// The recipe under the cursor, or None on an empty tab.
 #[optimize(size)]
 fn current(p: &Player) -> Option<(usize, [u8; 4], usize)> {
-    let mut cols = [0u8; RECIPES.len()];
+    let mut cols = [0u8; RECIPE_CAP];
     let n = columns(p, &mut cols);
     if n == 0 {
         return None;
@@ -251,7 +252,7 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     }
     if pressed(button::SELECT) {
         unsafe { CRAFT_HIDE = !CRAFT_HIDE };
-        let mut cols = [0u8; RECIPES.len()];
+        let mut cols = [0u8; RECIPE_CAP];
         if columns(p, &mut cols) == 0 {
             step_tab(1, p);
         } else {
@@ -259,7 +260,7 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
         }
         sfx::blip();
     }
-    let mut cols = [0u8; RECIPES.len()];
+    let mut cols = [0u8; RECIPE_CAP];
     let n = columns(p, &mut cols);
     if n == 0 {
         return;
@@ -279,8 +280,8 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     // Away from a table R2 is the recipe book: it lays the recipe's shape in
     // the player page's 2x2 grid, where the output slot does the crafting, as
     // in Java. X still crafts straight from the inventory.
-    if pressed(button::R2) && !unsafe { AT_BENCH } && grid::pocket_craftable(RECIPES[ri].out) {
-        if makeable(ri, p) && grid::fill_recipe(RECIPES[ri].out) {
+    if pressed(button::R2) && !unsafe { AT_BENCH } && grid::pocket_craftable(crate::layout::recipe(ri).out) {
+        if makeable(ri, p) && grid::fill_recipe(crate::layout::recipe(ri).out) {
             unsafe { TO_GRID = true };
             sfx::confirm();
         } else {
@@ -296,7 +297,7 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
             while k < 64 && makeable(ri, p) {
                 craft(ri, p);
                 k += 1;
-                if tiered(RECIPES[ri].out) {
+                if tiered(crate::layout::recipe(ri).out) {
                     break;
                 }
             }
@@ -331,7 +332,7 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     } else if unsafe { HOLD_RI } != ri {
         return;
     }
-    let fire = *h == 1 || (!tiered(RECIPES[ri].out) && *h > 18 && (*h - 18) % 6 == 0);
+    let fire = *h == 1 || (!tiered(crate::layout::recipe(ri).out) && *h > 18 && (*h - 18) % 6 == 0);
     if !fire {
         return;
     }
@@ -347,7 +348,7 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
 /// tier's colour.
 #[optimize(size)]
 fn draw_output(x: i16, y: i16, i: usize, lum: u8) {
-    let r = &RECIPES[i];
+    let r = crate::layout::recipe(i);
     if tiered(r.out) {
         let tile = match r.out {
             CRAFT_AXE => tex::T_AXE,
@@ -386,10 +387,11 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
         },
         MC_INK,
     );
-    tabs(font, 20, &TAB_TILES, tab);
-    ui_text(font, X0, 43, TAB_NAME[tab], MC_INK);
+    let tiles = crate::layout::craft_tabs();
+    tabs(font, 20, &tiles, tab);
+    ui_text(font, X0, 43, crate::layout::craft_tab_name(tab), MC_INK);
 
-    let mut cols = [0u8; RECIPES.len()];
+    let mut cols = [0u8; RECIPE_CAP];
     let n = columns(p, &mut cols);
     let cur = current(p);
     let col = unsafe { COL };
@@ -448,7 +450,7 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     frame(sx, STRIP_Y, CURSOR);
 
     // Needs: each ingredient as its icon, have/need, red when short.
-    let r = &RECIPES[ri];
+    let r = crate::layout::recipe(ri);
     mc_slot(16, 128, 140, 40);
     ui_text(font, 20, 131, "NEEDS", GREY);
     let mut k = 0;
@@ -472,7 +474,7 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     // What it makes, and what you have now.
     mc_slot(162, 128, 142, 40);
     draw_output(166, 132, ri, 128);
-    ui_text(font, 186, 132, r.label, LABEL);
+    ui_text(font, 186, 132, crate::layout::recipe_label(ri), LABEL);
     if tiered(r.out) {
         let mut tb = [0u8; 5];
         ui_text(font, 186, 144, "TIER", GREY);

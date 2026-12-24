@@ -284,10 +284,13 @@ input stream stores compact semantic stick direction/speed states plus a
 separate run-length sim-tick stream. Normally creative mode keeps the live
 virtual catalogue; recording a creative demo materialises the actual inventory
 snapshot (64 of every creative catalogue item, marked by VOXS flag bit 5) only
-for the demo, so future creative-menu layout changes cannot shift an old demo
-while creative placement/crafting still gives unlimited items; materialised
-snapshots use their real saved inventory, and normal creative play keeps
-virtual mode. While
+for the demo while creative placement/crafting still gives unlimited items;
+materialised snapshots use their real saved inventory, and normal creative play
+keeps virtual mode. Each demo header also carries a frozen UI-layout revision
+byte; the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
+the game disc, reads only the revision a recording/demo names, and keeps old
+revisions so future changes to creative inventory/crafting layout never shift
+an existing demo's grid or recipe positions. While
 recording, Start opens the menu with the take suspended and the row changes to
 STOP RECORDING..., which offers resume, save or discard. Saving prunes the
 starting snapshot to the chunks the take visited and writes one hidden
@@ -297,10 +300,13 @@ discarded. The jukebox only offers built-in soundtrack pieces during recording
 and replays the chosen play/stop actions; audio CDs are blocked.
 
 Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
-demo, Square deletes it after confirmation, Circle backs out. Playback shows a
-small `DEMO` label, disables all card writes/saves, formatting and pause/exit
-menus, and ends normally or on any real controller input by returning to the
-title without saving. Sign reading and the sign editor replay their recorded
+demo, Square deletes it after confirmation, Circle backs out. The game disc
+must be inserted for all demo playback (both card and CD demos; the layout
+tables live on the disc). If it is removed during playback the demo stops with
+a reinsert warning; title attract only offers demos while the game disc is in
+the drive. Playback shows a small `DEMO` label, disables all card writes/saves,
+formatting and pause/exit menus, and ends normally or on any real controller
+input by returning to the title without saving. Sign reading and the sign editor replay their recorded
 modal input frames (so the popup/typing UI and text play back automatically),
 but sign edits stay in RAM and nothing is written to the memory card. When the title song ends naturally, the game checks
 the memory card and picks one demo at random from every valid recorded card
@@ -432,7 +438,12 @@ item pushes the drop up onto the block's top surface instead of burying it.
 Normal creative stays virtual (switching from the cheats menu no longer fills
 the inventory with 64 of everything); only demo snapshots materialise the
 catalogue and mark VOXS flag bit 5, so old saves without it load virtual and
-the save layout stays v24. The boot intro is now adapted from `PCSLOGO2001.sb3`:
+the save layout stays v24. Demo headers now also freeze the creative/crafting
+UI layout revision (`LAYOUT<n>.DAT` on the disc; `convert-layout` builds them
+from `LAYOUT<n>.txt`), so a future randomised inventory or recipe layout keeps
+old demos on their original grid and recipe positions; all demo playback and
+recording require the game disc, and only the relevant revision is loaded into
+`save::JOB` scratch. The boot intro is now adapted from `PCSLOGO2001.sb3`:
 the white Purring Cat Studios logo fades in and out with a slight zoom on black
 over 4.07 s, with the project's own non-copyrighted 3.24 s soundtrack baked to
 the tracked `assets/intro/INTRO.XA` (the old cat-face/Petscop intro is gone and
@@ -440,8 +451,8 @@ the soundtrack now ships in public builds). Snow now spreads to open dirt like g
 menu no longer leaks the closing button into the world (closing a chest no
 longer sneaks); and looking straight up keeps a clean sky dome instead of
 painting ground haze across the lower half and clipping the sun/moon. PS1 release uses
-`opt-level = 2`; shipping link: **21,576 B free RAM** (updated after the entity-sync,
-menu, plant-render, demo-fix, colored-wool, drop-push and virtual-creative changes;
+`opt-level = 2`; shipping link: **16,488 B free RAM** (updated after the entity-sync,
+menu, plant-render, demo-fix, colored-wool, drop-push, virtual-creative and frozen-layout changes;
 see the changelog for details).
 
 **0.8.1**: fixed the loading screen backdrop fading to white (or black) on

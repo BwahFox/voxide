@@ -24,8 +24,8 @@ PSOXIDE_PROFILE_STEPS ?= 900000000
 PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
-.PHONY: help psoxide build compile pack music music-check disc gate-disc gate-symbols install release run smoke profile \
-	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check
+.PHONY: help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols install release run smoke profile \
+	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check layout-check
 
 help:
 	@echo "VoXide targets:"
@@ -33,6 +33,7 @@ help:
 	@echo "  make            - build + install into the PSoXide game library"
 	@echo "  make compile    - build PSX-EXE only -> $(EXE) (PGO_VARIANT=off for no PGO)"
 	@echo "  make music      - cook assets/music/tracks.txt (MUSIC_SRC=dir PSX_AUDIO_COOK=path)"
+	@echo "  make layout-check - verify assets/layouts/LAYOUT*.DAT match their .txt sources"
 	@echo "  make disc       - compile + pack dist/voxide.cue/.bin"
 	@echo "  make gate-disc  - compile + pack build/gate/voxide.cue/.bin and exact journey symbols"
 	@echo "  make install    - install into $(GAMES_DIR)"
@@ -148,6 +149,7 @@ pack:
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
 		$(foreach demo,$(sort $(wildcard $(ROOT)/assets/demos/DEMO*.VXD)),--file "$(demo)") \
+		$(foreach lay,$(sort $(wildcard $(ROOT)/assets/layouts/LAYOUT*.DAT)),--file "$(lay)") \
 		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)")
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).
@@ -165,6 +167,14 @@ music:
 # prove assets/music and game/src/musicdata.rs are what the pieces cook to.
 music-check: music
 	@git diff --exit-code -- assets/music game/src/musicdata.rs && echo "music-check: the cook is byte-identical to the committed music"
+
+# Frozen UI layout revisions (`LAYOUT<n>.DAT`) are packed from `LAYOUT<n>.txt`
+# by tools/voxide-tools convert-layout; check every committed pair.
+layout-check:
+	@for src in "$(ROOT)"/assets/layouts/LAYOUT*.txt; do \
+		out="$${src%.txt}.DAT"; \
+		(cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin convert-layout -- --src "$$src" --out "$$out" --check) || exit 1; \
+	done
 
 # The release journey locates its small state block in the exact PS-X EXE
 # packed below. This route never installs into the user's game library.

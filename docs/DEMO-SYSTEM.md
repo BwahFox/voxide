@@ -53,7 +53,22 @@ Implementation notes (0.9.0):
   in the snapshot. The CHEATS page refuses state changes while recording (it
   would otherwise change simulation outside the input stream and desync
   playback); configure cheats before starting the recording.
-- The release build uses `opt-level = 2`; the shipping PGO link has 21,576 B
+- Frozen UI layout revisions: VXDM header byte 42 names a layout revision
+  (`0..99`, old demos byte 0 = historical 0.9.0 tables). `game/src/layoutfile.rs`
+  defines fixed 2672-byte `LAYOUT<n>.DAT` files holding the creative inventory
+  tabs and item order (+ tab tiles/names), furnace list, and crafting recipe
+  definitions/order/tabs/labels; `assets/layouts/LAYOUT0.txt` is the source
+  for `LAYOUT0.DAT` (packed by `make pack`), and `convert-layout` + `make
+  layout-check` generate/verify them. `game/src/layout.rs` compiles the current
+  revision into the image for normal gameplay and new recordings; on playback
+  it requires the game disc and loads only the demo's named revision from
+  `LAYOUT<n>.DAT` into the idle `save::JOB` scratch (no extra large buffer),
+  restoring the current revision when leaving the demo. Old revisions must be
+  kept in `assets/layouts/` so future inventory/recipe layout changes never
+  shift an old demo's grid or recipe positions. All card and CD demo playback
+  now requires the game disc (removal stops playback with the reinsert warning;
+  title attract excludes demos when the disc is absent).
+- The release build uses `opt-level = 2`; the shipping PGO link has 16,488 B
   free RAM (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
@@ -100,7 +115,8 @@ actually loads.
 
 CD demos use the same single-file format (`DEMO1.VXD..` in the game disc root)
 and share the title-song-end random pool with valid recorded card demos; the
-memory card is checked when the choice is made.
+memory card is checked when the choice is made, and both pools require the game
+disc to be inserted.
 
 ## Goals and constraints
 
@@ -133,8 +149,9 @@ Required behaviour:
   after the demo ends, return to the title.
 - CD demo loading says `Loading world from CD...` and warns
   `Do not remove the CD from the drive!`.
-- Removing the game disc during a CD demo load or playback immediately returns
-  to the title with a warning.
+- Removing the game disc during any demo load or playback immediately returns
+  to the title with a warning, and all demo playback (card and CD) requires the
+  game disc to load the demo's frozen layout revision.
 - If the game disc is removed while recording, pause with a warning and offer to
   stop/save or delete leftover/partial demo data.
 - Jukebox is allowed during recording only for built-in game music; audio CDs
@@ -336,7 +353,8 @@ All integers little-endian. Header, 44 bytes:
 | 38 | 1 | `look_speed_y` percent (25..=200) |
 | 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing, bit 4 raw signed axes (`PROFILE_RAW_AXES`, converted v1 demos) |
 | 40 | 2 | `sim_len` (sim-tick RLE bytes) |
-| 42 | 2 | reserved (0) |
+| 42 | 1 | frozen UI layout revision (`0..99`, `LAYOUT<n>.DAT`; old v2 demos have 0 = historical tables) |
+| 43 | 1 | reserved (0) |
 
 Body, in order:
 
@@ -695,9 +713,10 @@ its physics/mob/render logic:
    `WORLD_DIRTY = false`; do not save the world.
 
 For a CD demo, poll the drive status periodically (e.g. every 15–30 vblanks).
-If the game disc is gone or swapped for an audio CD, abort immediately to the
-title with a warning. For a card demo, a missing game disc only affects optional
-jukebox/ambient music; it does not stop playback.
+For every demo (card and CD), if the game disc is gone or swapped for an audio
+CD, abort immediately to the title with a warning. Card playback also requires
+the game disc at load: its layout revision table is read from the disc together
+with the snapshot before the demo loop starts.
 
 No memory-card reads or writes occur inside the demo loop.
 
@@ -808,7 +827,9 @@ Add loading kinds/lines:
 
 ## RAM / size budget
 
-- No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only.
+- No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only; a
+  disc-loaded frozen layout revision uses the idle `save::JOB` scratch during
+  playback (never during recording, where JOB holds the snapshot).
 - New statics are small: recording/playback state, decode cursor/previous
   state, visited-chunk bitset (~256 B), CD demo cache (<= 64 B), maybe card demo
   header scratch if not reusing stack; target well under 0.5 KiB of `.bss`.
