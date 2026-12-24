@@ -874,7 +874,8 @@ pub fn render_entities(
     let basis = cam.basis();
     let fl = sky_light(day);
 
-    // Mobs.
+    // Mobs: species-specific box silhouettes (bipeds, quadrupeds, chickens,
+    // spiders, flyers, dragon) matching the PS1 models' proportions and gait.
     for i in 0..crate::mob::CAP {
         let m = crate::mob::get(i);
         if !m.alive {
@@ -889,45 +890,18 @@ pub fn render_entities(
         if (x - cam.x).abs() + (z - cam.z).abs() > 36.0 || (y - cam.y).abs() > 24.0 {
             continue;
         }
-        let mut col = mob_color(m.kind);
-        if m.priming {
-            col = (255, 255, 255);
+        let base = if m.priming {
+            (250, 250, 250)
         } else if m.charged {
-            col = (110, 190, 255);
-        }
-        let hurt = m.hurt;
-        // Body + a small head toward the facing direction.
-        fb.emit_solid_box(
-            cam,
-            &basis,
-            (x - hw, y, z - hw),
-            (x + hw, y + h * 0.72, z + hw),
-            col,
-            1.0,
-            &fl,
-            hurt,
-        );
-        let fdx = match m.facing {
-            1 => hw * 0.55,
-            3 => -hw * 0.55,
-            _ => 0.0,
+            (110, 190, 255)
+        } else if m.hurt {
+            let c = mob_color(m.kind);
+            ((c.0 / 2).saturating_add(128), c.1 / 2, c.2 / 2)
+        } else {
+            mob_color(m.kind)
         };
-        let fdz = match m.facing {
-            0 => hw * 0.55,
-            2 => -hw * 0.55,
-            _ => 0.0,
-        };
-        let hw2 = hw * 0.72;
-        fb.emit_solid_box(
-            cam,
-            &basis,
-            (x - hw2 + fdx, y + h * 0.72, z - hw2 + fdz),
-            (x + hw2 + fdx, y + h, z + hw2 + fdz),
-            (col.0.saturating_sub(18), col.1.saturating_sub(18), col.2.saturating_sub(18)),
-            1.0,
-            &fl,
-            hurt,
-        );
+        let legc = mob_scale(base, 72, 100);
+        draw_mob_model(fb, cam, &basis, &fl, m, hw, h, base, legc, m.hurt);
     }
 
     // Arrows (thin dark boxes along the flight direction).
@@ -1026,6 +1000,274 @@ pub fn render_entities(
                     }
                 }
             }
+        }
+    }
+}
+
+fn mob_scale(c: (u8, u8, u8), num: u32, den: u32) -> (u8, u8, u8) {
+    (
+        (c.0 as u32 * num / den).min(255) as u8,
+        (c.1 as u32 * num / den).min(255) as u8,
+        (c.2 as u32 * num / den).min(255) as u8,
+    )
+}
+
+fn mob_gait(walk: u8, amp: f32, antiphase: bool) -> f32 {
+    let phase = walk as f32 * std::f32::consts::TAU / 256.0
+        + if antiphase { std::f32::consts::PI } else { 0.0 };
+    phase.sin() * amp
+}
+
+fn mob_facing_axis(facing: u8) -> (f32, f32) {
+    match facing {
+        0 => (0.0, 1.0),
+        1 => (1.0, 0.0),
+        2 => (0.0, -1.0),
+        _ => (-1.0, 0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mob_box(
+    fb: &mut Fb,
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    fl: &FrameLight,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    col: (u8, u8, u8),
+    alpha: f32,
+    hurt: bool,
+) {
+    fb.emit_solid_box(cam, basis, (x0, y0, z0), (x1, y1, z1), col, alpha, fl, hurt);
+}
+
+fn draw_dragon_model(
+    fb: &mut Fb,
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    fl: &FrameLight,
+    x: f32,
+    y: f32,
+    z: f32,
+    hw: f32,
+    h: f32,
+) {
+    let body = (34, 26, 44);
+    let dark = (22, 16, 30);
+    let wing = (30, 22, 40);
+    mob_box(fb, cam, basis, fl, x - hw / 2.0, y, z - hw, x + hw / 2.0, y + h * 2.0 / 3.0, z + hw / 2.0, body, 1.0, false);
+    mob_box(fb, cam, basis, fl, x - hw / 4.0, y + h / 6.0, z + hw / 2.0, x + hw / 4.0, y + h / 2.0, z + hw * 1.5, dark, 1.0, false);
+    mob_box(fb, cam, basis, fl, x - hw / 3.0, y + h / 3.0, z - hw * 1.5, x + hw / 3.0, y + h, z - hw, body, 1.0, false);
+    mob_box(fb, cam, basis, fl, x - hw / 5.0, y + h / 3.0, z - hw * 2.0, x + hw / 5.0, y + h * 2.0 / 3.0, z - hw * 1.5, dark, 1.0, false);
+    mob_box(fb, cam, basis, fl, x - hw * 2.0, y + h / 2.0, z - hw / 2.0, x - hw / 2.0, y + h * 2.0 / 3.0, z + hw / 2.0, wing, 1.0, false);
+    mob_box(fb, cam, basis, fl, x + hw / 2.0, y + h / 2.0, z - hw / 2.0, x + hw * 2.0, y + h * 2.0 / 3.0, z + hw / 2.0, wing, 1.0, false);
+    mob_box(fb, cam, basis, fl, x - hw / 4.0, y + h * 3.0 / 4.0, z - hw * 1.5 - 0.06, x - hw / 8.0, y + h * 7.0 / 8.0, z - hw * 1.5, (200, 90, 240), 1.0, false);
+    mob_box(fb, cam, basis, fl, x + hw / 8.0, y + h * 3.0 / 4.0, z - hw * 1.5 - 0.06, x + hw / 4.0, y + h * 7.0 / 8.0, z - hw * 1.5, (200, 90, 240), 1.0, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mob_model(
+    fb: &mut Fb,
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    fl: &FrameLight,
+    m: crate::mob::MobView,
+    hw: f32,
+    h: f32,
+    base: (u8, u8, u8),
+    legc: (u8, u8, u8),
+    hurt: bool,
+) {
+    let (x, y, z) = (
+        m.x as f32 / BLOCK as f32,
+        m.y as f32 / BLOCK as f32,
+        m.z as f32 / BLOCK as f32,
+    );
+    // Ground shadow decal (thin translucent box just above the floor).
+    if !crate::mob::is_flyer(m.kind) {
+        let r = (hw * 1.5).clamp(0.28, 0.66);
+        mob_box(fb, cam, basis, fl, x - r, y + 0.012, z - r, x + r, y + 0.016, z + r, (0, 0, 0), 0.32, false);
+    }
+    if m.kind == crate::mob::DRAGON {
+        draw_dragon_model(fb, cam, basis, fl, x, y, z, hw, h);
+        return;
+    }
+    let (fx, fz) = mob_facing_axis(m.facing);
+    let legs = (x - cam.x).powi(2) + (z - cam.z).powi(2) < 16.0 * 16.0
+        && !crate::mob::is_flyer(m.kind);
+    let biped = matches!(
+        m.kind,
+        crate::mob::ZOMBIE
+            | crate::mob::SKELETON
+            | crate::mob::SAPPER
+            | crate::mob::WRAITH
+            | crate::mob::VILLAGER
+            | crate::mob::EMBER
+            | crate::mob::CHARRED_SK
+    );
+    if biped {
+        let leg_h = h * 3.0 / 8.0;
+        let lw = hw * 0.5;
+        let sw = if legs { mob_gait(m.walk, hw * 0.5, false) } else { 0.0 };
+        if legs {
+            let (ax, az) = (fx * sw, fz * sw);
+            mob_box(fb, cam, basis, fl, x - hw + ax, y, z - lw + az, x + ax, y + leg_h, z + lw + az, legc, 1.0, hurt);
+            mob_box(fb, cam, basis, fl, x - ax, y, z - lw - az, x + hw - ax, y + leg_h, z + lw - az, legc, 1.0, hurt);
+        }
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 13.0 / 16.0;
+        mob_box(fb, cam, basis, fl, x - hw, body_y0, z - lw, x + hw, body_y1, z + lw, base, 1.0, hurt);
+        if m.kind != crate::mob::SAPPER {
+            let aw = hw / 3.0;
+            let arm_y1 = body_y1 - h / 16.0;
+            let arm_y0 = arm_y1 - h * 5.0 / 16.0;
+            let zom = m.kind == crate::mob::ZOMBIE;
+            let (ox, oz) = if zom { (fx * hw, fz * hw) } else { (0.0, 0.0) };
+            let asw = if zom { 0.0 } else { -sw };
+            let (sx, sz) = (fx * asw, fz * asw);
+            mob_box(fb, cam, basis, fl, x - hw - aw * 2.0 + ox, arm_y0, z - aw + oz + sz, x - hw + ox, arm_y1, z + aw + oz + sz, legc, 1.0, hurt);
+            mob_box(fb, cam, basis, fl, x + hw + ox, arm_y0, z - aw + oz - sz, x + hw + aw * 2.0 + ox, arm_y1, z + aw + oz - sz, legc, 1.0, hurt);
+        }
+        let hh = hw * 0.75;
+        mob_box(fb, cam, basis, fl, x - hh, body_y1, z - hh, x + hh, y + h, z + hh, base, 1.0, hurt);
+        // Eyes/mouth accent on the front of the head for readable facing.
+        let (ex, ez) = (fx * hh, fz * hh);
+        if m.kind == crate::mob::WRAITH {
+            mob_box(fb, cam, basis, fl, x - hh * 0.55 + ex, body_y1 + (y + h - body_y1) * 0.45, z - hh * 0.55 + ez, x - hh * 0.15 + ex, body_y1 + (y + h - body_y1) * 0.65, z + hh * 0.55 + ez, (200, 90, 240), 1.0, false);
+        }
+    } else if m.kind == crate::mob::CHICKEN {
+        // Two legs, small body, wings and a beak.
+        let leg_h = h * 0.35;
+        let lw = hw * 0.22;
+        if legs {
+            let s = mob_gait(m.walk, hw * 0.25, false);
+            let (s1, s2) = (fx * s, fz * s);
+            mob_box(fb, cam, basis, fl, x - hw * 0.38 - lw + s1, y, z - lw + s2, x - hw * 0.38 + lw + s1, y + leg_h, z + lw + s2, (226, 190, 50), 1.0, hurt);
+            mob_box(fb, cam, basis, fl, x + hw * 0.38 - lw - s1, y, z - lw - s2, x + hw * 0.38 + lw - s1, y + leg_h, z + lw - s2, (226, 190, 50), 1.0, hurt);
+        }
+        let long_x = hw * (1.0 + fx.abs() * 0.25);
+        let long_z = hw * (1.0 + fz.abs() * 0.25);
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 0.72;
+        mob_box(fb, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, 1.0, hurt);
+        let wing = mob_scale(base, 86, 100);
+        let wx = hw * 0.35;
+        mob_box(fb, cam, basis, fl, x - long_x - wx, body_y0 + h * 0.1, z - long_z * 0.6, x - long_x, body_y1 - h * 0.1, z + long_z * 0.6, wing, 1.0, hurt);
+        mob_box(fb, cam, basis, fl, x + long_x, body_y0 + h * 0.1, z - long_z * 0.6, x + long_x + wx, body_y1 - h * 0.1, z + long_z * 0.6, wing, 1.0, hurt);
+        let hh = hw * 0.42;
+        let (hx, hz) = (fx * (long_x + hh * 0.8), fz * (long_z + hh * 0.8));
+        let hy0 = body_y1 - h * 0.25;
+        mob_box(fb, cam, basis, fl, x + hx - hh, hy0, z + hz - hh, x + hx + hh, hy0 + h * 0.42, z + hz + hh, base, 1.0, hurt);
+        let (bx, bz) = (fx * (long_x + hh * 1.7), fz * (long_z + hh * 1.7));
+        mob_box(fb, cam, basis, fl, x + bx - hh * 0.3, hy0 + h * 0.12, z + bz - hh * 0.3, x + bx + hh * 0.3, hy0 + h * 0.28, z + bz + hh * 0.3, (230, 180, 40), 1.0, false);
+        // Red wattle under the beak.
+        mob_box(fb, cam, basis, fl, x + hx - hh * 0.15, hy0, z + hz - hh * 0.15, x + hx + hh * 0.15, hy0 + h * 0.12, z + hz + hh * 0.15, (200, 40, 40), 1.0, false);
+    } else if m.kind == crate::mob::SPIDER {
+        // Two body segments and eight splayed legs.
+        let low = 0.42;
+        let body = (44, 36, 42);
+        let dark = (26, 24, 28);
+        let bx = hw * 0.62;
+        let bz = hw * 0.9;
+        let (ax, az) = (-fx * hw * 0.35, -fz * hw * 0.35);
+        mob_box(fb, cam, basis, fl, x + ax - bx, y + h * 0.18, z + az - bz, x + ax + bx, y + h * low, z + az + bz, body, 1.0, hurt);
+        let (hx, hz) = (fx * hw * 0.5, fz * hw * 0.5);
+        mob_box(fb, cam, basis, fl, x + hx - bx * 0.75, y + h * 0.14, z + hz - bz * 0.75, x + hx + bx * 0.75, y + h * (low - 0.08), z + hz + bz * 0.75, dark, 1.0, hurt);
+        let legc_sp = (30, 26, 30);
+        for side in [-1.0f32, 1.0] {
+            for k in 0..4 {
+                let along = (k as f32 - 1.5) * hw * 0.34;
+                let (px, pz) = (fx * along, fz * along);
+                let reach = hw * (0.95 + if k == 1 || k == 2 { 0.25 } else { 0.0 });
+                mob_box(
+                    fb, cam, basis, fl,
+                    x + px + if side < 0.0 { -reach } else { bx * 0.6 },
+                    y + h * 0.12,
+                    z + pz - hw * 0.10,
+                    x + px + if side < 0.0 { -bx * 0.6 } else { reach },
+                    y + h * 0.34,
+                    z + pz + hw * 0.10,
+                    legc_sp, 1.0, hurt,
+                );
+            }
+        }
+    } else if crate::mob::is_flyer(m.kind) {
+        let body = base;
+        let wing = mob_scale(base, 78, 100);
+        let bob = mob_gait(m.walk, h * 0.08, false);
+        mob_box(fb, cam, basis, fl, x - hw * 0.7, y + h * 0.25 + bob, z - hw * 0.9, x + hw * 0.7, y + h * 0.78 + bob, z + hw * 0.9, body, 1.0, hurt);
+        let flare = if m.kind == crate::mob::WAILER { 2.1 } else { 1.7 };
+        mob_box(fb, cam, basis, fl, x - hw * flare, y + h * 0.42 + bob, z - hw * 0.55, x - hw * 0.6, y + h * 0.60 + bob, z + hw * 0.55, wing, 1.0, hurt);
+        mob_box(fb, cam, basis, fl, x + hw * 0.6, y + h * 0.42 + bob, z - hw * 0.55, x + hw * flare, y + h * 0.60 + bob, z + hw * 0.55, wing, 1.0, hurt);
+        let hh = hw * 0.45;
+        let (hx, hz) = (fx * (hw * 1.0), fz * (hw * 1.0));
+        mob_box(fb, cam, basis, fl, x + hx - hh, y + h * 0.40 + bob, z + hz - hh, x + hx + hh, y + h * 0.86 + bob, z + hz + hh, body, 1.0, hurt);
+    } else {
+        // Quadruped (pig, cow, sheep, wolf).
+        let leg_h = h * 2.0 / 5.0;
+        let lw = hw / 3.0;
+        let sx = hw - lw;
+        let long_x = hw + fx.abs() * hw * 0.5;
+        let long_z = hw + fz.abs() * hw * 0.5;
+        let sitting = m.sit;
+        if legs && !sitting {
+            let s1 = mob_gait(m.walk, hw * 0.28, false);
+            let s2 = mob_gait(m.walk, hw * 0.28, true);
+            let leg = |fb: &mut Fb, cx: f32, cz: f32, sw: f32| {
+                let (ax, az) = (fx * sw, fz * sw);
+                mob_box(fb, cam, basis, fl, cx - lw + ax, y, cz - lw + az, cx + lw + ax, y + leg_h, cz + lw + az, legc, 1.0, hurt);
+            };
+            leg(fb, x - sx, z - long_z + lw, s1);
+            leg(fb, x + sx, z - long_z + lw, s2);
+            leg(fb, x - sx, z + long_z - lw, s2);
+            leg(fb, x + sx, z + long_z - lw, s1);
+        }
+        let body_y0 = if legs && !sitting { y + leg_h } else { y };
+        let body_y1 = if sitting { y + h * 0.75 } else { y + h };
+        mob_box(fb, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, 1.0, hurt);
+        // Sitting wolf keeps its tail flat behind and head up.
+        if sitting {
+            let (tx, tz) = (-fx * (long_x + hw * 0.6), -fz * (long_z + hw * 0.6));
+            mob_box(fb, cam, basis, fl, x + tx - hw * 0.3, y, z + tz - hw * 0.3, x + tx + hw * 0.3, y + hw * 0.4, z + tz + hw * 0.3, base, 1.0, hurt);
+        }
+        let hh = hw * 0.75;
+        let hy0 = body_y1 - h * 2.0 / 5.0;
+        let (hx, hz) = (fx * (long_x + hh), fz * (long_z + hh));
+        mob_box(fb, cam, basis, fl, x + hx - hh, hy0, z + hz - hh, x + hx + hh, hy0 + h * 2.0 / 5.0, z + hz + hh, base, 1.0, hurt);
+        // Snout / muzzle in front of the head.
+        let (mxp, mzp) = (fx * (long_x + hh * 2.0), fz * (long_z + hh * 2.0));
+        let snout = mob_scale(base, 82, 100);
+        mob_box(fb, cam, basis, fl, x + mxp - hh * 0.42, hy0 + h * 0.03, z + mzp - hh * 0.42, x + mxp + hh * 0.42, hy0 + h * 0.17, z + mzp + hh * 0.42, snout, 1.0, hurt);
+        if m.kind == crate::mob::WOLF {
+            // Ears and tail so a wolf reads apart from a sheep.
+            let ear = mob_scale(base, 68, 100);
+            let h0 = hy0 + h * 0.40;
+            mob_box(fb, cam, basis, fl, x + hx - hh * 0.8, h0, z + hz - hh * 0.5, x + hx - hh * 0.35, h0 + h * 0.14, z + hz + hh * 0.5, ear, 1.0, hurt);
+            mob_box(fb, cam, basis, fl, x + hx + hh * 0.35, h0, z + hz - hh * 0.5, x + hx + hh * 0.8, h0 + h * 0.14, z + hz + hh * 0.5, ear, 1.0, hurt);
+            let (tx, tz) = (-fx * (long_x + hw * 0.45), -fz * (long_z + hw * 0.45));
+            mob_box(fb, cam, basis, fl, x + tx - hw * 0.28, body_y1 - h * 0.25, z + tz - hw * 0.28, x + tx + hw * 0.28, body_y1, z + tz + hw * 0.28, ear, 1.0, hurt);
+        }
+        if m.kind == crate::mob::COW {
+            // Horns.
+            let horn = (224, 214, 190);
+            let h0 = hy0 + h * 0.31;
+            mob_box(fb, cam, basis, fl, x + hx - hh * 0.95, h0, z + hz - hh * 0.2, x + hx - hh * 0.60, h0 + h * 0.12, z + hz + hh * 0.2, horn, 1.0, false);
+            mob_box(fb, cam, basis, fl, x + hx + hh * 0.60, h0, z + hz - hh * 0.2, x + hx + hh * 0.95, h0 + h * 0.12, z + hz + hh * 0.2, horn, 1.0, false);
+        }
+        if m.kind == crate::mob::SHEEP {
+            // Wool fluff cap.
+            let wool = (236, 236, 230);
+            mob_box(fb, cam, basis, fl, x - long_x * 0.95, body_y1 - h * 0.02, z - long_z * 0.95, x + long_x * 0.95, body_y1 + h * 0.07, z + long_z * 0.95, wool, 1.0, hurt);
+        }
+        if m.kind == crate::mob::PIG {
+            let nose = (222, 130, 142);
+            let (nx, nz) = (fx * (long_x + hh * 2.55), fz * (long_z + hh * 2.55));
+            mob_box(fb, cam, basis, fl, x + nx - hh * 0.22, hy0 + h * 0.06, z + nz - hh * 0.22, x + nx + hh * 0.22, hy0 + h * 0.16, z + nz + hh * 0.22, nose, 1.0, false);
         }
     }
 }
