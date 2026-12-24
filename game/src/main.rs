@@ -15958,7 +15958,7 @@ fn block_hardness100(block: u8) -> i32 {
         | TALL_GRASS | FIRE | SUGAR_CANE | TNT | EMBER_CAP => 0,
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
-        LADDER | CACTUS | CINDERSTONE => 40,
+        LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         LEVER => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,

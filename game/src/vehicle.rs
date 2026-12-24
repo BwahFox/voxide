@@ -21,6 +21,8 @@ static mut VX: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut VZ: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut RIDING: i8 = -1;
 static mut WAKE_T: u16 = 0;
+static mut TURN_TARGET: [u16; MAX_VEH] = [0; MAX_VEH];
+static mut TURNING: [bool; MAX_VEH] = [false; MAX_VEH];
 
 const BOAT_ACCEL_Q8: i32 = units::cbps2_q8(900);
 const BOAT_MAX_Q8: i32 = units::cbps_q8(420);
@@ -33,6 +35,7 @@ pub fn reset() {
     unsafe {
         USED = [false; MAX_VEH];
         RIDING = -1;
+        TURNING = [false; MAX_VEH];
     }
 }
 
@@ -272,7 +275,7 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
             if kind == KIND_BOAT {
                 step_boat(i, player, forward, strafe, dim);
             } else {
-                step_cart(i, player, forward, dim);
+                step_cart(i, player, forward, strafe, dim);
             }
         }
         i += 1;
@@ -359,7 +362,37 @@ fn rail_at(bx: i32, by: i32, bz: i32) -> bool {
     get_block_i32(bx, by, bz) == RAIL
 }
 
-fn step_cart(i: usize, player: &mut Player, forward: i32, dim: u8) {
+fn yaw_for_dir(dx: i32, dz: i32) -> u16 {
+    if dx > 0 {
+        1024
+    } else if dx < 0 {
+        3072
+    } else if dz > 0 {
+        0
+    } else {
+        2048
+    }
+}
+
+/// Rotate the player toward `target` by a bounded step; returns true when done.
+fn turn_yaw(player: &mut Player, target: u16, step: i32) -> bool {
+    let cur = player.yaw as i32;
+    let mut diff = ((target as i32) - cur) & 0x0FFF;
+    if diff > 2048 {
+        diff -= 4096;
+    }
+    if diff.abs() <= step {
+        player.yaw = target & 0x0FFF;
+        player.yaw_frac = 0;
+        true
+    } else {
+        player.yaw = ((cur + if diff > 0 { step } else { -step }) & 0x0FFF) as u16;
+        player.yaw_frac = 0;
+        false
+    }
+}
+
+fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) {
     unsafe {
         let bx = world_to_block_x(X[i]);
         let by = world_to_block_y(Y[i] + 4);
@@ -367,71 +400,76 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, dim: u8) {
         if !rail_at(bx, by, bz) {
             VX[i] = 0;
             VZ[i] = 0;
+            TURNING[i] = false;
             return;
         }
         Y[i] = by * BLOCK;
         let ridden = RIDING == i as i8;
-        if ridden {
-            YAW[i] = player.yaw;
+        // A corner turn rotates the rider's view smoothly toward the new rail
+        // direction (about 0.1 s for a 90 degree turn), while the cart model
+        // always faces its direction of travel.
+        if ridden && TURNING[i] {
+            if turn_yaw(player, TURN_TARGET[i], 160) {
+                TURNING[i] = false;
+            }
         }
         let f = if ridden { forward.clamp(-127, 127) } else { 0 };
-        // Pick a direction from the player's look when stopped or at a corner.
-        if f != 0 {
-            let (sy, cy) = (sincos::sin_q12(player.yaw), sincos::cos_q12(player.yaw));
-            let dx = axis_sign(sy);
-            let dz = axis_sign(cy);
-            let x_major = sy.abs() >= cy.abs();
-            let want_x = if x_major { dx } else { 0 };
-            let want_z = if !x_major { dz } else { 0 };
-            // At an intersection (or stopped), turn toward the look direction
-            // if that rail exists.
-            let stopped = VX[i] == 0 && VZ[i] == 0;
-            if want_x != 0 && (stopped || (VZ[i] != 0 && (X[i] - (bx * BLOCK + BLOCK / 2)).abs() < 10)) {
-                if rail_at(bx + want_x, by, bz) && !rail_at(bx, by, bz + axis_sign(VZ[i])) {
-                    VZ[i] = 0;
-                    if VX[i] == 0 {
-                        VX[i] = want_x;
-                    }
-                } else if stopped && rail_at(bx + want_x, by, bz) {
-                    VX[i] = want_x;
+        let s = if ridden { strafe.clamp(-127, 127) } else { 0 };
+        let (sy, cy) = (
+            sincos::sin_q12(player.yaw),
+            sincos::cos_q12(player.yaw),
+        );
+        // World-space input (same axes as the walking controls).
+        let ix = sy * f + cy * s;
+        let iz = cy * f - sy * s;
+
+        // Starting from rest: pick the dominant input axis with a rail ahead.
+        if VX[i] == 0 && VZ[i] == 0 && f != 0 {
+            let try_x = ix.abs() >= iz.abs();
+            let xdir = axis_sign(ix);
+            let zdir = axis_sign(iz);
+            let mut picked = false;
+            if try_x {
+                if xdir != 0 && rail_at(bx + xdir, by, bz) {
+                    VX[i] = xdir;
+                    picked = true;
+                } else if zdir != 0 && rail_at(bx, by, bz + zdir) {
+                    VZ[i] = zdir;
+                    picked = true;
+                }
+            } else {
+                if zdir != 0 && rail_at(bx, by, bz + zdir) {
+                    VZ[i] = zdir;
+                    picked = true;
+                } else if xdir != 0 && rail_at(bx + xdir, by, bz) {
+                    VX[i] = xdir;
+                    picked = true;
                 }
             }
-            if want_z != 0 && (stopped || (VX[i] != 0 && (Z[i] - (bz * BLOCK + BLOCK / 2)).abs() < 10)) {
-                if rail_at(bx, by, bz + want_z) && !rail_at(bx + axis_sign(VX[i]), by, bz) {
-                    VX[i] = 0;
-                    if VZ[i] == 0 {
-                        VZ[i] = want_z;
-                    }
-                } else if stopped && rail_at(bx, by, bz + want_z) {
-                    VZ[i] = want_z;
-                }
+            if picked {
+                let target = yaw_for_dir(axis_sign(VX[i]), axis_sign(VZ[i]));
+                YAW[i] = target;
             }
         }
+
         drag(&mut VX[i], CART_DRAG);
         drag(&mut VZ[i], CART_DRAG);
-        if f != 0 {
-            // Accelerate along the chosen axis, preserving its sign (or look
-            // direction when starting).
-            let (sy, cy) = (sincos::sin_q12(player.yaw), sincos::cos_q12(player.yaw));
-            if VX[i] != 0 || (VZ[i] == 0 && sy.abs() >= cy.abs()) {
-                let dir = if VX[i] != 0 {
-                    axis_sign(VX[i])
+        if f != 0 && (VX[i] != 0 || VZ[i] != 0) {
+            if VX[i] != 0 && VZ[i] != 0 {
+                if VX[i].abs() >= VZ[i].abs() {
+                    VZ[i] = 0;
                 } else {
-                    axis_sign(sy)
-                };
-                VX[i] += dir * f * CART_ACCEL_Q8 / 127;
+                    VX[i] = 0;
+                }
+            }
+            if VX[i] != 0 {
+                VX[i] += axis_sign(VX[i]) * f * CART_ACCEL_Q8 / 127;
             } else {
-                let dir = if VZ[i] != 0 {
-                    axis_sign(VZ[i])
-                } else {
-                    axis_sign(cy)
-                };
-                VZ[i] += dir * f * CART_ACCEL_Q8 / 127;
+                VZ[i] += axis_sign(VZ[i]) * f * CART_ACCEL_Q8 / 127;
             }
         }
         clamp_speed(&mut VX[i], CART_MAX_Q8);
         clamp_speed(&mut VZ[i], CART_MAX_Q8);
-        // Move along the rail network, stopping at the end of the track.
         if VX[i] != 0 && VZ[i] != 0 {
             if VX[i].abs() >= VZ[i].abs() {
                 VZ[i] = 0;
@@ -439,6 +477,78 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, dim: u8) {
                 VX[i] = 0;
             }
         }
+
+        // At the centre of a cell with no straight rail ahead, turn onto a
+        // perpendicular rail (an L corner) and rotate the rider to face it.
+        let cx = bx * BLOCK + BLOCK / 2;
+        let cz = bz * BLOCK + BLOCK / 2;
+        if VX[i] != 0 {
+            let dir = axis_sign(VX[i]);
+            let passed = if dir > 0 { X[i] >= cx } else { X[i] <= cx };
+            if passed && !rail_at(bx + dir, by, bz) {
+                let can_p = rail_at(bx, by, bz + 1);
+                let can_m = rail_at(bx, by, bz - 1);
+                let pref = axis_sign(iz);
+                let chosen = if can_p && can_m {
+                    if pref < 0 { -1 } else { 1 }
+                } else if can_p {
+                    1
+                } else if can_m {
+                    -1
+                } else {
+                    0
+                };
+                if chosen != 0 {
+                    let speed = VX[i].abs().max(16);
+                    X[i] = cx;
+                    VX[i] = 0;
+                    VZ[i] = chosen * speed;
+                    let target = yaw_for_dir(0, chosen);
+                    YAW[i] = target;
+                    if ridden {
+                        TURN_TARGET[i] = target;
+                        TURNING[i] = true;
+                    }
+                } else {
+                    VX[i] = 0;
+                    X[i] = cx;
+                }
+            }
+        } else if VZ[i] != 0 {
+            let dir = axis_sign(VZ[i]);
+            let passed = if dir > 0 { Z[i] >= cz } else { Z[i] <= cz };
+            if passed && !rail_at(bx, by, bz + dir) {
+                let can_p = rail_at(bx + 1, by, bz);
+                let can_m = rail_at(bx - 1, by, bz);
+                let pref = axis_sign(ix);
+                let chosen = if can_p && can_m {
+                    if pref < 0 { -1 } else { 1 }
+                } else if can_p {
+                    1
+                } else if can_m {
+                    -1
+                } else {
+                    0
+                };
+                if chosen != 0 {
+                    let speed = VZ[i].abs().max(16);
+                    Z[i] = cz;
+                    VZ[i] = 0;
+                    VX[i] = chosen * speed;
+                    let target = yaw_for_dir(chosen, 0);
+                    YAW[i] = target;
+                    if ridden {
+                        TURN_TARGET[i] = target;
+                        TURNING[i] = true;
+                    }
+                } else {
+                    VZ[i] = 0;
+                    Z[i] = cz;
+                }
+            }
+        }
+
+        // Move along the chosen axis; stop at the end of the track.
         if VX[i] != 0 {
             let nx = X[i] + (VX[i] >> 8);
             let nbx = world_to_block_x(nx);
@@ -447,12 +557,13 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, dim: u8) {
                     X[i] = nx;
                 } else {
                     VX[i] = 0;
-                    X[i] = bx * BLOCK + BLOCK / 2;
+                    X[i] = cx;
                 }
             } else {
                 X[i] = nx;
             }
-            Z[i] = bz * BLOCK + BLOCK / 2;
+            Z[i] = cz;
+            YAW[i] = yaw_for_dir(axis_sign(VX[i]), 0);
         } else if VZ[i] != 0 {
             let nz = Z[i] + (VZ[i] >> 8);
             let nbz = world_to_block_z(nz);
@@ -461,13 +572,15 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, dim: u8) {
                     Z[i] = nz;
                 } else {
                     VZ[i] = 0;
-                    Z[i] = bz * BLOCK + BLOCK / 2;
+                    Z[i] = cz;
                 }
             } else {
                 Z[i] = nz;
             }
-            X[i] = bx * BLOCK + BLOCK / 2;
+            X[i] = cx;
+            YAW[i] = yaw_for_dir(0, axis_sign(VZ[i]));
         }
+
         if ridden {
             player.x = X[i];
             player.y = Y[i] + 10;
