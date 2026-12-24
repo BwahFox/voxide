@@ -54,6 +54,7 @@ fn main() {
         "mode.rs",
         "inventory.rs",
         "layoutfile.rs",
+        "introdata.rs",
         "edits.rs",
         "shape.rs",
         "texdata.rs",

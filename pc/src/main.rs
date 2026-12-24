@@ -17,7 +17,7 @@ fn usage() {
         "voxide-pc {} - native PC port of VoXide Deluxe
 
 USAGE:
-  voxide-pc [--card PATH] [play]
+  voxide-pc [--card PATH] [--skip-intro] [play]
   voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N]
   voxide-pc card new PATH                 create a formatted 128 KiB PS1 card
   voxide-pc card list PATH                list files on a PS1 card image
@@ -67,6 +67,7 @@ fn main() {
     let mut auto_flat = false;
     let mut auto_sky = false;
     let mut headless = false;
+    let mut skip_intro = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -105,6 +106,7 @@ fn main() {
                     auto_load = args[i].parse().ok().map(|v: u8| v.saturating_sub(1));
                 }
             }
+            "--skip-intro" => skip_intro = true,
             "--play" => {}
             other => {
                 eprintln!("voxide-pc: unknown argument {other}");
@@ -118,7 +120,7 @@ fn main() {
         std::env::set_var("SDL_VIDEODRIVER", "dummy");
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
-    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless) {
+    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless, skip_intro) {
         eprintln!("voxide-pc: {e}");
         std::process::exit(1);
     }
@@ -134,6 +136,7 @@ fn run_game(
     auto_flat: bool,
     auto_sky: bool,
     headless: bool,
+    skip_intro: bool,
 ) -> Result<(), String> {
     let mut game = Game::new(card_path)?;
     let mut fb = Fb::new();
@@ -156,6 +159,44 @@ fn run_game(
     let mut mouse_captured = false;
     let mut text_on = false;
     let mut last = Instant::now();
+    if !headless && !skip_intro {
+        let vol = game.music.volume_pct();
+        let mut intro = voxide_pc::intro::Intro::new(&mut game.audio, vol);
+        loop {
+            let events = sdl.poll_events();
+            let mut quit = false;
+            let mut skipped = false;
+            for ev in &events {
+                match ev {
+                    Event::Quit => quit = true,
+                    Event::Key { down: true, .. } | Event::MouseButton { down: true, .. }
+                        if intro.can_skip() =>
+                    {
+                        skipped = true;
+                    }
+                    _ => {}
+                }
+            }
+            if quit {
+                game.quit = true;
+                break;
+            }
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32().min(0.1);
+            last = now;
+            if skipped || intro.update(dt, &mut game.audio) {
+                break;
+            }
+            intro.draw(&mut fb);
+            sdl.present(&fb.px);
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        intro.finish(&mut game.audio);
+        last = Instant::now();
+        if game.quit {
+            return Ok(());
+        }
+    }
     let mut frame_no = 0u32;
 
     while !game.quit && !game.exit_to_desktop {

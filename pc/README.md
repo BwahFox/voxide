@@ -86,7 +86,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
   `Enter` craft, `Shift+Enter` craft max, `C` filter recipes. PC recipes and
   creative tabs come from the shared frozen `LAYOUT0.DAT` revision.
-- `T` stop a jukebox track, `Esc` pause / back, `F3` debug overlay,
+- Boot shows the Purring Cat Studios intro (skip with any key/click after the
+  first frames, `--skip-intro` to bypass); `T` stop a jukebox track, `Esc`
+  pause / back, `F3` debug overlay,
   `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
 - World list shows mode, world type, difficulty, day, edits, dimension, health
   and version for the highlighted save, and opens on the last world used
@@ -138,10 +140,9 @@ Implemented on the PC port:
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
   and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
 
-Not included on PC: the PS1 system-area logo/license screen, the PS1 boot
-intro (Purring Cat Studios logo/audio), the PS1 demo recording/playback and
-continuous attract mode, and optical-drive audio CD playback (the jukebox lists
-the built-in soundtrack only). The inventory/chest/furnace screens follow the
+Not included on PC: the PS1 system-area logo/license screen, the PS1 demo
+recording/playback and continuous attract mode, and optical-drive audio CD
+playback (the jukebox lists the built-in soundtrack only). The inventory/chest/furnace screens follow the
 PS1 slot layout and grammar, with keyboard controls laid over the same actions
 (a shared frozen layout revision and gamepad input are still pending).
 

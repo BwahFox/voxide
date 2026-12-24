@@ -23,6 +23,10 @@ pub mod inventory {
 pub mod layoutfile {
     include!(concat!(env!("OUT_DIR"), "/layoutfile.rs"));
 }
+/// Purring Cat Studios boot intro logo texture data shared with PS1.
+pub mod introdata {
+    include!(concat!(env!("OUT_DIR"), "/introdata.rs"));
+}
 /// The PS1 edit store (per-chunk, 4,096 edits, packed card format).
 pub mod edits {
     include!(concat!(env!("OUT_DIR"), "/edits.rs"));
@@ -69,6 +73,7 @@ pub mod flame {
 }
 pub mod font;
 pub mod game;
+pub mod intro;
 pub mod layout;
 pub mod mob {
     include!(concat!(env!("OUT_DIR"), "/mob.rs"));

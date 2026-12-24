@@ -38,9 +38,10 @@ reimplementation rather than a port:
 - **Content tables**: PC now reads the shared `layoutfile.rs` format and the
   compiled-in `LAYOUT0.DAT` revision for recipes/creative tabs; per-demo
   `LAYOUT<n>.DAT` loading arrives with VXDM demo playback.
-- **PS1 features absent on PC**: Purring Cat boot intro, VXDM demo recording /
-  playback / DEMO list, continuous attract mode, title attract behavior, some
-  demo/layout compatibility rules, optical CD audio.
+- **PS1 features absent on PC**: VXDM demo recording / playback / DEMO list,
+  continuous attract mode, title attract behavior, some demo/layout
+  compatibility rules, optical CD audio. (The Purring Cat boot intro now
+  matches PS1.)
 - **Input**: keyboard/mouse only in the README; no PS1-style gamepad path or
   general stick calibration/parity behavior.
 - **Testing**: shared modules are tested, but there is no systematic
@@ -125,7 +126,7 @@ Those must not leak into shared gameplay code.
 
 ### 4. PS1 features on PC
 
-- [ ] Boot intro: Purring Cat Studios timeline/audio and skip behavior.
+- [x] Boot intro: Purring Cat Studios timeline/audio and skip behavior.
 - [ ] VXDM v2 demo playback and recording on PC using the same semantic input
       codec; PC keyboard/mouse/gamepad input maps into the same actions.
 - [ ] Card DEMOS list, CD `DEMO*.VXD` discovery/loading from the repo assets,
