@@ -6886,6 +6886,10 @@ fn portal_travel(player: &mut Player, day: u32, fb: &mut screen::Screen, font: &
         }
     };
     let here = world::dimension();
+    // Auto-protect the chunk the portal you are leaving from lives in; a
+    // chunk holding a portal is easy to reset by accident and strands the
+    // player. Triangle in RESET CHUNK still clears it.
+    let _ = unsafe { EDITS.set_protected(here, bx >> 4, bz >> 4, true) };
     let to = if here != world::DIM_OVERWORLD {
         world::DIM_OVERWORLD
     } else if sheet == VOID_PORTAL {
@@ -6999,6 +7003,11 @@ fn build_return_portal(bx: i32, by: i32, bz: i32) {
         h += 1;
     }
     world::remesh_loaded();
+    // Protect the chunk the arrival portal starts in by default. The player
+    // can still clear the flag from RESET CHUNK with Triangle.
+    let _ = unsafe {
+        EDITS.set_protected(world::dimension(), bx >> 4, bz >> 4, true)
+    };
 }
 
 /// True when portal sheet stands within a few blocks of (bx, by, bz).
