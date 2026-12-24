@@ -203,9 +203,11 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   and L1+R1 swaps hands
 - L2: use -- interact with the targeted mob or block (chest, furnace, bed,
   enchant table, door, lever), otherwise place/use the held block or item
-  (bucket, wheat, ...); sneak + L2 force-places. With the bow in hand L2 is
-  held to draw and let go to shoot. A bone on a wild wolf tames it; L2 on a
-  tamed wolf with a non-food item toggles sit/follow (meat still heals)
+  (bucket, wheat, ...); sneak + L2 force-places. With a food item in hand
+  (bread, raw/cooked meat, raw fish), hold L2 to eat it; food is never eaten
+  automatically. With the bow in hand L2 is held to draw and let go to shoot.
+  A bone on a wild wolf tames it; L2 on a tamed wolf with a non-food item
+  toggles sit/follow (meat still heals)
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
   shown at the top centre of the screen

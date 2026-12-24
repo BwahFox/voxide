@@ -250,7 +250,7 @@ const WHEAT: u8 = 25; // growing crop (planted from seeds, matures over time)
 const WHEAT_RIPE: u8 = 26; // mature crop, harvest for wheat + seeds
 const SEEDS: u8 = 27; // item: plant on dirt/grass to grow wheat
 const WHEAT_ITEM: u8 = 28; // item: harvested wheat (3 -> bread)
-const BREAD: u8 = 29; // item: food, eaten when hungry
+const BREAD: u8 = 29; // item: food, hold L2 to eat
 const BOW: u8 = 30; // item: select + L2 to fire an arrow
 const ARROW: u8 = 31; // item: ammo for the bow
 const WOOL: u8 = 32; // placeable block, dropped by sheep (needs 6-bit packing)
@@ -260,12 +260,13 @@ const WATER_BUCKET: u8 = 35; // item: filled bucket (places WATER)
 const LAVA_BUCKET: u8 = 36; // item: filled bucket (places LAVA)
 const BONE: u8 = 37; // item: dropped by skeletons; crafts into bonemeal
 const BONEMEAL: u8 = 38; // item: L2 on a crop to instantly grow it
-const FISHING_ROD: u8 = 39; // item: L2 on water to cast and catch fish (food)
+const FISHING_ROD: u8 = 39; // item: L2 on water to cast and catch RAW_FISH
 const COBBLE: u8 = 40; // placeable block: what mining stone yields; smelts back to stone
 const ENCHANT: u8 = 41; // placeable: R3 spends XP levels for a mining-efficiency boost
 const SAPLING: u8 = 42; // placeable on soil; grows into a tree (renewable wood)
-const RAW_MEAT: u8 = 43; // item: dropped by passive mobs; furnace-cooks
-const COOKED_MEAT: u8 = 44; // item: best food; smelted from raw meat
+const RAW_MEAT: u8 = 43; // item: dropped by passive mobs; furnace-cooks; hold L2 to eat
+const COOKED_MEAT: u8 = 44; // item: best food; smelted from raw meat; hold L2 to eat
+const RAW_FISH: u8 = 122; // item: caught with the fishing rod; eaten with L2
 const GUNPOWDER: u8 = 45; // item: dropped by slain sappers; crafts TNT
 const DOOR_C: u8 = 46; // placeable door; the cell carries its half, facing and swing (bstate.rs)
 /// The one-block open door of saves from before doors were doors: an id nothing
@@ -2276,7 +2277,7 @@ struct Player {
     regen_tick: i32, // sim ticks toward the next regen/starve point (Java's foodTickTimer)
     heal_frac: i32,  // saturation-boost healing not yet a whole hp, hundredths
     food: i32,       // hunger, 0..MAX_FOOD
-    food_items: i32, // raw food carried (mob drops); auto-eaten when hungry
+    food_items: i32, // legacy fish pouch field kept for save layout; unused
     exhaustion: i32, // Java's exhaustion, EXH_POINT to a point; 4 points cost a hunger point
     saturation: i32, // Java's saturation, hundredths, never above food
     /// Cached item kind of the selected hotbar stack (kept in sync by
@@ -4190,6 +4191,17 @@ fn main() {
                     }
                 }
 
+                // Eat: hold L2 while holding food (repeats while held). No
+                // automatic eating when hungry.
+                if !used && (use_pressed || use_repeat) {
+                    if let Some((food, sat)) = food_values(player.selected) {
+                        if player.food < MAX_FOOD && inv_take(player.selected) {
+                            eat(&mut player, food, sat);
+                            used = true;
+                        }
+                    }
+                }
+
                 // Place: tap L2. Seeds plant a crop on soil; everything else places
                 // the selected block, consuming one from the inventory.
                 let mut offhand_used = false;
@@ -4383,7 +4395,7 @@ fn main() {
                     if cast_t > 0 {
                         cast_t = cast_t.saturating_sub(sim_n as u16);
                         if cast_t == 0 {
-                            player.food_items += 1;
+                            inv_give(RAW_FISH, 1);
                             wear_item(&mut player, FISHING_ROD);
                             sfx::splash();
                         }
@@ -4392,12 +4404,9 @@ fn main() {
                     cast_t = 0;
                 }
 
-                // Collect loot dropped by mobs killed this frame. Passive kills
-                // yield RAW MEAT (cookable in a furnace); fishing still fills the
-                // generic food_items pouch.
                 // Loot from mobs killed this frame, dropped where they died rather
                 // than teleported into the pack. Passives yield RAW MEAT (cookable
-                // in a furnace); fishing still fills the generic food pouch.
+                // in a furnace); fishing gives a RAW FISH item.
                 let deaths = mob::death_count();
                 let mut d = 0usize;
                 while d < deaths {
@@ -7068,6 +7077,18 @@ fn apply_blast_kick(player: &mut Player) {
 /// Java's food timer), and health regen by hunger and saturation.
 /// Eat: `food` hunger points and `sat` hundredths of saturation, which never
 /// exceeds the hunger level (minecraft.wiki/w/Food#Saturation).
+/// Hunger and saturation restored by a held food item (Java's values:
+/// steak 8/12.8, bread 5/6, raw beef 3/1.8, raw fish 2/0.4).
+fn food_values(item: u8) -> Option<(i32, i32)> {
+    match item {
+        COOKED_MEAT => Some((8, 1280)),
+        BREAD => Some((5, 600)),
+        RAW_MEAT => Some((3, 180)),
+        RAW_FISH => Some((2, 40)),
+        _ => None,
+    }
+}
+
 fn eat(player: &mut Player, food: i32, sat: i32) {
     player.food = (player.food + food).min(MAX_FOOD);
     player.saturation = (player.saturation + sat).min(player.food * 100);
@@ -7214,26 +7235,6 @@ fn update_survival(player: &mut Player) {
             player.food -= 1;
         }
     }
-    // Auto-eat carried food when hungry.
-    // Auto-eat, best food first, at Java's hunger and saturation values: steak
-    // 8 and 12.8, bread 5 and 6, raw beef 3 and 1.8, raw cod 2 and 0.4
-    // (minecraft.wiki/w/Steak, Bread, Raw Beef, Raw Cod).
-    if player.food <= MAX_FOOD - 8 && inv_count(COOKED_MEAT) > 0 {
-        let _ = inv_take(COOKED_MEAT);
-        eat(player, 8, 1280);
-    } else if player.food <= MAX_FOOD - 5 && inv_count(BREAD) > 0 {
-        let _ = inv_take(BREAD);
-        eat(player, 5, 600);
-    } else if player.food <= MAX_FOOD - 3 && inv_count(RAW_MEAT) > 0 {
-        // Raw meat is the last resort; cook it for double the value.
-        let _ = inv_take(RAW_MEAT);
-        eat(player, 3, 180);
-    } else if player.food <= MAX_FOOD - 2 && player.food_items > 0 {
-        // Fish from the rod, eaten raw: Java's raw cod.
-        eat(player, 2, 40);
-        player.food_items -= 1;
-    }
-
     // Regeneration potion heals regardless of food or recent damage, which is
     // the whole point of carrying one into a fight.
     if player.eff_regen > 0
@@ -12934,6 +12935,7 @@ fn icon_tile(item: u8) -> u8 {
         RAW_MEAT => tex::T_I_RAW_MEAT,
         COOKED_MEAT => tex::T_I_STEAK,
         BREAD => tex::T_I_BREAD,
+        RAW_FISH => tex::T_I_RAW_MEAT,
         SEEDS => tex::T_I_SEEDS,
         BOW => tex::T_I_BOW,
         BUCKET => tex::T_I_BUCKET,
@@ -15310,6 +15312,7 @@ fn block_name(block: u8) -> &'static str {
         SAPLING => "SAPLING",
         RAW_MEAT => "RAW MEAT",
         COOKED_MEAT => "STEAK",
+        RAW_FISH => "RAW FISH",
         GUNPOWDER => "POWDER",
         DOOR_C => "DOOR",
         RSTORCH => "RSTORCH",
