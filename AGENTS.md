@@ -16,6 +16,11 @@ changes, then read the document that owns the area you are changing.
 - **`LIMITS.md`** — PS1 fixed limits (no allocator, static tables, edit store,
   light, etc.). Read before adding state to the PS1 build.
 - **`AUDIT.md`** — Java-parity tuning rules and deliberate PS1 deviations.
+- **`docs/1.0-ROADMAP.md`** — 1.0 scope, Alpha 1.1.2_01 target, polish and
+  release checklist.
+- **`docs/SLOT-INVENTORY.md`** — proposed Minecraft-style slot inventory and
+  VOXS v25 migration plan.
+- **`docs/PC-PARITY.md`** — plan for the PC port to match PS1 1:1.
 - **`docs/QUIT-TO-TITLE.md`** — every piece of state that must reset between
   worlds/sessions.
 - **`NOTES.md`** — maintainer history and abandoned experiments (do not revive
