@@ -200,8 +200,10 @@ impl Game {
             settings = loaded;
         } else {
             // Fresh card / no settings record: UI safe area defaults to 90%
-            // (level 1), matching the PS1 default.
+            // (level 1) and both stick deadzones default to 60, matching PS1.
             settings.game_bytes[0] = 1;
+            settings.move_deadzone = 60;
+            settings.look_deadzone = 60;
         }
         if settings.game_bytes[2] > 1 {
             settings.game_bytes[2] = 0;
