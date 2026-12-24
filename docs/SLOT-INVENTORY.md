@@ -221,8 +221,11 @@ Minecraft-like fallback behavior:
 ## Save format v25 and migration
 
 Bump `VOXS` layout to v25; keep all old versions 1..24 readable (except
-unreleased 14/15 as before). Change `game/src/save.rs` and `pc/src/save.rs`
-together; card filenames/titles/settings stay compatible.
+unreleased 14/15 as before) and convert them into the v25 model on load. New
+builds must read and migrate old saves; old builds do **not** need to read new
+v25 saves (one-version-apart forward incompatibility is expected and fine).
+Change `game/src/save.rs` and `pc/src/save.rs` together; card filenames/titles/
+settings stay compatible.
 
 v25 payload:
 
