@@ -18,7 +18,7 @@ const GRID_X: i16 = HOTBAR_X0;
 const GRID_Y: i16 = 53;
 const HOT_ROW: usize = 3; // storage page: row 0..2 main, row 3 hotbar
 
-/// Where the hand's stack came from, so CIRCLE can put it back.
+/// Where the hand's stack came from (CIRCLE drops the carried stack).
 #[derive(Copy, Clone)]
 enum Src {
     None,
@@ -142,6 +142,28 @@ fn prompt_line(font: &FontAtlas, text: &str) {
     ui_text(font, 16, 194, text, GREY);
 }
 
+#[inline(never)]
+#[optimize(size)]
+fn slot_prompt(font: &FontAtlas) {
+    let text = if unsafe { CARRY.is_empty() } {
+        "X TAKE  [] HALF  /\\ QUICK  O BACK"
+    } else {
+        "X TAKE  [] HALF  /\\ QUICK  O DROP"
+    };
+    prompt_line(font, text);
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn catalogue_prompt(font: &FontAtlas) {
+    let text = if unsafe { CARRY.is_empty() } {
+        "X TAKE  /\\ ADD  O BACK"
+    } else {
+        "X TAKE  /\\ ADD  O DROP"
+    };
+    prompt_line(font, text);
+}
+
 // -- carry helpers ------------------------------------------------------------------
 
 #[inline(never)]
@@ -232,6 +254,28 @@ fn clear_carry() {
     unsafe {
         CARRY = ItemStack::EMPTY;
         CARRY_FROM = Src::None;
+    }
+}
+
+/// Drop the carried stack into the world in front of the player. If the drop
+/// pool is full, put it back so it is not lost.
+#[inline(never)]
+#[optimize(size)]
+fn drop_carry(player: &Player) -> bool {
+    let st = unsafe { CARRY };
+    if st.is_empty() {
+        return false;
+    }
+    let seed = st.item as u32
+        ^ ((st.count as u32) << 8)
+        ^ ((st.durability as u32) << 16);
+    if crate::spawn_player_drop(player, st, seed) {
+        clear_carry();
+        crate::mark_world_dirty();
+        true
+    } else {
+        let _ = return_carry();
+        false
     }
 }
 
@@ -446,11 +490,11 @@ pub fn container_open(idx: usize) {
 
 #[inline(never)]
 #[optimize(size)]
-pub fn put_back(menu: u8) -> bool {
+pub fn circle_held(menu: u8, player: &Player) -> bool {
     if !(menu == 2 || menu == 3) || unsafe { CARRY.is_empty() } {
         return false;
     }
-    let _ = return_carry();
+    let _ = drop_carry(player);
     sfx::blip();
     true
 }
@@ -693,7 +737,7 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
     unsafe {
         if pressed(button::CIRCLE) {
             if !CARRY.is_empty() {
-                let _ = return_carry();
+                let _ = drop_carry(player);
                 sfx::blip();
                 return false;
             }
@@ -779,11 +823,13 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                 if max > 0 {
                     let st = ItemStack::new(item, max);
                     let left = unsafe { STOCK.add_stack(st) };
-                    if left.is_empty() {
-                        sfx::blip();
-                    } else {
-                        sfx::blip();
+                    if !left.is_empty() {
+                        let seed = left.item as u32
+                            ^ ((left.count as u32) << 8)
+                            ^ ((left.durability as u32) << 16);
+                        crate::spawn_player_drop(player, left, seed);
                     }
+                    sfx::blip();
                 }
             }
             return false;
@@ -804,11 +850,8 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                 triangle_storage(i);
             }
             Src::Armor(i) => {
-                if equip::take_off(player, i).is_err() {
-                    sfx::blip();
-                } else {
-                    sfx::blip();
-                }
+                let _ = equip::take_off(player, i);
+                sfx::blip();
             }
             Src::Offhand => unsafe {
                 let st = STOCK.offhand;
@@ -917,15 +960,14 @@ fn furnace_quick_out() {
             return;
         }
         let left = inv_give_drop(item, n, 0);
-        if left == 0 {
-            crate::furnace_took(OPEN_IDX, item, n.min(64));
-            FURN_OUT[OPEN_IDX] = AIR;
-            FURN_OUT_N[OPEN_IDX] = 0;
-            crate::mark_world_dirty();
-            sfx::blip();
-        } else {
-            FURN_OUT_N[OPEN_IDX] = left;
+        if left > 0 {
+            crate::drop_overflow_item(item, left, 0);
         }
+        crate::furnace_took(OPEN_IDX, item, n.min(64));
+        FURN_OUT[OPEN_IDX] = AIR;
+        FURN_OUT_N[OPEN_IDX] = 0;
+        crate::mark_world_dirty();
+        sfx::blip();
     }
 }
 
@@ -1079,7 +1121,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
             }
             cy += 1;
         }
-        prompt_line(font, "X TAKE  [] HALF  /\\ QUICK  O BACK");
+        slot_prompt(font);
     } else if page == 1 {
         ui_text(font, GRID_X, 40, "PLAYER", MC_INK);
         // armor + offhand + grid + output
@@ -1139,7 +1181,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
         ui_text(font, GRID_X + 65, 116, "DEF", LABEL);
         ui_text(font, GRID_X + 65 + 28, 116, number(pts as u16, &mut nb), LABEL);
         ui_text(font, GRID_X + 65, 128, "2X2 CRAFT", LABEL);
-        prompt_line(font, "X TAKE  [] HALF  /\\ QUICK  O BACK");
+        slot_prompt(font);
     } else {
         let tab = page as usize - 2;
         ui_text(font, GRID_X, 40, crate::layout::tab_name(tab), MC_INK);
@@ -1169,7 +1211,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
             }
             cy += 1;
         }
-        prompt_line(font, "X TAKE  /\\ ADD  O BACK");
+        catalogue_prompt(font);
     }
     // carried hand drawn near cursor? drawn at slot; okay
     if unsafe { CARRY.is_empty() } {
@@ -1209,7 +1251,7 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, _player: &Player) {
         }
         cy += 1;
     }
-    prompt_line(font, "X TAKE  [] HALF  /\\ QUICK  O BACK");
+    slot_prompt(font);
 }
 
 #[inline(never)]
@@ -1253,5 +1295,5 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
     if w > 0 {
         rect(GRID_X + 3 * SLOT + 2, TOP_Y + 6, w, 3, 240, 160, 50);
     }
-    prompt_line(font, "X TAKE  [] HALF  /\\ QUICK  O BACK");
+    slot_prompt(font);
 }

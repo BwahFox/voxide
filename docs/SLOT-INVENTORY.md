@@ -173,7 +173,9 @@ Minecraft-like fallback behavior:
 - Off-hand placement consumes from the off-hand stack and uses the existing
   placement/refusal rules.
 - L1+R1 swaps the selected main-hand stack with the off-hand stack.
-- Death keeps inventory/armor/off-hand as today unless deliberately changed.
+- Death keeps inventory/off-hand as today; worn armor is taken off into the
+  pack, and any armor piece that is no longer worn because the pack is full is
+  dropped at the death spot instead of staying equipped.
 - Decide and test whether shields/other off-hand items exist (likely not in
   Alpha/Deluxe; fallback primarily for torches/blocks and generic usable
   items).

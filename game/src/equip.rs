@@ -139,28 +139,45 @@ pub fn wear(p: &mut Player, kind: u8) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Take the piece in `slot` off, back into the inventory.
+/// Take the piece in `slot` off, back into the inventory; if the pack is full,
+/// drop the piece on the ground rather than losing it or leaving it worn.
 #[optimize(size)]
-pub fn take_off(_p: &mut Player, slot: usize) -> Result<(), &'static str> {
+pub fn take_off(p: &mut Player, slot: usize) -> Result<(), &'static str> {
     let st = unsafe { STOCK.armor[slot] };
     if st.is_empty() {
         return Ok(());
     }
     let left = unsafe { STOCK.add_stack(st) };
     if !left.is_empty() {
-        return Err("INVENTORY FULL");
+        let seed = st.item as u32
+            ^ ((slot as u32) << 8)
+            ^ ((st.durability as u32) << 16);
+        if !crate::spawn_player_drop(p, left, seed) {
+            return Err("INVENTORY FULL");
+        }
     }
     unsafe { STOCK.armor[slot] = inventory::ItemStack::EMPTY };
     Ok(())
 }
 
 /// Everything worn goes back to the inventory (a death keeps the inventory).
+/// If the pack is full, the piece can no longer stay worn: drop it at the
+/// player's feet rather than leaving it equipped through respawn.
 #[optimize(size)]
 pub fn take_all_off(p: &mut Player) {
     let mut s = 0;
+    let mut changed = false;
     while s < 4 {
-        let _ = take_off(p, s);
+        if !unsafe { STOCK.armor[s] }.is_empty() {
+            let _ = take_off(p, s);
+            if unsafe { STOCK.armor[s] }.is_empty() {
+                changed = true;
+            }
+        }
         s += 1;
+    }
+    if changed {
+        crate::mark_world_dirty();
     }
 }
 

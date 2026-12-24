@@ -2875,7 +2875,7 @@ fn craft(i: usize, player: &mut Player) {
         };
         let tier = r.out_qty as u8;
         let item = inventory::tool_item(class, tier);
-        let _ = unsafe { STOCK.add_stack(inventory::ItemStack::new(item, 1)) };
+        inv_give(item, 1);
         unsafe {
             EQUIP_MSG = match r.out {
                 CRAFT_AXE => "AXE CRAFTED",
@@ -3388,7 +3388,7 @@ fn main() {
                             0
                         };
                     }
-                } else if pad.pressed_since(previous, button::CIRCLE) && !inv::put_back(menu) {
+                } else if pad.pressed_since(previous, button::CIRCLE) && !inv::circle_held(menu, &player) {
                     if menu == MENU_CHEAT {
                         // Back on GAMEPLAY, where CHEATS was opened.
                         menu = MENU_OPTIONS;
@@ -9969,6 +9969,87 @@ pub(crate) fn push_drops_up(bx: i32, by: i32, bz: i32) {
     }
 }
 
+/// Spawn one dropped item entity at a world point with an explicit velocity.
+/// Returns false only if the drop pool is full.
+pub(crate) fn spawn_stack_drop(
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    drop: inventory::ItemStack,
+    seed: u32,
+    vx: i32,
+    vy: i32,
+    vz: i32,
+) -> bool {
+    if drop.is_empty() {
+        return false;
+    }
+    let spawned = give_drop(wx, wy, wz, drop.item, seed);
+    if spawned >= MAX_DROPS {
+        return false;
+    }
+    unsafe {
+        DROP_N[spawned] = drop.count as u16;
+        DROP_DUR[spawned] = drop.durability;
+        DROP_VX[spawned] = vx;
+        DROP_VY[spawned] = vy;
+        DROP_VZ[spawned] = vz;
+    }
+    true
+}
+
+/// Spawn a whole stack as a dropped item entity in front of the player. Used
+/// by inventory/container screens when CIRCLE is pressed with a carried stack.
+pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, seed: u32) -> bool {
+    let sy = sincos::sin_q12(player.yaw) as i32;
+    let cy = sincos::cos_q12(player.yaw) as i32;
+    let wx = player.x + ((sy * 24) >> 12);
+    let wz = player.z + ((cy * 24) >> 12);
+    let wy = player.y + EYE_HEIGHT - 8;
+    spawn_stack_drop(
+        wx,
+        wy,
+        wz,
+        drop,
+        seed,
+        (sy * 40) >> 12,
+        18,
+        (cy * 40) >> 12,
+    )
+}
+
+/// Drop overflow from a full player inventory on the ground at the player's
+/// current position (split into normal max-size stacks).
+pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
+    let item = normalize_item(item);
+    if item == AIR || !inventory::is_valid_item(item) || n == 0 {
+        return;
+    }
+    let max = inventory::item_max_stack(item) as u16;
+    if max == 0 {
+        return;
+    }
+    let (px, py, pz) = unsafe { tnt::PLAYER_POS };
+    let mut left = n;
+    let mut seed = item as u32
+        ^ ((n as u32) << 8)
+        ^ ((durability as u32) << 16);
+    while left > 0 {
+        let take = if left > max { max } else { left } as u8;
+        let st = if durability > 0 {
+            inventory::ItemStack::with_durability(item, take, durability)
+        } else {
+            inventory::ItemStack::new(item, take)
+        };
+        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0) {
+            break;
+        }
+        left -= take as u16;
+        seed = seed.wrapping_add(37);
+    }
+    mark_world_dirty();
+}
+
 /// SELECT: toss one of the held stack forward as a drop. Creative keeps the
 /// stack; survival spends one and clears the slot when that was the last.
 #[inline(never)]
@@ -15298,8 +15379,8 @@ pub(crate) fn has_tool(class: u8) -> bool {
 }
 
 /// Central inventory gain: every acquisition adds real stacks, filling
-/// matching stacks then empty hotbar/storage slots. Overflow is dropped for
-/// now (callers that can drop at a position use give_drop directly).
+/// matching stacks then empty hotbar/storage slots. Anything that does not fit
+/// in a full pack is dropped on the ground at the player instead of vanishing.
 fn inv_give(item: u8, n: u16) {
     if n == 0 {
         return;
@@ -15322,6 +15403,9 @@ fn inv_give(item: u8, n: u16) {
         if !rem.is_empty() || placed == 0 {
             break;
         }
+    }
+    if left > 0 {
+        drop_overflow_item(item, left, 0);
     }
     mark_world_dirty();
 }
@@ -15495,7 +15579,8 @@ fn chest_register_in(x: i32, y: i32, z: i32, d: u8) {
     }
 }
 
-/// Remove a chest, spilling its contents back into the player inventory.
+/// Remove a chest, spilling its contents into the player inventory; overflow
+/// from a full pack drops at the chest's position.
 fn chest_remove(x: i32, y: i32, z: i32) {
     if let Some(i) = chest_find(x, y, z) {
         let mut k = 0;
@@ -15504,7 +15589,19 @@ fn chest_remove(x: i32, y: i32, z: i32) {
                 let st = CHEST_INV[i][k];
                 if !st.is_empty() {
                     let left = STOCK.add_stack(st);
-                    CHEST_INV[i][k] = left;
+                    CHEST_INV[i][k] = inventory::ItemStack::EMPTY;
+                    if !left.is_empty() {
+                        spawn_stack_drop(
+                            block_to_world_x(x) + BLOCK / 2,
+                            y * BLOCK + BLOCK / 4,
+                            block_to_world_z(z) + BLOCK / 2,
+                            left,
+                            (x ^ y ^ z) as u32 ^ k as u32,
+                            0,
+                            12,
+                            0,
+                        );
+                    }
                 }
             }
             k += 1;
