@@ -49,7 +49,10 @@ Implementation notes (0.9.0):
   DemoSave/DemoCD` provide the loading text. The title's fifth button
   (`ATTRACT MODE`) starts continuous playback: a natural demo end resets the
   session and loads the next demo from the same pool directly, skipping the
-  title until real pad input (or a load/disc failure) returns to it.
+  title until real pad input (or a load/disc failure) returns to it. Real-pad
+  cancel uses buttons and stick axes measured from the pad's resting centre
+  captured at demo start, with a 60-count deadzone (the top gameplay setting),
+  so a worn/off-centre DualShock at rest does not cancel playback.
 - Session cheats that are not in the VOXS snapshot (GOD MODE, HIDE HUD and
   player flight) are captured in the VXDM header flags when a recording
   starts, restarted at the clean reload and applied on both card and CD
@@ -760,8 +763,10 @@ naturally (not on real pad input), the gameplay loop calls `reset_session`,
 picks the next demo with `pick_title_attract` (which excludes the just-played
 entry when another exists) and loads it directly behind its normal loading
 screen, so there is no title screen between demos. Any real controller input
-still exits immediately to the title; load/disc failures set the normal title
-notice and return there. Title-song-end attract remains the one-demo trigger.
+still exits immediately to the title (buttons or stick movement more than 60
+counts from the resting centre captured when that demo starts, so an off-centre
+DualShock at rest is ignored); load/disc failures set the normal title notice
+and return there. Title-song-end attract remains the one-demo trigger.
 
 ### Title-song-end hook
 

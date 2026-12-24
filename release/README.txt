@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.9.0
+VoXide Deluxe (PSX)  -  v0.9.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,15 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001.
 
-New in v0.9.0:
+New in v0.9.1:
+- PS1 demo/attract playback calibrates the DualShock's resting stick centre
+  at each demo start and uses a 60-count stick-cancel deadzone, so an
+  off-centre or worn pad at rest no longer cancels demos; buttons and
+  deliberate stick pushes still exit immediately.
+- Boot-only intro helpers are size-optimised so receipt builds fit the boot
+  overlay region.
+
+Includes the v0.9.0 release:
 - Demo recording and playback: Start > RECORD DEMO records a deterministic
   input replay with a 1..4 memory-card block budget, saves one hidden
   BESLES-00000VXDEMO01..99 file with a pruned VOXS snapshot, and plays from
@@ -45,7 +53,7 @@ New in v0.9.0:
 - Colored wool: all 16 wool colors are placeable, appear in the BLOCKS inventory tab and creative catalogue, and can be dyed at a crafting table from one white wool plus a colored material (see the changelog/docs for the recipe list). The 15 colored kinds reuse the wool tile with per-color CLUT rows, so the 128-tile atlas and save format are unchanged.
 - Normal creative play keeps the classic virtual catalogue; switching to creative from the cheats menu no longer fills the inventory with 64 of everything. Only creative demo recordings materialise the catalogue into their snapshot and mark VOXS flag bit 5, so existing demos stay stable while normal saves remain virtual.
 - Placing a block over a dropped item pushes the drop up onto the placed block's surface instead of burying it; doors and beds check both cells they place.
-- PS1 size pass: release opt-level 2; shipping link has 13,992 B free RAM.
+- PS1 size pass: release opt-level 2; shipping link has 14,376 B free RAM.
 
 Includes the v0.8.1 additions:
 - Fixed the loading screen backdrop fading to white (or black) on real
