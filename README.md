@@ -96,8 +96,10 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   marked). Triangle toggles the chunk's protection flag (`[P]`): protected
   chunks are skipped when marking and resetting, so a valued build cannot be
   erased by accident, and the flag is saved on the memory card until Triangle
-  clears it. The chosen chunks' edits, chests and furnaces are cleared and the
-  world reloads once, keeping edits in every other chunk.
+  clears it. Chunks holding a portal you travel through or arrive in are
+  protected automatically; Triangle can clear that flag like any other. The
+  chosen chunks' edits, chests and furnaces are cleared and the world reloads
+  once, keeping edits in every other chunk.
 - When a chunk is generated again, any saved edit that matches the generated
   terrain is dropped automatically, so undoing a change back to the natural
   block does not leave an edit behind once the chunk reloads.
