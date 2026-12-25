@@ -596,6 +596,26 @@ impl Fb {
         );
     }
 
+    /// Arbitrary world-space textured quad on an axis-aligned mob face.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_tile_quad(
+        &mut self,
+        cache: &TileCache,
+        tile: u8,
+        corners: [(f32, f32, f32); 4],
+        uvs: [(f32, f32); 4],
+        cam: &Camera,
+        basis: &[(f32, f32, f32); 3],
+        center: (f32, f32, f32),
+        normal: (f32, f32, f32),
+        fl: &FrameLight,
+        shade: f32,
+    ) {
+        self.emit_quad(
+            cache, tile, corners, uvs, cam, basis, center, normal, &[], 1.0, shade, 1.0, fl,
+        );
+    }
+
     fn emit_box(
         &mut self,
         cache: &TileCache,
@@ -971,7 +991,7 @@ pub fn render_entities(
             mob_color(m.kind)
         };
         let legc = mob_scale(base, 72, 100);
-        draw_mob_model(fb, cam, &basis, &fl, m, hw, h, base, legc, m.hurt);
+        draw_mob_model(fb, cache, cam, &basis, &fl, m, hw, h, base, legc, m.hurt);
     }
 
     // Arrows (thin dark boxes along the flight direction).
@@ -1155,8 +1175,75 @@ fn draw_dragon_model(
 }
 
 #[allow(clippy::too_many_arguments)]
+
+fn mob_face_tile(kind: u8) -> u8 {
+    use crate::mob;
+    match kind {
+        mob::PIG => tex::T_FACE_PIG,
+        mob::COW => tex::T_FACE_COW,
+        mob::SHEEP => tex::T_FACE_SHEEP,
+        mob::CHICKEN => tex::T_FACE_CHICKEN,
+        mob::ZOMBIE => tex::T_FACE_ZOMBIE,
+        mob::SKELETON => tex::T_FACE_SKELETON,
+        mob::SAPPER => tex::T_FACE_SAPPER,
+        mob::WRAITH => tex::T_FACE_WRAITH,
+        mob::EMBER => tex::T_FACE_EMBER,
+        mob::WAILER => tex::T_FACE_WAILER,
+        mob::CHARRED_SK => tex::T_FACE_CHARRED,
+        mob::VILLAGER => tex::T_FACE_VILLAGER,
+        mob::WOLF => tex::T_FACE_WOLF,
+        _ => tex::T_FACE_SPIDER,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mob_face_quad(
+    fb: &mut Fb,
+    cache: &TileCache,
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    fl: &FrameLight,
+    kind: u8,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    fx: f32,
+    fz: f32,
+    half_w: f32,
+    half_h: f32,
+    hurt: bool,
+) {
+    if hurt {
+        return;
+    }
+    let off = 0.006;
+    let center = (cx + fx * off, cy, cz + fz * off);
+    let right = (fz, 0.0, -fx);
+    let up = (0.0, 1.0, 0.0);
+    let p = |sr: f32, su: f32| {
+        (
+            center.0 + right.0 * half_w * sr + up.0 * half_h * su,
+            center.1 + right.1 * half_w * sr + up.1 * half_h * su,
+            center.2 + right.2 * half_w * sr + up.2 * half_h * su,
+        )
+    };
+    fb.emit_tile_quad(
+        cache,
+        mob_face_tile(kind),
+        [p(-1.0, 1.0), p(1.0, 1.0), p(1.0, -1.0), p(-1.0, -1.0)],
+        [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+        cam,
+        basis,
+        center,
+        (fx, 0.0, fz),
+        fl,
+        0.96,
+    );
+}
+
 fn draw_mob_model(
     fb: &mut Fb,
+    cache: &TileCache,
     cam: &Camera,
     basis: &[(f32, f32, f32); 3],
     fl: &FrameLight,
@@ -1219,6 +1306,7 @@ fn draw_mob_model(
         }
         let hh = hw * 0.75;
         mob_box(fb, cam, basis, fl, x - hh, body_y1, z - hh, x + hh, y + h, z + hh, base, 1.0, hurt);
+        mob_face_quad(fb, cache, cam, basis, fl, m.kind, x + fx * hh, (body_y1 + y + h) * 0.5, z + fz * hh, fx, fz, hh * 0.92, (y + h - body_y1) * 0.46, hurt);
         // Eyes/mouth accent on the front of the head for readable facing.
         let (ex, ez) = (fx * hh, fz * hh);
         if m.kind == crate::mob::WRAITH {
@@ -1247,6 +1335,7 @@ fn draw_mob_model(
         let (hx, hz) = (fx * (long_x + hh * 0.8), fz * (long_z + hh * 0.8));
         let hy0 = body_y1 - h * 0.25;
         mob_box(fb, cam, basis, fl, x + hx - hh, hy0, z + hz - hh, x + hx + hh, hy0 + h * 0.42, z + hz + hh, base, 1.0, hurt);
+        mob_face_quad(fb, cache, cam, basis, fl, m.kind, x + hx + fx * hh, hy0 + h * 0.21, z + hz + fz * hh, fx, fz, hh * 0.85, h * 0.19, hurt);
         let (bx, bz) = (fx * (long_x + hh * 1.7), fz * (long_z + hh * 1.7));
         mob_box(fb, cam, basis, fl, x + bx - hh * 0.3, hy0 + h * 0.12, z + bz - hh * 0.3, x + bx + hh * 0.3, hy0 + h * 0.28, z + bz + hh * 0.3, (230, 180, 40), 1.0, false);
         // Red wattle under the beak.
@@ -1262,6 +1351,7 @@ fn draw_mob_model(
         mob_box(fb, cam, basis, fl, x + ax - bx, y + h * 0.18, z + az - bz, x + ax + bx, y + h * low, z + az + bz, body, 1.0, hurt);
         let (hx, hz) = (fx * hw * 0.5, fz * hw * 0.5);
         mob_box(fb, cam, basis, fl, x + hx - bx * 0.75, y + h * 0.14, z + hz - bz * 0.75, x + hx + bx * 0.75, y + h * (low - 0.08), z + hz + bz * 0.75, dark, 1.0, hurt);
+        mob_face_quad(fb, cache, cam, basis, fl, m.kind, x + hx + fx * bx * 0.75, y + h * (0.14 + low - 0.08) * 0.5, z + hz + fz * bz * 0.75, fx, fz, bx * 0.66, h * (low - 0.22) * 0.45, hurt);
         let legc_sp = (30, 26, 30);
         for side in [-1.0f32, 1.0] {
             for k in 0..4 {
@@ -1291,6 +1381,7 @@ fn draw_mob_model(
         let hh = hw * 0.45;
         let (hx, hz) = (fx * (hw * 1.0), fz * (hw * 1.0));
         mob_box(fb, cam, basis, fl, x + hx - hh, y + h * 0.40 + bob, z + hz - hh, x + hx + hh, y + h * 0.86 + bob, z + hz + hh, body, 1.0, hurt);
+        mob_face_quad(fb, cache, cam, basis, fl, m.kind, x + hx + fx * hh, y + h * 0.63 + bob, z + hz + fz * hh, fx, fz, hh * 0.86, h * 0.19, hurt);
     } else {
         // Quadruped (pig, cow, sheep, wolf).
         let leg_h = h * 2.0 / 5.0;
@@ -1323,6 +1414,7 @@ fn draw_mob_model(
         let hy0 = body_y1 - h * 2.0 / 5.0;
         let (hx, hz) = (fx * (long_x + hh), fz * (long_z + hh));
         mob_box(fb, cam, basis, fl, x + hx - hh, hy0, z + hz - hh, x + hx + hh, hy0 + h * 2.0 / 5.0, z + hz + hh, base, 1.0, hurt);
+        mob_face_quad(fb, cache, cam, basis, fl, m.kind, x + hx + fx * hh, hy0 + h * 0.20, z + hz + fz * hh, fx, fz, hh * 0.90, h * 0.18, hurt);
         // Snout / muzzle in front of the head.
         let (mxp, mzp) = (fx * (long_x + hh * 2.0), fz * (long_z + hh * 2.0));
         let snout = mob_scale(base, 82, 100);

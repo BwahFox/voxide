@@ -30,10 +30,10 @@ These are the concrete reasons PC still feels like a half-baked
 reimplementation rather than a port:
 
 - **Rendering**: PC now draws species-specific multi-box mob silhouettes
-  with gait, shadows and hurt/priming/charged flashes, and dropped items as
-  textured bobbing/spinning sprite quads; mobs are still flat-coloured rather
-  than PS1's face/body-textured models with distance LOD, and particles are
-  simpler on PC.
+  with gait, shadows, hurt/priming/charged flashes and textured PS1 face tiles
+  on mob heads, plus textured bobbing/spinning drop sprites; mob bodies are
+  still flat-coloured rather than PS1's body-hide texture and distance LOD, and
+  particles are simpler on PC.
 - **UI**: PC uses the PS1-style slot inventory/chest/furnace screens and
   held-item grammar and reads the shared compiled-in `LAYOUT1.DAT` revision for
   recipes/creative tabs; the full screen-geometry/prompt pass and mouse/keyboard
@@ -126,8 +126,8 @@ Those must not leak into shared gameplay code.
 ### 3. Entity and world presentation parity
 
 - [ ] Both platforms draw the same species-specific mob models with textured
-      faces/bodies; shapes, proportions, gait, hurt/priming/charged flashes and
-      shadows already match.
+      bodies/LOD; shapes, proportions, head face textures, gait,
+      hurt/priming/charged flashes and shadows already match.
 - [x] Dropped items render as textured bobbing/spinning sprites on PC.
 - [ ] Held items, arrows, particles, sky/sun/moon/clouds, lighting/fog and
       weather effects share descriptors and match visually at 320x240.
@@ -179,7 +179,7 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 | Vehicle/rails | flat + sloped (v26 tail) | flat + sloped (v26 tail) | shared rail states + PC vehicle tests | boats, minecarts, auto-shaping, gravity, cornering |
 | Fluid/fire/TNT/redstone/weather | working | working | shared/shims | add state compare |
 | UI screens | PS1 layout | compact PC UI | shared specs | full pass needed |
-| Mobs/entity rendering | textured cuboids + LOD | species box silhouettes + gait/shadows; textured drops | shared mob rules; model pass pending | mob faces/bodies still needed on PC |
+| Mobs/entity rendering | textured cuboids + LOD | species box silhouettes + gait/shadows; textured faces + drops | shared mob rules; model pass pending | mob body texture/LOD still needed on PC |
 | Audio/music/jukebox | disc/XA + CD | decoded XA + mixer | shared plan/data | no audio-CD swap |
 | Boot intro | Purring Cat | missing | shared intro assets | add |
 | Demos/attract | VXDM + CD/card | missing | demo format + layout revisions | add + cross-play (next major parity item) |
