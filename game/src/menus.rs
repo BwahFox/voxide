@@ -138,6 +138,11 @@ pub fn page_id() -> u32 {
     unsafe { PAGE as u32 }
 }
 
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn agent_state() -> (u32, u32) {
+    unsafe { (PAGE as u32, CUR[PAGE as usize] as u32) }
+}
+
 pub fn cheat_cursor() -> usize {
     unsafe { CHEAT_CUR as usize }
 }
@@ -201,15 +206,78 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
         // In particular, Up from Back to Game wraps to Save and Quit.
         return None;
     }
+    #[cfg(not(target_arch = "mips"))]
+    let mut mouse_cross = false;
+    #[cfg(not(target_arch = "mips"))]
+    let mut mouse_dir = 0i32;
+    #[cfg(not(target_arch = "mips"))]
+    {
+        let ui = crate::ui_mouse();
+        if let Some((mx, my)) = ui.logical() {
+            let mut air = 0i16;
+            let mut found = None;
+            let mut j = 0;
+            while j < rows.len() {
+                if rows[j].gap {
+                    air = 8;
+                }
+                let y = MENU_ROWS_Y + (j * MENU_ROW_H) as i16 + air;
+                let by = y - 3;
+                if mx >= MENU_BTN_X
+                    && mx < MENU_BTN_X + MENU_BTN_W
+                    && my >= by
+                    && my < by + MENU_BTN_H
+                {
+                    found = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(j) = found {
+                if (ui.moved || ui.left || ui.right) && cur != j {
+                    cur = j;
+                    unsafe { CUR[page as usize] = cur as u8 };
+                    clear_msg();
+                    sfx::blip();
+                }
+                if ui.left {
+                    let toggle = match rows[cur].kind {
+                        Kind::Set(i) => matches!(
+                            i,
+                            tree::S_INVERT_Y
+                                | tree::S_BOBBING
+                                | tree::S_COORDS
+                                | tree::S_SPRINT_TOGGLE
+                                | tree::S_SNEAK_TOGGLE
+                        ),
+                        Kind::Tutorial | Kind::Difficulty => true,
+                        _ => false,
+                    };
+                    if toggle || !matches!(rows[cur].kind, Kind::Set(_)) {
+                        mouse_cross = true;
+                    } else {
+                        mouse_dir = 1;
+                    }
+                }
+            }
+        }
+    }
     let kind = rows[cur].kind;
-    let dir = if pad.pressed_since(prev, button::LEFT) {
+    let pad_dir = if pad.pressed_since(prev, button::LEFT) {
         -1
     } else if pad.pressed_since(prev, button::RIGHT) {
         1
     } else {
         0
     };
+    #[cfg(not(target_arch = "mips"))]
+    let dir = if pad_dir != 0 { pad_dir } else { mouse_dir };
+    #[cfg(target_arch = "mips")]
+    let dir = pad_dir;
     // A direction and Cross in the same poll must not toggle twice.
+    #[cfg(not(target_arch = "mips"))]
+    let cross = pad.pressed_since(prev, button::CROSS) || mouse_cross;
+    #[cfg(target_arch = "mips")]
     let cross = pad.pressed_since(prev, button::CROSS);
     let locked_change = match kind {
         Kind::Set(i) => {

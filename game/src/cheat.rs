@@ -175,6 +175,52 @@ fn mark(msg: &'static str) {
     unsafe { MSG = msg };
 }
 
+/// PC mouse hover/click over the eight visible cheat rows. Returns the
+/// updated selection and whether a row was clicked (the caller injects CROSS).
+#[cfg(not(target_arch = "mips"))]
+pub fn mouse_hover(sel: usize) -> (usize, bool) {
+    let ui = crate::ui_mouse();
+    let n = ROWS.len();
+    let vis = 8;
+    let start = list_window(n, vis, sel);
+    let mut new_sel = sel;
+    let mut click = false;
+    if let Some((mx, my)) = ui.logical() {
+        let mut hovered = None;
+        let mut j = 0usize;
+        while j < vis && start + j < n {
+            let y = MENU_ROWS_Y + j as i16 * MENU_ROW_H as i16;
+            let by = y - 3;
+            if mx >= MENU_BTN_X
+                && mx < MENU_BTN_X + MENU_BTN_W
+                && my >= by
+                && my < by + MENU_BTN_H
+            {
+                hovered = Some(start + j);
+                break;
+            }
+            j += 1;
+        }
+        if let Some(i) = hovered {
+            if (ui.moved || ui.left || ui.right) && new_sel != i {
+                new_sel = i;
+                if ui.moved {
+                    sfx::blip();
+                }
+            }
+            if ui.left {
+                click = true;
+            }
+        }
+    }
+    if ui.wheel != 0 && new_sel == sel && !click {
+        let delta = if ui.wheel > 0 { -1i32 } else { 1i32 };
+        new_sel = ((sel as i32 + delta).rem_euclid(n as i32)) as usize;
+        sfx::blip();
+    }
+    (new_sel, click)
+}
+
 /// D-pad LEFT/RIGHT step a choice row, CROSS acts on the selected row.
 #[inline(never)]
 #[optimize(size)]

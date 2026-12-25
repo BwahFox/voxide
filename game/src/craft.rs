@@ -187,6 +187,11 @@ pub fn craft_open(p: &Player) {
     }
 }
 
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn agent_state() -> (u8, u8) {
+    unsafe { (COL as u8, TIER as u8) }
+}
+
 /// The recipe under the cursor, or None on an empty tab.
 #[optimize(size)]
 fn current(p: &Player) -> Option<(usize, [u8; 4], usize)> {
@@ -213,6 +218,38 @@ fn current(p: &Player) -> Option<(usize, [u8; 4], usize)> {
 #[inline(never)]
 #[optimize(size)]
 pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
+    #[cfg(not(target_arch = "mips"))]
+    let ui = crate::ui_mouse();
+    #[cfg(not(target_arch = "mips"))]
+    let mut mouse_tab_changed = false;
+    #[cfg(not(target_arch = "mips"))]
+    if ui.wheel != 0 {
+        step_tab(if ui.wheel > 0 { CRAFT_TABS - 1 } else { 1 }, p);
+        sfx::blip();
+    }
+    #[cfg(not(target_arch = "mips"))]
+    if let Some((mx, my)) = ui.logical() {
+        // Clickable category tabs at y=20 (same layout as inv::tabs()).
+        if my >= 18 && my < 40 {
+            let tiles = crate::layout::craft_tabs();
+            let n = tiles.len() as i16;
+            let total = n * 24 - 2;
+            let x0 = (SCREEN_W as i16 - total) / 2;
+            if mx >= x0 && mx < x0 + total {
+                let i = ((mx - x0) / 24) as usize;
+                if i < tiles.len()
+                    && (ui.moved || ui.left)
+                    && unsafe { CRAFT_TAB } != i
+                {
+                    unsafe { CRAFT_TAB = i };
+                    mouse_tab_changed = true;
+                    if ui.left {
+                        sfx::blip();
+                    }
+                }
+            }
+        }
+    }
     let pressed = |b: u16| pad.pressed_since(previous, b);
     if pressed(button::L1) {
         step_tab(CRAFT_TABS - 1, p);
@@ -236,6 +273,40 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     let n = columns(p, &mut cols);
     if n == 0 {
         return;
+    }
+    #[cfg(not(target_arch = "mips"))]
+    let mut mouse_craft = false;
+    #[cfg(not(target_arch = "mips"))]
+    {
+        if mouse_tab_changed {
+            set_col(0, &cols, p);
+        }
+        if let Some((mx, my)) = ui.logical() {
+            // Click/hover the 9-column recipe strip.
+            if my >= STRIP_Y
+                && my < STRIP_Y + SLOT
+                && mx >= X0
+                && mx < X0 + COLS as i16 * SLOT
+            {
+                let q = ((mx - X0) / SLOT) as usize;
+                let start = list_window(n, COLS, unsafe { COL });
+                let c = start + q;
+                if c < n {
+                    let was_current = unsafe { COL } == c;
+                    if ui.moved || ui.left {
+                        if !was_current {
+                            set_col(c, &cols, p);
+                            if ui.moved {
+                                sfx::blip();
+                            }
+                        }
+                    }
+                    if ui.left && was_current {
+                        mouse_craft = true;
+                    }
+                }
+            }
+        }
     }
     let t = unsafe { &mut NAV_T };
     if nav_repeat(pad.is_held(button::LEFT), &mut t[0]) {
@@ -290,7 +361,11 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     // CROSS crafts once; held, it keeps crafting every few frames after a
     // short delay. Tiers craft on the press only: one is all you need.
     let h = unsafe { &mut HOLD_T };
-    if !pad.is_held(button::CROSS) {
+    #[cfg(not(target_arch = "mips"))]
+    let cross_held = pad.is_held(button::CROSS) || mouse_craft;
+    #[cfg(target_arch = "mips")]
+    let cross_held = pad.is_held(button::CROSS);
+    if !cross_held {
         *h = 0;
         return;
     }

@@ -690,6 +690,93 @@ fn deposit_fuel(one: bool) {
     sfx::blip();
 }
 
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn agent_ui_state() -> (u8, u8, u8, crate::inventory::ItemStack) {
+    unsafe { (PAGE, CUR_X as u8, CUR_Y as u8, CARRY) }
+}
+
+// -- PC mouse hover helpers -------------------------------------------------------------
+#[cfg(not(target_arch = "mips"))]
+fn mouse_inv_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
+    let (mx, my) = ui.logical()?;
+    let page = unsafe { PAGE };
+    let rows = if page == 1 { 2 } else { 4 };
+    if mx < GRID_X || my < GRID_Y {
+        return None;
+    }
+    let cx = ((mx - GRID_X) / SLOT) as usize;
+    let cy = ((my - GRID_Y) / SLOT) as usize;
+    if cx >= COLS || cy >= rows {
+        return None;
+    }
+    let ok = match page {
+        0 => storage_loc(cx, cy).is_some(),
+        1 => player_loc(cx, cy).is_some(),
+        _ => catalogue_loc(cx, cy).is_some(),
+    };
+    if ok { Some((cx, cy)) } else { None }
+}
+
+#[cfg(not(target_arch = "mips"))]
+fn mouse_chest_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
+    let (mx, my) = ui.logical()?;
+    const CHEST_Y: i16 = 40;
+    const MAIN_Y: i16 = 110;
+    const HOT_Y: i16 = 174;
+    if mx < GRID_X {
+        return None;
+    }
+    let cx = ((mx - GRID_X) / SLOT) as usize;
+    if cx >= COLS {
+        return None;
+    }
+    let mut cy = 0usize;
+    while cy < 7 {
+        let y = if cy < 3 {
+            CHEST_Y + cy as i16 * SLOT
+        } else if cy < 6 {
+            MAIN_Y + (cy as i16 - 3) * SLOT
+        } else {
+            HOT_Y
+        };
+        if my >= y && my < y + SLOT && chest_loc(cx, cy).is_some() {
+            return Some((cx, cy));
+        }
+        cy += 1;
+    }
+    None
+}
+
+#[cfg(not(target_arch = "mips"))]
+fn mouse_furn_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
+    let (mx, my) = ui.logical()?;
+    const TOP_Y: i16 = 48;
+    const MAIN_Y: i16 = 94;
+    const HOT_Y: i16 = 154;
+    if mx < GRID_X {
+        return None;
+    }
+    let cx = ((mx - GRID_X) / SLOT) as usize;
+    if cx >= COLS {
+        return None;
+    }
+    let mut cy = 0usize;
+    while cy < 5 {
+        let y = if cy == 0 {
+            TOP_Y
+        } else if cy <= 3 {
+            MAIN_Y + (cy as i16 - 1) * SLOT
+        } else {
+            HOT_Y
+        };
+        if my >= y && my < y + SLOT && furn_loc(cx, cy).is_some() {
+            return Some((cx, cy));
+        }
+        cy += 1;
+    }
+    None
+}
+
 // -- inventory input --------------------------------------------------------------------
 
 #[inline(never)]
@@ -738,10 +825,46 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
     if crate::legacy::active() {
         return crate::legacy::inventory_input(pad, previous, player);
     }
-    let pressed = |b: u16| pad.pressed_since(previous, b);
+    #[cfg(not(target_arch = "mips"))]
+    let (ui_left, ui_right, ui_wheel, ui_right_outside) = {
+        let ui = crate::ui_mouse();
+        let hover = mouse_inv_hover(ui);
+        if let Some((cx, cy)) = hover {
+            if ui.moved || ui.left || ui.right {
+                unsafe {
+                    CUR_X = cx;
+                    CUR_Y = cy;
+                }
+            }
+        }
+        (
+            ui.left && hover.is_some(),
+            ui.right && hover.is_some(),
+            ui.wheel,
+            ui.right && hover.is_none() && unsafe { CARRY.is_empty() },
+        )
+    };
+    #[cfg(target_arch = "mips")]
+    let (ui_left, ui_right, ui_wheel, ui_right_outside) = (false, false, 0i32, false);
+    let pressed = |b: u16| {
+        pad.pressed_since(previous, b)
+            || (b == button::CROSS && ui_left)
+            || (b == button::SQUARE && ui_right)
+            || (b == button::CIRCLE && ui_right_outside)
+    };
     let pgs = page_count();
     let (dx, dy, moved) = nav_dirs(pad);
     unsafe {
+        if ui_wheel != 0 {
+            let delta = if ui_wheel > 0 { pgs - 1 } else { 1 };
+            PAGE = ((PAGE as usize + delta) % pgs) as u8;
+            CAT_PAGE = 0;
+            CUR_X = 0;
+            CUR_Y = 0;
+            NAV_T = [0; 4];
+            sfx::blip();
+            return false;
+        }
         if pressed(button::CIRCLE) {
             if !CARRY.is_empty() {
                 let _ = drop_carry(player);
@@ -926,7 +1049,27 @@ fn triangle_stock_to_chest(slot_idx: usize) {
 #[optimize(size)]
 pub fn chest_input(idx: usize, pad: ButtonState, previous: ButtonState) {
     unsafe { OPEN_IDX = idx };
-    let pressed = |b: u16| pad.pressed_since(previous, b);
+    #[cfg(not(target_arch = "mips"))]
+    let (ui_left, ui_right) = {
+        let ui = crate::ui_mouse();
+        let hover = mouse_chest_hover(ui);
+        if let Some((cx, cy)) = hover {
+            if ui.moved || ui.left || ui.right {
+                unsafe {
+                    CUR_X = cx;
+                    CUR_Y = cy;
+                }
+            }
+        }
+        (ui.left && hover.is_some(), ui.right && hover.is_some())
+    };
+    #[cfg(target_arch = "mips")]
+    let (ui_left, ui_right) = (false, false);
+    let pressed = |b: u16| {
+        pad.pressed_since(previous, b)
+            || (b == button::CROSS && ui_left)
+            || (b == button::SQUARE && ui_right)
+    };
     let (dx, dy, moved) = nav_dirs(pad);
     if moved {
         move_cursor(chest_loc, dx, dy, 7);
@@ -982,7 +1125,27 @@ fn furnace_quick_out() {
 #[optimize(size)]
 pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
     unsafe { OPEN_IDX = idx };
-    let pressed = |b: u16| pad.pressed_since(previous, b);
+    #[cfg(not(target_arch = "mips"))]
+    let (ui_left, ui_right) = {
+        let ui = crate::ui_mouse();
+        let hover = mouse_furn_hover(ui);
+        if let Some((cx, cy)) = hover {
+            if ui.moved || ui.left || ui.right {
+                unsafe {
+                    CUR_X = cx;
+                    CUR_Y = cy;
+                }
+            }
+        }
+        (ui.left && hover.is_some(), ui.right && hover.is_some())
+    };
+    #[cfg(target_arch = "mips")]
+    let (ui_left, ui_right) = (false, false);
+    let pressed = |b: u16| {
+        pad.pressed_since(previous, b)
+            || (b == button::CROSS && ui_left)
+            || (b == button::SQUARE && ui_right)
+    };
     let (dx, dy, moved) = nav_dirs(pad);
     if moved {
         move_cursor(furn_loc, dx, dy, 5);
