@@ -58,6 +58,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Boats and minecarts | vehicle.rs | `reset_session` clears the vehicle pool and rider; new worlds via `reset_game_state`, loaded/demo snapshots replace it from the save tail |
 | Live gameplay resting-stick centre (worn DualShock calibration) | main.rs | `reset_session` clears `LIVE_STICK_CENTER_VALID`, so the next play session captures a fresh rest centre |
 | Sim tick (blast seeds, animation clock) | main.rs | `reset_session` sets 0, as at a cold boot |
+| Adaptive cross-plant draw-distance scale and relax timer (`PLANT_SCALE`, `PLANT_RELAX`) | main.rs | `plant_adaptive_reset` from `reset_runtime_state`, so each world/demo starts at full plant distance |
 | The world clock, frame counter, game clock, player, hotbar timers, mining state, portal dwell | main() locals | declared inside the loop pass, so new each pass |
 | Pause-menu page, every cursor, the cheats cursor, quit flags, menu message | menus.rs | `menus::reset_session` |
 | Music: playing piece, delay, drive | music.rs | `music::enter_title` (called by `main_menu`: stops a playing piece, new generator, the title's delay), then `enter_world` on PLAY |

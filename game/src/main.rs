@@ -3493,6 +3493,11 @@ fn main() {
                                 real_prev = previous;
                                 menu_held = menu_tree::latch_buttons(previous);
                             }
+                            // The stop/save modal can block for seconds; do not
+                            // turn that elapsed time into a sim catch-up burst.
+                            prev_vbl = interrupts::vblank_count();
+                            game_clock.realign(prev_vbl.wrapping_add(1));
+                            game_clock.end_frame();
                         }
                         menus::Out::Save => {
                             if demo_run::recording()
@@ -3663,6 +3668,11 @@ fn main() {
                     previous = poll_pad().buttons;
                     real_prev = previous;
                     menu_held = menu_tree::latch_buttons(previous);
+                    // Saving/discarding a full take blocks through the loading
+                    // screen; don't catch up the elapsed save time afterwards.
+                    prev_vbl = interrupts::vblank_count();
+                    game_clock.realign(prev_vbl.wrapping_add(1));
+                    game_clock.end_frame();
                     continue;
                 }
             }
@@ -4654,6 +4664,7 @@ fn main() {
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
+            plant_adaptive_update(unsafe { PLANT_N });
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
             unsafe { FullStack::run(|| render_mobs(&cam)) };
@@ -4816,6 +4827,7 @@ fn reset_session() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_runtime_state() {
+    plant_adaptive_reset();
     legacy::reset();
     unsafe {
         WORLD_RAND = 0x2545_F491;
@@ -9752,11 +9764,64 @@ const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
 const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
 /// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 192 for cross plants, enough for a full dense crop field in view.
+/// 192 for cross plants.
 const SHAPE_RESERVE: usize = 64;
+/// Adaptive cross-sprite distance: when the shared quad pool gets near the
+/// cross-plant budget, shrink the far plant radius quickly; only grow it back
+/// after staying well under the budget for a while, so distance changes do not
+/// flicker while walking through a dense field. The scale is a Q8 factor of
+/// the linear far radius (256 = full PLANT_SPRITE_FAR).
+const PLANT_SCALE_MAX: u16 = 256;
+const PLANT_SCALE_MIN: u16 = 64;
+const PLANT_HIGH_WATER: usize = 168; // 87.5% of the 192 cross-plant budget
+const PLANT_LOW_WATER: usize = 80; // ~42% -- a wide hysteresis band
+const PLANT_RELAX_FRAMES: u16 = 60; // grow one step only after ~2 s below low
+static mut PLANT_SCALE: u16 = PLANT_SCALE_MAX;
+static mut PLANT_RELAX: u16 = 0;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
 static mut PLANT_N: usize = 0;
+
+#[inline(always)]
+fn plant_scaled_far(base_far: i32, scale_q8: u16) -> i32 {
+    (base_far * scale_q8 as i32) >> 8
+}
+
+/// Update the adaptive cross-plant distance after a frame. Kept out of line so
+/// the hot plant-render frame keeps its old scratchpad stack and code size.
+#[inline(never)]
+#[optimize(size)]
+fn plant_adaptive_update(used: usize) {
+    unsafe {
+        if used >= PLANT_HIGH_WATER {
+            PLANT_RELAX = 0;
+            let next = (PLANT_SCALE as i32 * 3 / 4).max(PLANT_SCALE_MIN as i32);
+            PLANT_SCALE = next as u16;
+        } else if used < PLANT_LOW_WATER {
+            if PLANT_SCALE < PLANT_SCALE_MAX {
+                if PLANT_RELAX >= PLANT_RELAX_FRAMES {
+                    PLANT_SCALE = (PLANT_SCALE + 64).min(PLANT_SCALE_MAX);
+                    PLANT_RELAX = 0;
+                } else {
+                    PLANT_RELAX += 1;
+                }
+            } else {
+                PLANT_RELAX = 0;
+            }
+        } else {
+            PLANT_RELAX = 0;
+        }
+        world::PLANT_SPRITE_FAR_LIMIT = plant_scaled_far(PLANT_SPRITE_FAR, PLANT_SCALE);
+    }
+}
+
+fn plant_adaptive_reset() {
+    unsafe {
+        PLANT_SCALE = PLANT_SCALE_MAX;
+        PLANT_RELAX = 0;
+        world::PLANT_SPRITE_FAR_LIMIT = PLANT_SPRITE_FAR;
+    }
+}
 
 fn plant_tile(blk: u8) -> u8 {
     match blk {

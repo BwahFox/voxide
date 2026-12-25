@@ -6655,12 +6655,17 @@ fn chunk_faces(
     (face_work, n)
 }
 
+/// Current adaptive far radius for cross-sprite plants (main updates it when
+/// the shared quad pool nears the cross-plant budget). Built shapes ignore it.
+pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
+
 /// Iterate visible cross-sprite plants near the camera, calling
 /// `emit(block, world_x, world_y, world_z)` at each cell's min corner. Plants
 /// are tiny on screen, so only chunks whose centre is within PLANT_FAR are
 /// considered; the caller (render_plants) builds the X-billboard and depth-sorts
 /// it into the OT. Reuses the per-chunk plant list recorded at mesh time.
-pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, sprite_far: i32, mut emit: F) {
+pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, mut emit: F) {
+    let sprite_far = unsafe { PLANT_SPRITE_FAR_LIMIT };
     // Built shapes (slabs, fences) have to survive as far as the terrain does;
     // cross sprites do not, and main drops those per block past PLANT_SPRITE_FAR.
     const PLANT_FAR: i32 = 20 * BLOCK;

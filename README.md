@@ -45,7 +45,7 @@ picks the tool that suits the block you are aiming at. Doors, beds, levers,
 redstone dust and torches, pistons and ladders are real shaped blocks (a door
 is two blocks that face and swing, a bed is a foot and a head, dust carries
 power 15 blocks and fades), and a block can carry state. Structures, falling
-sand, boats, rails and hoppers are not in yet.
+sand and hoppers are not in yet; boats, minecarts and rails are included.
 
 Detailed terrain draws 20 blocks ahead (the outermost ring as coarse two-block
 tops), projected on the GTE, using 2D greedy meshing over cached per-chunk face
@@ -109,7 +109,7 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - Dropped items render as bobbing camera-facing icon sprites and are collected with a soft pop, with full stacks merging into matching slots and overflow staying on the ground.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
-  back without leaving the title screen.
+  back through PLAY GAME's worlds list.
 - Press **Select** on a saved world in the WORLDS list to copy it into the
   first free world slot as a backup. The source save is only read; the copy
   shows the memory-card progress screen and reports `COPIED` or the reason it
@@ -454,6 +454,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.0.0**: the slot-inventory 1.0 release. VOXS v25 stores 36 real item stacks plus the 9-slot hotbar, 4 armor stacks and an off-hand stack (reading and migrating v24/v23), with per-stack tool/armor durability, held-tool mining/combat, 27-slot chests and the rebuilt STORAGE/PLAYER/container inventory screens. Adds boats, minecarts and rails (layout revision 1, dedicated vehicle icons, water steering and rail following, saved in the v25 tail), PS1 world copy/backup from WORLDS with preflight/recovery messages, textured bobbing/spinning dropped items with pickup pop, species-specific mob silhouettes with creeper swell and dragon wing animation, calibrated DualShock resting centres, manual food eating and `RAW_FISH` fishing, lighter meadow foliage with automatic foliage pop-off, adaptive dense-crop plant draw distance (shrink fast, grow back slowly with hysteresis), manual colored-wool dyeing recipes, and DEMO1..6/8 refreshed to v25/layout 1 (DEMO7 Greenvale remains the legacy v24/layout 0 recording). The PS1 shipping link leaves 18,744 B free RAM and 8,664 B boot-overlay headroom; all gate journeys and the refreshed goldens pass.
 
 **0.9.1**: PS1 demo/attract playback now calibrates each DualShock's resting stick centre when a demo starts and uses a 60-count stick-cancel deadzone, so a worn or off-centre pad at rest no longer exits playback while buttons and deliberate stick pushes still do; garbled pad polls are ignored for cancel and the calibration resets with the session. Receipt/gate builds keep the boot-only intro helpers compact enough for the boot overlay region. Shipping link: 14,376 B free RAM.
 

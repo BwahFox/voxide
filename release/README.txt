@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.9.1
+VoXide Deluxe (PSX)  -  v1.0.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -8,7 +8,32 @@ This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001.
 
-New in v0.9.1:
+New in v1.0.0 (1.0 / 0.10 slot inventory):
+- Slot inventory overhaul and VOXS v25: 36 real stacks plus the 9-slot hotbar,
+  4 armor stacks and a real off-hand stack; per-stack tool/armor durability,
+  held-item tools, 27-slot chests, rebuilt STORAGE/PLAYER/container screens,
+  and v24/v23 migration. Saves remain byte-compatible with the PC port.
+- Boats, minecarts and rails: crafting recipes and creative catalogue entries
+  in layout revision 1, dedicated inventory/hotbar icons, water steering with
+  drag and wake particles, connected-rail minecart driving with automatic
+  cornering, and a compact v25 vehicle tail in saves.
+- World copy/backup from the WORLDS screen (Select), with free-space preflight,
+  source-save protection and MEMORY CARD FULL/COPY FAILED feedback.
+- PS1 feedback polish: species-specific mob models, creeper swell and
+  dragon wing animation, textured spinning/bobbing dropped items and pickup
+  pop, calibrated DualShock resting-stick centres, manual food eating, RAW_FISH
+  fishing, colored-wool dyeing recipes, lighter meadow foliage with foliage
+  pop-off, and improved title/menu/inventory/recipe screens.
+- Refreshed attract demos: DEMO1..6 and DEMO8 use VOXS v25/layout revision 1;
+  DEMO7 Greenvale remains the original v24/layout 0 recording for legacy
+  playback. All demo playback and recording still require the game disc.
+- Host tools save-inspect and save-vacuum understand v25 saves (chests and
+  vehicle tail); the PS1 shipping link leaves 18,744 B free RAM and 8,664 B
+  boot-overlay headroom, and the full no-hardware gate suite passes.
+- Also includes the v0.9.1 DualShock demo-cancel calibration and boot-intro
+  helper size work below.
+
+Includes the v0.9.1 release:
 - PS1 demo/attract playback calibrates the DualShock's resting stick centre
   at each demo start and uses a 60-count stick-cancel deadzone, so an
   off-centre or worn pad at rest no longer cancels demos; buttons and

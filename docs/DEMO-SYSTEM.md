@@ -1,9 +1,10 @@
 # Demo system — recording and attract playback (PS1)
 
-Status: implemented in 0.9.0 on `exp/demo-system-0.9.0`. The format, guards,
-card writes, pruning, CD attract path and host builder below are live; VOXS v24
-and the memory-card layout are unchanged and no new large static buffer is
-used.
+Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.0 attract pack
+refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1 (DEMO7 Greenvale
+remains the v24/layout 0 legacy recording). The format, guards, card writes,
+pruning, CD attract path and host builder below are live; no new large static
+buffer is used.
 
 Implementation notes (0.9.0):
 
@@ -82,14 +83,15 @@ Implementation notes (0.9.0):
   that timer for its remaining duration, and raising the volume while it is
   pending starts a real title piece. World volume-0 scheduling still uses the
   normal game delay immediately.
-- The release build uses `opt-level = 2`; the shipping PGO link has 13,992 B
-  free RAM (see `LIMITS.md`).
+- The release build uses `opt-level = 2`; the shipping PGO link has 18,744 B
+  free RAM and 8,664 B boot-overlay headroom in 1.0.0 (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
   `reset_runtime_state` (main.rs) plus the module resets give recording start
   and playback one cold state: world/weather/fire/mob/TNT RNG seeds, weather
   lightning sub-step and rain probe, particle/drop/XP/tutorial/crafting/menu
-  transients, blast run counters and redstone/bow state are reset identically.
+  transients, blast run counters, redstone/bow state and the adaptive plant
+  draw-distance scale/relax timer are reset identically.
   During recording and playback `slack` uses a fixed deterministic work budget
   per frame instead of wall-clock spare time (so TNT detonation, blasts and
   fire advance on the same frame in both passes), and chunk streaming uses a

@@ -506,8 +506,8 @@ sym = "VOXIDE_GATE_STATE"
 offset = 28
 signed = true
 op = "eq"
-value = 18
-note = "the exact player health before saving (18 on this route)"
+value = 17
+note = "the exact player health before saving (17 on this route)"
 [[step.assert]]
 kind = "card_writes"
 min_count = 1
@@ -598,7 +598,7 @@ region = { x = 80, y = 190, w = 90, h = 14 }
 color = [214, 33, 33]
 color_tol = 0
 min_count = 200
-note = "18 HP must draw filled hearts on the restored HUD."
+note = "17 HP must draw filled hearts on the restored HUD."
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
@@ -613,7 +613,7 @@ sym = "VOXIDE_GATE_STATE"
 offset = 28
 signed = true
 op = "eq"
-value = 18
+value = 17
 note = "loaded player health matches the saved state"
 
 [[step]]

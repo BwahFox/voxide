@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.9.1 (2026-12-23), with the unreleased 1.0 row below.
+can fill up has a stated behaviour when it does. Numbers are as of 1.0.0 (2026-12-24).
 
 ## RAM
 
@@ -25,7 +25,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
 | 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro, frozen UI layout revisions) | 13,992 B |
 | 0.9.1 (calibrated DualShock demo-cancel deadzone, compact boot intro helpers) | 14,376 B |
-| Unreleased 1.0 (v25 slot inventory, boats/rails, world copy, textured/spinning drops; cold-helper size pass) | 14,408 B (4,328 B boot-overlay headroom; diagnostic receipts disc also links) |
+| 1.0.0 (v25 slot inventory, boats/rails + vehicle icons, world copy, textured/spinning drops, refreshed demos, cold-helper size pass) | 18,744 B (8,664 B boot-overlay headroom; diagnostic receipts disc also links) |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -52,16 +52,18 @@ codegen moved to `opt-level = 2` to pay for the demo/menu code and the refreshed
 layout leaves 13,992 B free in the shipping link: the deterministic demo
 entity/reset hooks add 304 B, the raised plant render caps (256 plant-pool quads
 and 192 per-chunk plant/shape entries) add 12,544 B of `.bss` so dense wheat
-fields do not drop cells or quads, the raw-axis decode/attract-last hooks add
+fields do not drop cells; the adaptive cross-plant far-distance state adds 4 B and
+gracefully pulls in plant sprites when a field still nears the quad pool cap, the raw-axis decode/attract-last hooks add
 1,056 B, and the demo-only virtual-creative backup adds the 256 B saved `INV`
 plus a small restore helper. Frozen UI layout revisions replace the hard-coded
 catalogue/recipe tables with the compiled-in `LAYOUT0.DAT` (2672 B) and
 `layout.rs`/`layoutfile.rs` accessors; a demo's older revision is read from the
 game disc into the idle `save::JOB` scratch during playback, so only one
-revision is in RAM and no new large buffer is added. Colored wool adds 15 extra material rows (three 143-entry
-`MAT_*` tables, +360 B of `.bss` and +60 B in `BlockTex` for the extra CLUT words);
-its 15 CLUTs live in free VRAM at `x=640..655`, `y=256..270`, and the extra 15
-recipes + lookup code are small `.rodata`/`.text` additions. Drop push adds a
+revision is in RAM and no new large buffer is added. Colored wool adds 15 extra material rows and the three vehicle icons add three
+atlas tiles (three 146-entry `MAT_*` tables and expanded `BlockTex` CLUT words);
+the wool CLUTs live in free VRAM at `x=640..655`, `y=256..270`, and the three
+icon CLUTs at `x=400..447`, `y=256..257`; the extra 15 recipes and lookup code
+are small `.rodata`/`.text` additions. Drop push adds a
 small helper over the existing 24-drop pool; no new save fields or buffers.
 
 ## World edits
@@ -88,7 +90,10 @@ atomic if the split cannot fit.
 ## Shapes in view
 
 Per frame 256 quads across plants, shaped blocks and dust, 64 of them reserved for shapes (192 for cross
-plants, enough for a full dense crop field in view). Per chunk 192 plant and shape entries, shapes counted
+plants); when the shared pool reaches 168 quads, the adaptive plant far radius (11 blocks) shrinks quickly
+down to 1/4 (minimum Q8 scale 64; the two-quad 8-block distance and callback circle stay constant) and
+grows back one step only after staying below 80 quads for 60 frames, so dense fields do not flicker or
+drop plants silently. Per chunk 192 plant and shape entries, shapes counted
 first, so a meadow cannot starve a door. 64 player-placed
 torches are registered for the mob-spawn light rule and the close-range shell (a ring: the 65th replaces
 the oldest).

@@ -340,12 +340,14 @@ tables, not the underlying inventory mechanics. Before changing playback:
       and the old tabbed inventory screen input/draw rules, so old attract/card
       demos (including Sun Pyramid) replay their recorded actions while normal
       play and new recordings use the real slot model.
-- [ ] Demo snapshots are VOXS payloads; old snapshots load via migration. Check
-      whether migrating a demo's starting snapshot changes any replay-relevant
-      state (item counts/tools/durability must match). Creative hotbar/selected
-      order is preserved; survival overflow beyond 36 slots is dropped.
-- [ ] Re-run attract/chain/demo gate journeys on PS1 and PC parity scenarios;
-      document any intentional old-demo limitation before 1.0.
+- [x] Demo snapshots are VOXS payloads; old snapshots load via migration. The
+      refreshed DEMO1..6/8 are v25/layout 1 recordings with matching slot
+      hotbar/inventory inputs; DEMO7 stays legacy v24/layout 0 via `legacy.rs`.
+      Creative hotbar/selected order is preserved; survival overflow beyond 36
+      slots is dropped.
+- [x] PS1 attract/demo gate journey added (`tests/demo-attract.toml`: title
+      ATTRACT MODE loads a CD demo, cancels to title, card unchanged); PC parity
+      scenarios stay on the deferred `pc-port` branch.
 
 ## PS1 budget and implementation constraints
 
