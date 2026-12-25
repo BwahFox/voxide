@@ -6,9 +6,9 @@ changes, then read the document that owns the area you are changing.
 ## Start here
 
 - **What this is**: VoXide Deluxe, a Rust voxel survival sandbox for the
-  PlayStation 1 built on the PSoXide SDK, plus an experimental native PC port
-  with the same world generator, gameplay rules and PS1 memory-card save
-  format.
+  PlayStation 1 built on the PSoXide SDK, plus a native PC port that runs the
+  actual PS1 game source through a host platform layer (same world generator,
+  gameplay rules, demos and PS1 memory-card save format).
 - **`README.md`** — player-facing mechanics, controls, build instructions and
   release notes summary.
 - **`pc/README.md`** — PC port commands, features, save format, map editor and
@@ -22,7 +22,7 @@ changes, then read the document that owns the area you are changing.
   release checklist.
 - **`docs/SLOT-INVENTORY.md`** — proposed Minecraft-style slot inventory and
   VOXS v25 migration plan.
-- **`docs/PC-PARITY.md`** — plan for the PC port to match PS1 1:1.
+- **`docs/PC-PARITY.md`** — true-port architecture and PC/PS1 parity matrix.
 - **`docs/QUIT-TO-TITLE.md`** — every piece of state that must reset between
   worlds/sessions.
 - **`NOTES.md`** — maintainer history and abandoned experiments (do not revive
@@ -95,20 +95,28 @@ changes, then read the document that owns the area you are changing.
      retries.
 
 5. **Keep the PC port in sync.**
-   - Shared source files (`bstate.rs`, `mode.rs`, `edits.rs`, `shape.rs`,
-     `texdata.rs`, `tex.rs`, `units.rs`, `music_plan.rs`, `musicdata.rs`,
-     `card_icon.rs`) and the host-compatible gameplay rules (`blast.rs`,
-     `flame.rs`, `redstone.rs`, `mob.rs`, `sleep.rs`, `bow.rs`) are copied into
-     the PC build by `pc/build.rs`; edits to them affect both builds. The build
-     script strips MIPS `#[optimize]`, turns inner doc comments into ordinary
-     comments, and appends host texel helpers. Shared modules reach the live
-     world through `pc/src/shim.rs` (a single-threaded active-world facade plus
-     queued sounds/particles/explosions), so keep calls inside a shim context
-     and avoid holding direct `World`/`WorldSave` borrows across them.
-   - If you change a shared module's API or a save field, rebuild and test both
-     PS1 host tests and the PC crate.
-   - PC port code may use `std`/`Vec`/`HashMap`, but preserve PS1 block/save
-     semantics and coordinate conventions.
+   - The PC game **is the PS1 game source**: `pc/host/voxide-game` compiles
+     `game/src/main.rs` directly as the host game library, and the game uses
+     the same `psx_*` crates. Hardware-facing calls are satisfied by the host
+     platform crates under `pc/host/` (`psx-io`, `psx-rt`, `psx-spu`,
+     `psx-pack`, `voxide-ps1-gpu`, `voxide-host`, `voxide-native`) and thin
+     SDK wrapper manifests whose `[lib] path` points at `.psoxide`.
+   - The only host-only hooks in `game/src/main.rs` are compiled out on MIPS:
+     `pub fn main` (no_mangle on MIPS), the `--new-world`/`--load-slot`/
+     `--demo` startup shortcuts and `--skip-intro`. Keep changes to
+     `game/src` compiling on both PS1 and host.
+   - `pc/build.rs` still generates shared-module copies only for the separate
+     map editor/tooling modules in `pc/src/` (`save`, `world`, `terrain`,
+     `render`, `sim`, `tnt`, `vehicle`, `shim`); the game binary no longer
+     uses those copies. Edit the PS1 originals, not copies.
+   - PC platform code may use `std`/`Vec`/`HashMap`, but the shared game and
+     simulation rules preserve PS1 block/save semantics and coordinate
+     conventions. The host build must stay non-PIE with static data below
+     16 MiB (`pc/.cargo/config.toml`): PS1 ordering tables store 24-bit
+     low-RAM addresses.
+   - If you change a shared game module's API, hardware-facing SDK call, or a
+     save field, rebuild and test both PS1 (`make host-tests`, `make compile`)
+     and PC (`make pc-test`).
 
 ## Environment and common commands
 
@@ -138,7 +146,7 @@ Common targets from the repo root:
 | `make smoke` | Boot the disc headlessly through the PSoXide frontend and write captures |
 | `make gate-disc` / `make gate-labs` | Build receipt/lab discs for PS1 journey tests |
 | `make pc` | Build native PC port -> `pc/target/release/voxide-pc` |
-| `make pc-test` | Run PC port unit + CLI tests |
+| `make pc-test` | Run PC port workspace tests (host shims, CLI, true-port smoke) |
 | `make pc-run [CARD=path]` | Build and launch the PC port |
 | `make pc-map-editor` | Build GUI map editor -> `pc/target/release/voxide-map-editor` |
 | `make music` | Re-cook music (requires WAV masters + built `psx-audio-cook`; not normally needed) |
@@ -151,19 +159,21 @@ Run focused tests directly when iterating:
 ```bash
 cd tools/host-tests && cargo test            # shared PS1 logic slices
 cd tools/voxide-tools && cargo test          # asset/profile tools
-cd pc && cargo test --locked                 # PC unit + CLI tests
+cd pc && cargo test --locked --workspace     # PC tooling, host shims, true-port smoke
 ```
 
-The PC port has a headless smoke path:
+The PC port has a headless smoke path (it compiles and runs `game/src`):
 
 ```bash
-pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
-    --new-world --seed 42 --frames 2
+pc/target/release/voxide-pc --headless --skip-intro --card /tmp/test.mcd \
+    --new-world --seed 42 --shot /tmp/shot.ppm --frames 30 --speed 4
 ```
 
-The PC port finds sound files from `$VOXIDE_ASSETS/sfx` or by walking up from
-the current directory to `assets/sfx`; run from the repo root or set
-`VOXIDE_ASSETS`.
+The PC port finds the cooked assets (`assets/`) from `--assets`, `$VOXIDE_ASSETS`
+or by walking up from the working directory/executable to `assets/`; run from
+the repo root or set `VOXIDE_ASSETS`. `--script FILE` feeds a deterministic
+pad tape (see `pc/README.md`), and `--load-slot N` / `--demo N` start directly
+from a card save or CD demo for automation/AI experiments.
 
 ## Architecture map
 
@@ -206,35 +216,45 @@ the current directory to `assets/sfx`; run from the repo root or set
 
 ### PC port (`pc/`)
 
-- Standalone crate (`voxide-pc`) plus `voxide-map-editor` binary. Driven by a
-  320x240 software renderer and SDL2/SDL2_mixer through hand-written FFI in
-  `pc/src/sdl.rs`.
-- `pc/build.rs` generates host-safe copies of shared `game/src` modules into
-  `OUT_DIR`. Edit the PS1 originals, not copies.
-- `pc/src/world.rs` — PC chunk storage/generation with the same terrain
-  generator and edit replay semantics.
-- `pc/src/game.rs` — PC screens, controls, inventory/crafting, saving/loading
-  and simulation tick (60 Hz step). PC uses `f32` coordinates and `std`
-  collections, while keeping block/world coordinate conversions in 1/64-block
-  units (`BLOCK = 64`).
-- `pc/src/save.rs` — byte-compatible VOXS v24 reader/writer and card operations
-  using the shared `psx-mc` / `psx-settings` crates.
-- `pc/src/audio.rs` / `pc/src/sdl.rs` — SFX and streaming music through
-  SDL2_mixer. `pc/src/music.rs` schedules the shared soundtrack table and
-  jukebox; `pc/src/xa.rs` decodes the committed `assets/music/MUSIC<n>.XA` files
-  to temporary WAVs on demand. PC has no audio-CD drive support.
-- `pc/src/sim.rs` — host world simulation: fluids, fire, redstone, crops/
-  saplings, weather/lightning, particles, drops, blast application. It drives
-  the shared `mob`/`tnt` rules through the shim facade.
-- `pc/src/tnt.rs`, `pc/src/weather.rs`, `pc/src/shim.rs` — primed TNT, host
-  weather state, and the shared-module compatibility layer.
-- `pc/src/bin/map_editor.rs` — top-down GUI map editor.
+- `pc/Cargo.toml` is a standalone workspace whose default member is
+  `voxide-pc` (bins: `voxide-pc` true game + card/save CLI,
+  `voxide-map-editor`). `pc/.cargo/config.toml` forces non-PIE static
+  relocation so PS1 24-bit OT/DMA addresses stay reversible on the host.
+- `pc/host/voxide-game` — compiles `game/src/main.rs` directly as the host game
+  library `voxide-game` (the actual PS1 game source, not a copy).
+- `pc/host/voxide-host` — host platform services: Instant VBlank clock
+  (`--speed` scalable), SDL2 window/events/gamepad/keyboard/mouse mapping,
+  scripted pad tape, headless PPM screenshots, virtual disc built from
+  `assets/` + synthesized `WORLD.PAK`, 128 KiB card image persistence, and
+  SDL2_mixer audio (decoded SPU SFX + XA music WAVs). `pc/src/sdl.rs` is shared
+  through a path include.
+- `pc/host/psx-io` — host `psx-io` replacement: GP0/GP1 into the vendored PS1
+  GPU rasterizer, DMA linked-list walker, SPU register/RAM + ADPCM decode,
+  CD/ISO/XA surface, byte-level DualShock + memory-card SIO0 model, timers/IRQ.
+- `pc/host/psx-rt` — host VBlank/interrupts, synchronous Presenter submitting
+  real OT chains + display flips, tty, scratchpad no-op.
+- `pc/host/voxide-ps1-gpu` — PS1 GPU command interpreter/VRAM rasterizer
+  vendored from PSoXide-emulator's emulator-core GPU (GPL-2.0-or-later).
+- `pc/host/psx-spu`, `pc/host/psx-pack` — build scripts patch the `.psoxide`
+  source into `OUT_DIR` (SPU regs -> host model; pack MIPS cfg gates removed).
+- `pc/host/psx-*` wrappers — manifests pointing `[lib] path` at `.psoxide`
+  sources (`psx-gpu`, `psx-vram`, `psx-font`, `psx-display`, `psx-pad`,
+  `psx-sfx`, `psx-mc`, `psx-settings`, `psx-splash`, `psx-fx`); pure crates
+  are direct `.psoxide` path deps.
+- `pc/host/voxide-native` — CLI parsing/entry point used by `voxide-pc`.
+- `pc/src/main.rs` — card/save CLI subcommands; delegates game launch to
+  `voxide_native`.
+- `pc/src/build`/`pc/build.rs` and `pc/src/{world,terrain,render,save,sim,tnt,
+  vehicle,weather,blocks,shim,fonts,...}.rs` — remaining map editor/CLI
+  tooling and its shared-module copies. The old parallel `game.rs`/UI/demo/
+  audio implementation was deleted in the true-port refactor (see
+  `docs/PC-PARITY.md`).
+- `pc/src/bin/map_editor.rs` — top-down GUI map editor writing VOXS v26 saves.
 
-The PC port is experimental and remains secondary to the PS1 build, but now
-covers the PS1 gameplay loop (mobs/combat/bows, drops/particles, fluids/fire/
-TNT/blasts, redstone/pistons, crops/trees/fishing, sleep, weather/lightning,
-dimensions/portals, enchant/potions, jukebox/soundtrack). The PS1 system-area
-logo and the PS1 boot intro are intentionally absent on PC.
+The PC port runs the complete PS1 game (all screens, demos, intro, world,
+simulation, audio) through the platform layer. Intentional PC differences:
+no PS1 system-area logo/license screen, no optical audio-CD drive, host window
+scaling/input mapping, and the separate map editor/CLI tools.
 
 ### Shared simulation conventions
 
@@ -325,8 +345,10 @@ logo and the PS1 boot intro are intentionally absent on PC.
 
 - Compare against the PS1 implementation in `game/src`; port/adapt the rules,
   not just the visuals. Keep shared helper modules shared where possible.
-- Add focused unit/integration tests in `pc/src` or `pc/tests/cli.rs`, and
-  update `pc/README.md` status/controls when a feature becomes player-visible.
+- Add focused unit/integration tests under `pc/tests/` (see `cli.rs`,
+  `true_port.rs`) or `pc/src`, and update `pc/README.md` status/controls when a
+  feature becomes player-visible. Host platform changes are tested by
+  `make pc-test` (workspace tests).
 - Prefer small, compiling commits with tests; commit shared changes on `main`
   and merge into `pc-port` before committing PC-only changes.
 
@@ -349,8 +371,11 @@ logo and the PS1 boot intro are intentionally absent on PC.
 
 - `game/src/main.rs` is huge and line references in old docs/tests may drift;
   search by function/constant name.
-- `pc/build.rs` requires `.psoxide` to be hydrated (`make psoxide`) before
-  building/testing the PC crate.
+- `pc/build.rs` and the host wrapper crates require `.psoxide` to be hydrated
+  (`make psoxide`) before building/testing the PC crate. Some host wrapper
+  crates set `test = false`/`doctest = false` because they compile upstream
+  SDK sources that only have MIPS/test-only harnesses; add true-port tests in
+  `pc/tests/` or `voxide-host`/`psx-io` instead.
 - `make gate-labs` leaves a lab EXE in `game/target`; rebuild a shipping disc
   before packing/installing.
 - `assets/layouts/LAYOUT*.DAT` are referenced by demo headers; do not rewrite

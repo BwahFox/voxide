@@ -1,30 +1,34 @@
 # VoXide Deluxe — PC port
 
-Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. It shares
-the PS1 world format, terrain generator, save payloads and gameplay rules,
-including the 1.1.1 fixes, 1.1.0 sloped-rail/minecart/boat systems, VOXS v26
-saves and layout revision 1, VXDM demo recording/playback and continuous attract mode,
-per-demo `LAYOUT<n>.DAT` loading, shared mob face/body textures and first-person
-held-item/sky rendering. Remaining polish is tracked in `docs/PC-PARITY.md`.
+Native desktop port of VoXide Deluxe on the `pc-port` branch. The PC port is a
+**true port**: it compiles and runs the actual PS1 game source (`game/src`,
+including `main.rs`, world generator, mob AI, survival rules, UI screens, demo
+recording/playback, save format, intro and soundtrack) through a host platform
+layer. There is no parallel PC gameplay implementation.
 
-The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
-software renderer and SDL2 for windowing, input and sound.
+The native game renders from the PS1 game's own GPU command stream (ordering
+tables, textures, sprites and text drawn through the PS1 GPU rasterizer), reads
+and writes the exact PS1 memory-card format over a host model of the PS1
+controller/memory-card port, and plays SPU ADPCM sound effects and XA music
+through SDL2_mixer.
+
+See `docs/PC-PARITY.md` for the architecture and parity matrix.
 
 ## Build and run
 
 Requirements:
 
-- Rust (stable or the repo's pinned nightly) and Cargo
+- Rust (the repo's pinned nightly is used for the PS1 SDK crates)
 - SDL2 and SDL2_mixer development libraries (`sdl2`, `sdl2_mixer` on Arch,
   `libsdl2-dev` / `libsdl2-mixer-dev` on Debian/Ubuntu)
-- `make psoxide` once, so the shared SDK crates are present under `.psoxide/`
+- `make psoxide` once, so the SDK crates are present under `.psoxide/`
 
 From the repository root:
 
 ```bash
 make psoxide     # import the SDK crates (only needed once)
 make pc          # release build -> pc/target/release/voxide-pc
-make pc-test     # unit + CLI tests
+make pc-test     # workspace tests: tools, host shims and true-port smoke tests
 make pc-run      # build and run
 ```
 
@@ -32,29 +36,29 @@ Or directly:
 
 ```bash
 cd pc
-cargo run --release
-cargo test
+cargo run --release --bin voxide-pc
+cargo test --workspace
 ```
+
+The `voxide-pc` binary is the game (plus card/save CLI utilities);
+`voxide-native` is the same true-port runner under a standalone binary name.
+The PC build requires non-PIE low-address static layout (configured in
+`pc/.cargo/config.toml`): the PS1 ordering-table/DMA format stores 24-bit
+low-RAM addresses, so game statics live below 16 MiB at a fixed load address.
 
 ## Memory card and saves
 
-The PC port reads and writes the **exact PS1 memory-card format**, so a save
-made on either version can be copied to the other:
+The game uses the real PS1 save code and filesystem (`psx-mc` /
+`psx-settings`) through a host SIO0 memory-card model, so saves are
+byte-compatible with the console:
 
 - Card image: raw 128 KiB `.mcd`/`.mcr` with the standard PS1 BIOS filesystem
-  and PMC1 file headers. Copy it to/from a PlayStation memory card image (or
-  use a tool that reads `.mcd`/`.mcr` images).
+  and PMC1 file headers.
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 26, byte-for-byte the same layout as
-  `game/src/save.rs`. Versions 24, 25 and 26 are read (the rolling two-format
-  window matches PS1; v23 and older convert through `docs/SAVE-CONVERSION.md`).
-  New saves write the v26 slot-inventory player, 27-slot chest records, signs
-  and the vehicle tail (boats/minecarts) via the shared `inventory.rs` model and
-  `vehicle.rs` layout, and the PC runtime uses the same 36-slot pack, armor
-  slots, off-hand stack, held tools with per-stack durability, chests and
-  vehicles as PS1.
+- Payload: `VOXS` version 26, read window v24/v25/v26 identical to PS1; older
+  saves convert through `docs/SAVE-CONVERSION.md`.
 
 Default card path, in order:
 
@@ -62,154 +66,131 @@ Default card path, in order:
 2. `$XDG_DATA_HOME/voxide-pc/memorycard.mcd`
 3. `~/.local/share/voxide-pc/memorycard.mcd`
 
-A missing or blank card is formatted on the first confirmed save, matching the
-PS1 behaviour (the first save asks for confirmation, the second formats).
+A missing/blank card behaves like an empty PS1 card; saves are written
+through the game's normal memory-card job and UI.
 
-## Playing
+## Controls
 
-- `W A S D` move / strafe, Mouse look
-- Left click attack a mob / mine a block (hold), right click use/place/open
-  (hold to draw and release a bow), middle click pick block. Hold right click
-  (or left trigger on a gamepad) with food in hand to eat it; food is never
-  eaten automatically. Right-click a
-  wild wolf with a bone to tame it; right-click a tamed wolf with a non-food
-  item to toggle sit/follow (meat still heals)
-- `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
-- `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item, `Shift+Q` drop the
-  whole held stack, `R` sort the hotbar by name
-- Boats and minecarts: right-click a boat item on water or a minecart item on a
-  rail to place it; right-click near a boat/minecart to ride it and again to
-  step off. While riding, `WASD`/sticks drive it; Shift/gamepad B also
-  dismounts. Left-click a boat/minecart to break it back into its item. Rails
-  craft from 6 iron ingots + 1 stick (16 rails); minecarts from 5 iron ingots;
-  boats from 5 planks.
-- `E` opens the slot inventory: `Tab` / `Shift+Tab` cycle pages (storage,
-  player, recipe book, plus the sorted creative catalogue tabs in creative),
-  `WASD`/arrows move the slot cursor, `Enter`/`Space` takes/places/swaps a
-  stack, `X` takes half, `T` (or `Shift+Enter`) quick-moves a stack, `Q`
-  drops the carried stack (or closes when empty), `Esc` closes and returns the
-  carry. In chests and furnaces the cursor moves over the chest/furnace and
-  pack grids; `Tab` no longer switches panes.
-- In the inventory: `G` wear best armor, `U` remove armor, `V` select the next
-  tool in the hotbar, `H` swap main hand/off-hand, `R` sort the hotbar; the
-  off-hand torch lights the cave and a placeable off-hand block/torch falls
-  back into the main hand while holding a tool or empty hand.
-- The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
-  `Enter` craft, `Shift+Enter` craft max, `C` filter recipes. PC recipes and
-  creative tabs come from the shared frozen `LAYOUT1.DAT` revision.
-- **Display**: the window auto-fits the monitor at an integer scale by
-  default. `F11` toggles borderless fullscreen; `--scale N` (1..16, or `auto`)
-  and `--fullscreen`/`--windowed` override at launch. OPTIONS uses the PS1
-  paged tree; VIDEO SETTINGS has `WINDOW SCALE` and `FULLSCREEN` (saved in the
-  settings profile), and STICK SETTINGS includes look/move deadzones. Rendering keeps
-  the 4:3 logical frame aspect, pillarboxing ultrawide displays instead of
-  stretching.
-- Boot shows the Purring Cat Studios intro (skip with any key/click after the
-  first frames, `--skip-intro` to bypass); `T` stop a jukebox track, `Esc`
-  pause / back, `F3` debug overlay,
-  `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
-- Title screen: PLAY GAME opens the WORLDS list (CREATE NEW WORLD + saves),
-  CONTROLS (two pages, `Tab` flips), SETTINGS, CREDITS and ATTRACT MODE, with
-  the live spawn vista, title splashes and song-end demo attract matching PS1.
-  World list shows mode, world type, difficulty, day, edits, dimension, health
-  and version for the highlighted save, and opens on the last world used.
-  `C` copies the selected save into the first free slot; `Delete` twice erases
-  it; `T` opens the hidden DEMOS list (same card/icon rules as PS1's Select,
-  Square and Triangle).
-- Demo recording and playback: pausing in a world offers `RECORD DEMO`, which
-  picks a 1..4 block card budget, clean-reloads the snapshot and records a
-  VXDM v2 file on the card (`BESLES-00000VXDEMO01..99`, `VOXIDE DEMO`). Pause
-  while recording to `STOP RECORDING...` and save or discard; SAVE WORLD,
-  LOAD WORLD and SAVE AND QUIT ask to save/discard first. Playback from DEMOS
-  or title attract/CD `assets/demos/DEMO<n>.VXD` replays the recorded semantic
-  input with its frozen layout revision, records jukebox commands, blocks
-  pause/card actions, and cancels on any real key/mouse/gamepad input.
-- Loading a world with unsaved changes (or quitting to desktop) asks for a
-  second Enter; options add LOOK SPEED Y, TOGGLE SPRINT/SNEAK and a 30 FPS CAP
-  for smoother chunk streaming on slower machines. Fresh profiles default UI
-  SAFE AREA to 90%.
+The game itself receives a PS1 DualShock 1 state from the host platform. The
+default PC mapping is:
 
-Implemented on the PC port:
+- **Move**: `W A S D` (D-pad + left stick)
+- **Look**: arrow keys or relative mouse (right stick)
+- **Cross** (jump / confirm / swim up): `Space` or `Enter`
+- **Circle** (sneak / back): `Left/Right Shift` or `Backspace`
+- **Start** (pause / menu): `Tab` or `Escape`
+- **Select** (drop held item / toggle list filters): `Delete`
+- **Square** (crafting / take half / quick actions): `V` or `J`
+- **Triangle** (inventory / quick move / page): `C`
+- **L2** (use / place / open / eat / ride): `E` or right mouse button
+- **R2** (mine / attack / hold to draw bow): `F` or left mouse button
+- **L1 / R1** (hotbar slot / page): `Q` / `R`
+- **L3 / R3** (sprint / pick or keyboard shortcuts): `Z` / `X`
 
-- The streaming chunk world, shared terrain generator and seed behaviour,
-  Normal/Flat/Sky Islands overworld types, all three dimensions (Overworld,
-  Inferno, Void), portals and return portals. Sky Islands is a deterministic
-  archipelago of floating islands with a matching PS1 spawn search and a
-  void fall/respawn.
-- Block breaking/placing, shaped blocks (doors, beds, signs, stairs, slabs,
-  fences, ladders, levers, torches, pistons), chests, furnaces, enchant table,
-  jukebox, crafting recipes and food/potion use.
-- Passive, hostile, Inferno and Void mobs with spawning, AI, melee and ranged
-  combat, arrows and the bow, knockback, taming/feeding/breeding, sitting tamed
-  wolves, villager trading, the Void dragon, XP, dropped item entities and particles.
-- Fluids (water/lava flow, source and contact reactions), fire spread and
-  burn-out, flint and steel, TNT fuses and ray-traced blast craters.
-- Redstone dust, torches, levers, doors, pistons and TNT signals.
-- Crops, saplings/trees, bone meal, fishing and bed sleeping with monster and
-  day/night checks. Grown saplings record the whole trunk and canopy as edits
-  so full trees survive save/load.
-- Grass spreads to open dirt touching grass (including diagonals across slopes
-  and steps), matching the PS1 grass growth rule; leaves decay slowly when no
-  wood trunk remains nearby and roll the same 1-in-20 sapling drop as manually
-  broken leaves.
-- Fences block jumps for players, mobs and drops (two-block collision column).
-- All 16 wool colors are placeable; colored wool uses the shared extra wool
-  material rows and dye recipes from one white wool plus an existing colored
-  material (magma paste, regen potion, glass, wheat, sapling, raw meat, stone,
-  iron ingot, diamond ore, obsidian, clay, dirt, cactus, brick, coal ore).
-  Placing a block over a dropped item pushes the drop up onto the block's top
-  surface (and past solid blocks above it) instead of burying it.
-- Flat and sloped rails (legacy state-0, NS/EW and four ramps), boats and
-  minecarts: auto-shaped rails around height steps, port-matched carts with
-  slope gravity/downhill momentum/auto-cornering/corner rider turn, boats with
-  drag/wake particles, mount/dismount/break and item drops, rendered in 3D and
-  saved in the VOXS v26 vehicle tail. PS1 saves (v26 sloped-rail fixtures and
-  v25 rail worlds) load directly on PC.
-- World copy/delete on the WORLDS/list screen with grass-block card icons.
-- Dropped items render as textured, bobbing, spinning sprite quads; mobs
-  reuse the shared PS1 face tiles, palette-tinted body-hide texture and
-  distance leg LOD (pig, cow, sheep, chicken, zombie, skeleton, spider,
-  sapper, wraith, ember, wailer, charred, villager, wolf). The first-person
-  arm holds the selected block/item/tool/bow model; the sky draws the PS1
-  horizon haze, square sun/moon, day/night stars, drifting cloud deck and
-  sunset warmth; terrain top-surface lighting and menu tick parity match PS1
-  (inventory/chest/furnace leave the world running).
-- VXDM v2 demos: recording/playback, DEMOS list on the world list (`T`),
-  `assets/demos/DEMO*.VXD` discovery, title-song-end attract, ATTRACT MODE
-  chain, demo guards and per-demo `LAYOUT0.DAT`/`LAYOUT1.DAT` loading.
-- Diagonal stair-step lines of one block (horizontal and 3D), and thickness
-  2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
-  saved in VOXS v26 (v24/v25 still load); adjacent same-wall doors share their
-  facing and get mirrored hinge sides so they form real double doors (each leaf
-  opens independently). Tall grass, flowers and saplings pop off when the block
-  underneath them is broken, and generated meadow foliage is kept light to
-  limit clearing edits.
-- Weather (rain/thunder cycle, lightning, sky darkening), saved weather state,
-  mob/wolf/dragon save state and day/night clock with persistent time-of-day
-  lock (shared world flag).
-- Soundtrack scheduling and the in-game jukebox, using the shared track table
-  and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
+An SDL gamepad is also supported: `A` = Cross, `B` = Circle, `X` = Square,
+`Y` = Triangle, Back = Select, Start = Start, stick clicks = L3/R3, bumpers =
+L1/R1, triggers = L2/R2, D-pad and both sticks map to the DualShock controls.
 
-Not included on PC yet: the PS1 system-area logo/license screen and
-optical-drive audio CD playback (the jukebox lists the built-in soundtrack
-only; PC demos load from `assets/demos`). The inventory/chest/furnace screens
-follow the PS1 slot layout and grammar, with keyboard controls laid over the
-same actions; gamepad input and the shared frozen layout revision are live.
+Window and display options:
 
-## Music
+- The window auto-fits at an integer scale by default; `--scale N` (1..16, or
+  `auto`) and `--fullscreen`/`--windowed` are launch options. F11-style
+  display settings also live in the in-game OPTIONS tree (the PS1 UI).
+- `--skip-intro` skips the boot intro/splash for automation.
 
-The soundtrack pieces live in `assets/music/MUSIC<n>.XA` (the PS1 CD-XA files
-committed in the repository). On first use of a track the PC port decodes the
-selected channel with the XA ADPCM reference decoder into a temporary WAV
-(under the system temp directory) and streams it through SDL2_mixer. The
-MUSIC volume slider controls music separately from SFX. Track timing, random
-delays between pieces and the jukebox modes (`ONCE` / `LOOP` / `ALL`) follow the
-shared `music_plan.rs` / `musicdata.rs` tables.
+## Scripted input and AI/headless experiments
+
+`--script FILE` feeds a deterministic pad tape alongside the normal host
+clock. Each line is:
+
+```
+<vblank_frame> <buttons_hex_or_dec> [lx ly rx ry]
+```
+
+`buttons` is the PS1 active-high mask (bit 0 Select, 1 L3, 2 R3, 3 Start,
+4 Up, 5 Right, 6 Down, 7 Left, 8 L2, 9 R2, 10 L1, 11 R1, 12 Triangle,
+13 Circle, 14 Cross, 15 Square); optional stick bytes are `0..=255` with
+`128` centred. For example `30 0x4010` holds Up + Cross from frame 30 until
+the next entry.
+
+Host launch shortcuts enter game states without walking the menus:
+
+- `--new-world --seed N [--flat|--sky]` starts a fresh world directly.
+- `--load-slot N` loads world slot `N` (1-based file slot) from the card.
+- `--demo N` starts CD demo `N` (1-based `DEMO<n>.VXD`).
+
+Headless captures use SDL's dummy drivers and write a PPM screenshot:
+
+```bash
+make pc
+pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/world.ppm \
+    --new-world --seed 42 --frames 30 --skip-intro --speed 4 --headless
+pc/target/release/voxide-pc --card /tmp/card.mcd --load-slot 7 \
+    --shot /tmp/loaded.ppm --frames 20 --skip-intro --speed 4 --headless
+```
+
+`--speed N` scales the wall-clock VBlank rate (1 = normal 60 Hz); `--frames N`
+counts presented frames; `--exit-after-frames` exits after that many frames
+even without `--shot`.
+
+## Implemented on PC
+
+Because the game code is shared, every PS1 feature is present on PC:
+world streaming/generation (Normal/Flat/Sky, Overworld/Inferno/Void),
+block breaking/placing and shaped blocks, crafting/furnaces/chests/signs/
+jukebox, mobs and combat/bows/fishing/sleeping, fluids/fire/TNT/blasts,
+redstone/pistons, weather/lightning, crops/saplings, boats/minecarts/rails,
+slot inventory/armor/off-hand, VOXS v26 saves, VXDM demo recording/playback,
+DEMOS list, CD `DEMO*.VXD` demos, title-song-end attract, ATTRACT MODE,
+the Purring Cat Studios intro and the frozen `LAYOUT<n>.DAT` layout
+revisions. The map editor and card/save CLI remain PC extras.
+
+## Music and sound effects
+
+- The game uploads the cooked SFX bank from the virtual disc's `WORLD.PAK`
+  chunk into host SPU RAM and triggers voices through the real PS1 SPU
+  register writes. The host decodes those ADPCM samples on key-on and plays
+  them through SDL2_mixer at the PS1 pitch/volume.
+- `assets/music/MUSIC<n>.XA` (and `assets/intro/INTRO.XA`) are decoded from
+  the XA ADPCM channels on demand into cached temporary WAVs under the system
+  temporary directory, streamed through SDL2_mixer. Track scheduling, delays,
+  jukebox modes (`ONCE`/`LOOP`/`ALL`) and volume follow the shared
+  `music_plan.rs`/`musicdata.rs` tables and settings profile.
+- Audio-CD drive playback is intentionally absent (the game disc's built-in
+  soundtrack works).
+
+## How it stays in sync with the PS1 code
+
+`pc/host/voxide-game` compiles `game/src/main.rs` directly as the host game
+library (no copies). The game imports the same `psx_*` crates as on PS1;
+`pc/host/` provides host shims only where the console hardware must be
+replaced:
+
+- `psx-io` (host GPU/DMA/SPU/CD-ISO/SIO0/timers; GPU command stream goes to
+  `voxide-ps1-gpu`)
+- `psx-rt` (VBlank clock, synchronous presenter, tty, scratchpad no-op)
+- `psx-spu` (build-time patched `.psoxide` source routed to host SPU registers)
+- `psx-pack` (build-time copy with the MIPS cfg gates removed)
+- thin SDK wrapper packages whose `[lib] path` points directly at the
+  `.psoxide` crate sources (GPU/VRAM/font/display/pad/sfx/mc/settings/splash/fx)
+- `voxide-host` (window/input/screenshot/virtual disc/card file/audio)
+- `voxide-native` (CLI and entry point)
+
+`pc/build.rs` remains only for the separate map editor/tooling modules in
+`pc/src/` (shared table copies and the old top-down world preview). The game
+binary no longer uses those copies.
+
+The PS1-only hooks in `game/src/main.rs` are compiled out on MIPS: host
+`main` export, launch shortcuts (`--new-world`/`--load-slot`/`--demo`) and
+`--skip-intro`. Keep changes to `game/src` compiling on both targets and run
+`make host-tests`, `make compile` and `make pc-test`.
 
 ## Map editor
 
 The crate also builds a native GUI map editor, `voxide-map-editor`, for making
-VoXide maps without playing:
+VoXide maps without playing. It remains a separate host tool with its own
+top-down preview and writes the same VOXS v26 edit list, so saved maps load
+directly on PS1 or in the true PC port:
 
 ```bash
 make pc-map-editor
@@ -217,9 +198,8 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v26 edit list as the game, so saved maps load directly on PS1 or
-PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
-seed + edits, exactly like a normal save.
+the same VOXS v26 edit list as the game. Save to a PS1 memory-card image with
+`Ctrl+S`; changes are stored as seed + edits, exactly like a normal save.
 
 Editor controls:
 
@@ -250,7 +230,8 @@ possible too.
 ```
 voxide-pc [--card PATH] [play]
 voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
-voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky] [--load-slot N] [--demo N]
+voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
+          [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image
@@ -263,41 +244,13 @@ voxide-pc save import-card CARD SLOT FILE   write a world payload into a card
 voxide-pc save info                         print save format details
 ```
 
-`--shot` is headless (SDL dummy drivers) and writes a PPM screenshot, which is
-useful for automated smoke tests:
+`--assets DIR` or `$VOXIDE_ASSETS` overrides the cooked asset directory
+(`assets/`, found by walking up from the working directory or executable by
+default).
 
-```bash
-make pc
-pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
-    --new-world --seed 42 --frames 2
-```
+## Known platform differences
 
-## How it stays in sync with the PS1 code
-
-`pc/build.rs` copies the shared PS1 source files from `game/src/` into
-`OUT_DIR` on every build and `include!`s them:
-
-- `bstate.rs`, `mode.rs`, `inventory.rs`, `layoutfile.rs`, `introdata.rs`,
-  `edits.rs`, `shape.rs`, `texdata.rs`, `tex.rs`, `units.rs`,
-  `music_plan.rs`, `musicdata.rs`, `card_icon.rs`, `demo.rs`
-- gameplay rule modules shared directly: `blast.rs`, `flame.rs`, `redstone.rs`,
-  `mob.rs`, `sleep.rs`, `bow.rs`
-- `vehicle.rs` is a host port of the PS1 vehicle fixed-point physics and VOXS
-  v26 tail layout (`pc/src/vehicle.rs`), sharing `bstate.rs`/`shape.rs` rail
-  states and shapes.
-
-The generated copies strip MIPS-only `#[optimize]` attributes and inner doc
-comments, and append a host-only texel accessor to `tex.rs`. The PS1 source
-files are not modified for PC. Save serialization is implemented separately in
-`pc/src/save.rs` against the same byte layout, and uses the same shared
-`psx-mc` / `psx-settings` crates as the PS1 build for the card filesystem and
-settings record.
-
-Shared gameplay modules call the PS1 `crate::world` / `crate::sfx` / particle
-API. `pc/src/shim.rs` provides a small single-threaded active-world facade
-(installed for the duration of a simulation call) and queues side effects
-(sounds, particles, explosion requests) for the PC game loop. `pc/src/sim.rs`
-owns the host-side world simulation state (fluid queue, fire pool, redstone
-net, weather, crops, particles, drops and blast application); `pc/src/tnt.rs`
-implements primed TNT on top of the shared `blast.rs` math; `pc/src/music.rs`
-and `pc/src/xa.rs` implement soundtrack scheduling and XA decoding.
+- No Sony PlayStation system-area logo/license screen in public PC builds.
+- No optical drive/audio-CD track playback; game-disc XA soundtrack works.
+- Host window scaling/input mapping and the map editor/CLI are PC extras.
+- Headless runs are silent and use SDL dummy drivers.

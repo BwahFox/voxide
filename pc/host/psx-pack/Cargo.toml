@@ -1,0 +1,16 @@
+[package]
+name = "psx-pack"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_pack"
+path = "src/lib.rs"
+
+[dependencies]
+psx-io = { path = "../psx-io" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }

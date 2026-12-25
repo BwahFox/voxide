@@ -1,0 +1,18 @@
+[package]
+name = "psx-rt"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+name = "psx_rt"
+path = "src/lib.rs"
+
+[dependencies]
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-io = { path = "../psx-io" }
+psx-gpu = { path = "../psx-gpu" }
+psx-tick = { path = "../../../.psoxide/sdk/crates/psx-tick" }
+voxide-host = { path = "../voxide-host" }

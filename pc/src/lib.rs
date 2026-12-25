@@ -63,7 +63,6 @@ pub mod demo {
     include!(concat!(env!("OUT_DIR"), "/demo.rs"));
 }
 
-pub mod audio;
 pub mod blast {
     include!(concat!(env!("OUT_DIR"), "/blast.rs"));
 }
@@ -76,15 +75,9 @@ pub mod flame {
     include!(concat!(env!("OUT_DIR"), "/flame.rs"));
 }
 pub mod font;
-pub mod demo_run;
-pub mod game;
-pub mod intro;
-pub mod layout;
 pub mod mob {
     include!(concat!(env!("OUT_DIR"), "/mob.rs"));
 }
-pub mod music;
-pub mod recipes;
 pub mod redstone {
     include!(concat!(env!("OUT_DIR"), "/redstone.rs"));
 }
@@ -102,7 +95,6 @@ pub mod tnt;
 pub mod vehicle;
 pub mod weather;
 pub mod world;
-pub mod xa;
 
 pub use shim::*;
 

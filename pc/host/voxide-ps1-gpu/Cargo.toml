@@ -1,0 +1,15 @@
+[package]
+name = "voxide-ps1-gpu"
+version = "1.1.1"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Host-side PS1 GPU command rasterizer vendored from PSoXide-emulator (GPL-2.0-or-later) for the native PC port"
+
+[lib]
+doctest = false
+test = false
+name = "voxide_ps1_gpu"
+path = "src/lib.rs"
+
+[dependencies]
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }

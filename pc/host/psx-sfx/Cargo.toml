@@ -1,0 +1,17 @@
+[package]
+name = "psx-sfx"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_sfx"
+path = "../../../.psoxide/sdk/crates/psx-sfx/src/lib.rs"
+
+[dependencies]
+psx-spu = { path = "../psx-spu" }
+psx-asset = { path = "../../../.psoxide/sdk/crates/psx-asset" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }

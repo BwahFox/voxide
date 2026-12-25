@@ -1,0 +1,22 @@
+[package]
+name = "psx-mc"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_mc"
+path = "../../../.psoxide/sdk/crates/psx-mc/src/lib.rs"
+
+[dependencies]
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+psx-io = { path = "../psx-io", optional = true }
+psx-hw = { path = "../../../.psoxide/crates/psx-hw", optional = true }
+
+[features]
+default = ["hw"]
+hw = ["dep:psx-io", "dep:psx-hw"]
+compress = []

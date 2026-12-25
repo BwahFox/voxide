@@ -1,0 +1,17 @@
+[package]
+name = "psx-vram"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_vram"
+path = "../../../.psoxide/sdk/crates/psx-vram/src/lib.rs"
+
+[dependencies]
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-io = { path = "../psx-io" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }

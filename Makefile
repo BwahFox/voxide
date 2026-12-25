@@ -343,7 +343,7 @@ pc: psoxide
 	@echo "PC BIN -> $(PC_BIN)"
 
 pc-test: psoxide
-	cd "$(PC_DIR)" && cargo test
+	cd "$(PC_DIR)" && cargo test --workspace
 
 pc-run: pc
 	"$(PC_BIN)" $(if $(strip $(CARD)),--card "$(CARD)",)

@@ -1,0 +1,5 @@
+# The PS1 game builds GPU ordering tables as 24-bit low-RAM addresses. Host
+# static data must therefore live in the low 16 MiB with a fixed load address:
+# build non-PIE so pointer truncation to the 24-bit DMA address is reversible.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-no-pie"]

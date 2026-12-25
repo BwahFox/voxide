@@ -1,0 +1,23 @@
+[package]
+name = "psx-settings"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_settings"
+path = "../../../.psoxide/sdk/crates/psx-settings/src/lib.rs"
+
+[dependencies]
+psx-mc = { path = "../psx-mc", optional = true }
+psx-display = { path = "../psx-display" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+psx-pad = { path = "../psx-pad" }
+
+[features]
+default = ["card"]
+card = ["dep:psx-mc"]
+overlay-local = []

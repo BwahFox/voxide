@@ -1,0 +1,19 @@
+[package]
+name = "psx-font"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_font"
+path = "../../../.psoxide/sdk/crates/psx-font/src/lib.rs"
+
+[dependencies]
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-io = { path = "../psx-io" }
+psx-gpu = { path = "../psx-gpu" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+psx-vram = { path = "../psx-vram" }

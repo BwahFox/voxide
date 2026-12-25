@@ -1,0 +1,19 @@
+[package]
+name = "voxide-native"
+version = "1.1.1"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+name = "voxide_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voxide-native"
+path = "src/main.rs"
+
+[dependencies]
+voxide-host = { path = "../voxide-host" }
+voxide-game = { path = "../voxide-game" }

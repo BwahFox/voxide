@@ -1,0 +1,64 @@
+[package]
+name = "voxide-game"
+version = "1.1.1"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "voxide_game"
+path = "../../../game/src/main.rs"
+
+[dependencies]
+psx-telemetry = { path = "../../../.psoxide/sdk/crates/psx-telemetry" }
+psx-rt = { path = "../psx-rt" }
+psx-sfx = { path = "../psx-sfx" }
+psx-gpu = { path = "../psx-gpu" }
+psx-display = { path = "../psx-display" }
+psx-io = { path = "../psx-io" }
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-pad = { path = "../psx-pad" }
+psx-tick = { path = "../../../.psoxide/sdk/crates/psx-tick" }
+psx-font = { path = "../psx-font" }
+psx-splash = { path = "../psx-splash" }
+psx-core = { path = "../psx-core" }
+psx-vram = { path = "../psx-vram" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+psx-gte = { path = "../../../.psoxide/sdk/crates/psx-gte" }
+psx-spu = { path = "../psx-spu" }
+psx-pack = { path = "../psx-pack" }
+psx-mc = { path = "../psx-mc" }
+psx-settings = { path = "../psx-settings" }
+psx-fx = { path = "../psx-fx" }
+
+[features]
+default = []
+receipts = []
+emulator-telemetry = []
+lockstep = []
+ui-fixture = []
+block-lab = []
+torch-lab = []
+edit-lab = []
+portal-views = []
+pick-lab = []
+look-lab = []
+tool-lab = []
+lab-demo = []
+ram-stress = []
+ram-stress-blk = []
+mob-lab = []
+tune-lab = []
+save-lab = []
+save-pull = []
+fire-lab = []
+tnt-lab = []
+tnt-meadow = []
+storm-lab = []
+storm-calm = []
+storm-desert = []
+storm-snow = []
+music-lab = []
+hwtest = []

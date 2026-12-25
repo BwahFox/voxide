@@ -655,6 +655,30 @@ impl Mixer {
             Mix_PlayChannelTimed(-1, chunk, 0, -1);
         }
     }
+    /// Play a WAV at an explicit 0..=128 level (used by the true-port SPU
+    /// voice bridge, which scales from the PS1 voice volume registers).
+    pub fn play_wav_volume(&mut self, key: &str, path: &str, volume: i32) {
+        if !self.ok {
+            return;
+        }
+        let chunk = if let Some(&c) = self.chunks.get(key) {
+            c
+        } else {
+            let Ok(c) = CString::new(path) else {
+                return;
+            };
+            let ptr = unsafe { Mix_LoadWAV(c.as_ptr()) };
+            if ptr.is_null() {
+                return;
+            }
+            self.chunks.insert(key.to_string(), ptr);
+            ptr
+        };
+        unsafe {
+            Mix_VolumeChunk(chunk, volume.clamp(0, 128));
+            Mix_PlayChannelTimed(-1, chunk, 0, -1);
+        }
+    }
     pub fn stop_all(&self) {
         if self.ok {
             unsafe { Mix_HaltChannel(-1) };

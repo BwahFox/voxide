@@ -137,8 +137,9 @@ make disc
 The repository has two long-lived branches:
 
 - **`main`** — the PlayStation 1 game (this branch).
-- **`pc-port`** — the PS1 game plus the experimental native PC port, GUI map
-  editor and PC tooling; see `pc/README.md` on that branch.
+- **`pc-port`** — the PS1 game plus the true native PC port (runs the actual
+  PS1 game source through a host platform layer), GUI map editor and PC
+  tooling; see `pc/README.md` and `docs/PC-PARITY.md` on that branch.
 
 ```bash
 make psoxide      # import the revisions in components.lock.json

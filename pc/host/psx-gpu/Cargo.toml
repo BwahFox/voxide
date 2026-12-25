@@ -1,0 +1,17 @@
+[package]
+name = "psx-gpu"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_gpu"
+path = "../../../.psoxide/sdk/crates/psx-gpu/src/lib.rs"
+
+[dependencies]
+bitflags = { version = "2.6", default-features = false }
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-io = { path = "../psx-io" }

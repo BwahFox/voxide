@@ -1,0 +1,957 @@
+//! Host platform services for the native VoXide port: clock/VBlank cadence,
+//! SDL window + input, headless screenshots, the memory-card image and the
+//! virtual game disc built from the repo's cooked assets.
+//!
+//! Nothing in this crate knows about PS1 game rules. The host `psx-io` /
+//! `psx-rt` shims translate PS1 hardware calls into these services.
+
+#![allow(static_mut_refs)]
+
+#[path = "../../../src/sdl.rs"]
+pub mod sdl;
+pub mod xa;
+
+use std::collections::HashMap;
+
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub use sdl::{Event, PadRaw, Sdl};
+
+pub const BUTTON_SELECT: u16 = 1 << 0;
+pub const BUTTON_L3: u16 = 1 << 1;
+pub const BUTTON_R3: u16 = 1 << 2;
+pub const BUTTON_START: u16 = 1 << 3;
+pub const BUTTON_UP: u16 = 1 << 4;
+pub const BUTTON_RIGHT: u16 = 1 << 5;
+pub const BUTTON_DOWN: u16 = 1 << 6;
+pub const BUTTON_LEFT: u16 = 1 << 7;
+pub const BUTTON_L2: u16 = 1 << 8;
+pub const BUTTON_R2: u16 = 1 << 9;
+pub const BUTTON_L1: u16 = 1 << 10;
+pub const BUTTON_R1: u16 = 1 << 11;
+pub const BUTTON_TRIANGLE: u16 = 1 << 12;
+pub const BUTTON_CIRCLE: u16 = 1 << 13;
+pub const BUTTON_CROSS: u16 = 1 << 14;
+pub const BUTTON_SQUARE: u16 = 1 << 15;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub headless: bool,
+    pub shot: Option<PathBuf>,
+    /// Present frames before writing `shot` / exiting headless.
+    pub frames: u32,
+    pub exit_after_frames: bool,
+    pub card_path: PathBuf,
+    pub assets_dir: Option<PathBuf>,
+    pub speed: f64,
+    pub scale: Option<u8>,
+    pub fullscreen: bool,
+    pub skip_intro: bool,
+    pub input_script: Option<PathBuf>,
+    /// Host startup shortcut: start a new world immediately (seed, flat, sky).
+    pub new_world: Option<(i32, bool, bool)>,
+    /// Host startup shortcut: load a card world slot (0-based) immediately.
+    pub load_slot: Option<u8>,
+    /// Host startup shortcut: play a CD demo index (0-based) immediately.
+    pub demo_cd: Option<usize>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            headless: false,
+            shot: None,
+            frames: u32::MAX,
+            exit_after_frames: false,
+            card_path: default_card_path(),
+            assets_dir: None,
+            speed: 1.0,
+            scale: None,
+            fullscreen: false,
+            skip_intro: false,
+            input_script: None,
+            new_world: None,
+            load_slot: None,
+            demo_cd: None,
+        }
+    }
+}
+
+pub fn default_card_path() -> PathBuf {
+    if let Ok(p) = std::env::var("VOXIDE_CARD") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(x) = std::env::var("XDG_DATA_HOME") {
+        if !x.is_empty() {
+            return PathBuf::from(x).join("voxide-pc").join("memorycard.mcd");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("voxide-pc")
+        .join("memorycard.mcd")
+}
+
+pub fn find_assets_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("VOXIDE_ASSETS") {
+        let d = PathBuf::from(p);
+        if d.is_dir() {
+            return Some(d);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur: Option<&Path> = Some(cwd.as_path());
+        while let Some(p) = cur {
+            for cand in [p.join("assets"), p.join("..").join("assets")] {
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+            cur = p.parent();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(p) = cur {
+            let cand = p.join("assets");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+            cur = p.parent();
+        }
+    }
+    None
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct PadInput {
+    pub buttons: u16,
+    pub lx: u8,
+    pub ly: u8,
+    pub rx: u8,
+    pub ry: u8,
+}
+
+impl Default for PadInput {
+    fn default() -> Self {
+        Self {
+            buttons: 0,
+            lx: 0x80,
+            ly: 0x80,
+            rx: 0x80,
+            ry: 0x80,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TapePoint {
+    frame: u32,
+    buttons: u16,
+    sticks: Option<[u8; 4]>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+enum DiscSource {
+    File(PathBuf),
+    Memory(Vec<u8>),
+    Zero,
+}
+
+struct DiscFile {
+    name: String,
+    lba: u32,
+    size: u32,
+    source: DiscSource,
+}
+
+struct Disc {
+    files: Vec<DiscFile>,
+    sectors: u32,
+}
+
+impl Disc {
+    fn empty() -> Self {
+        Self {
+            files: Vec::new(),
+            sectors: 0,
+        }
+    }
+
+    fn add_file(&mut self, name: &str, source: DiscSource, size: u32, lba: Option<u32>) {
+        let lba = lba.unwrap_or_else(|| self.sectors.max(2048));
+        let sectors = (size.max(1) + 2047) / 2048;
+        if lba.checked_add(sectors).is_some() {
+            self.sectors = self.sectors.max(lba + sectors);
+        }
+        self.files.push(DiscFile {
+            name: name.to_string(),
+            lba,
+            size,
+            source,
+        });
+    }
+
+    fn find(&self, name: &str) -> Option<(u32, u32)> {
+        self.files
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| (f.lba, f.size))
+    }
+
+    fn read_sector(&self, lba: u32, out: &mut [u8; 2048]) -> bool {
+        out.fill(0);
+        let Some(file) = self
+            .files
+            .iter()
+            .find(|f| lba >= f.lba && lba < f.lba + (f.size.max(1) + 2047) / 2048)
+        else {
+            return false;
+        };
+        let off = (lba - file.lba) as usize * 2048;
+        let remain = (file.size as usize).saturating_sub(off);
+        if remain == 0 {
+            return true;
+        }
+        let take = remain.min(2048);
+        match &file.source {
+            DiscSource::Zero => {}
+            DiscSource::Memory(bytes) => {
+                if off < bytes.len() {
+                    let n = take.min(bytes.len() - off);
+                    out[..n].copy_from_slice(&bytes[off..off + n]);
+                }
+            }
+            DiscSource::File(path) => {
+                if let Ok(mut f) = fs::File::open(path) {
+                    if f.seek(SeekFrom::Start(off as u64)).is_ok() {
+                        let mut tmp = vec![0u8; take];
+                        if f.read_exact(&mut tmp).is_ok() {
+                            out[..take].copy_from_slice(&tmp);
+                        } else if let Ok(n) = f.read(&mut tmp) {
+                            out[..n].copy_from_slice(&tmp[..n]);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+fn fnv1a32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h
+}
+
+fn build_world_pack(assets: &Path) -> Option<Vec<u8>> {
+    let dir = assets.join("sfx").join("pak");
+    let payload = fs::read(dir.join("chunk_3000.bin")).ok()?;
+    let payload_sectors = ((payload.len().max(1) + 2047) / 2048) as u32;
+    let total_sectors = 1 + payload_sectors;
+    let mut pack = vec![0u8; (1 + payload_sectors as usize) * 2048];
+    pack[..8].copy_from_slice(b"PSOXWPAK");
+    pack[8..12].copy_from_slice(&1u32.to_le_bytes());
+    pack[12..16].copy_from_slice(&1u32.to_le_bytes());
+    pack[16..20].copy_from_slice(&total_sectors.to_le_bytes());
+    pack[20..24].copy_from_slice(&1u32.to_le_bytes());
+    pack[24..28].copy_from_slice(&24u32.to_le_bytes());
+    // Entry 0 at byte 28.
+    pack[28..32].copy_from_slice(&3000u32.to_le_bytes());
+    pack[32..36].copy_from_slice(&1u32.to_le_bytes());
+    pack[36..40].copy_from_slice(&payload_sectors.to_le_bytes());
+    pack[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    pack[44..48].copy_from_slice(&fnv1a32(&payload).to_le_bytes());
+    pack[2048..2048 + payload.len()].copy_from_slice(&payload);
+    Some(pack)
+}
+
+fn build_disc(assets: Option<&Path>) -> Disc {
+    let mut disc = Disc::empty();
+    let Some(assets) = assets else {
+        return disc;
+    };
+    if let Some(pack) = build_world_pack(assets) {
+        let size = pack.len() as u32;
+        disc.add_file("WORLD.PAK", DiscSource::Memory(pack), size, Some(1024));
+    }
+    let add_asset = |disc: &mut Disc, name: &str, rel: &str| {
+        let path = assets.join(rel);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() {
+                let size = meta.len().min(u32::MAX as u64) as u32;
+                disc.add_file(name, DiscSource::File(path), size, None);
+            }
+        }
+    };
+    add_asset(&mut disc, "INTRO.XA", "intro/INTRO.XA");
+    for n in 1..=3 {
+        add_asset(
+            &mut disc,
+            &format!("MUSIC{}.XA", n),
+            &format!("music/MUSIC{}.XA", n),
+        );
+    }
+    for n in 0..=15 {
+        add_asset(
+            &mut disc,
+            &format!("LAYOUT{}.DAT", n),
+            &format!("layouts/LAYOUT{}.DAT", n),
+        );
+    }
+    for n in 1..=8 {
+        add_asset(
+            &mut disc,
+            &format!("DEMO{}.VXD", n),
+            &format!("demos/DEMO{}.VXD", n),
+        );
+    }
+    disc
+}
+
+struct CardState {
+    path: PathBuf,
+    data: Box<[u8; 131072]>,
+    dirty: bool,
+}
+
+impl CardState {
+    fn open(path: PathBuf) -> Self {
+        let mut data = Box::new([0u8; 131072]);
+        if let Ok(bytes) = fs::read(&path) {
+            if bytes.len() == data.len() {
+                data.copy_from_slice(&bytes);
+            }
+        }
+        Self {
+            path,
+            data,
+            dirty: false,
+        }
+    }
+    fn save(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let tmp = self.path.with_extension("mcd.tmp");
+        if fs::write(&tmp, self.data.as_slice()).is_ok() {
+            let _ = fs::rename(&tmp, &self.path);
+            self.dirty = false;
+        }
+    }
+}
+
+struct Host {
+    cfg: Config,
+    start: Instant,
+    sdl: Option<Sdl>,
+    keys: [bool; 512],
+    mouse_buttons: u8,
+    mouse_dx: f64,
+    mouse_dy: f64,
+    tape: Vec<TapePoint>,
+    pad: PadInput,
+    present_count: u32,
+    shot_written: bool,
+    disc: Disc,
+    card: CardState,
+    mixer: Option<sdl::Mixer>,
+    xa_cache: HashMap<String, PathBuf>,
+    sfx_written: HashMap<String, PathBuf>,
+    audio_dir: PathBuf,
+}
+
+static mut HOST: Option<Host> = None;
+
+fn host() -> &'static mut Host {
+    unsafe { (*std::ptr::addr_of_mut!(HOST)).as_mut().expect("voxide_host::init not called") }
+}
+
+fn parse_tape(path: &Path) -> Vec<TapePoint> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let Ok(frame) = parts[0].parse::<u32>() else {
+            continue;
+        };
+        let parse_num = |s: &str| -> Option<u32> {
+            if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                u32::from_str_radix(h, 16).ok()
+            } else {
+                s.parse::<u32>().ok()
+            }
+        };
+        let Some(buttons) = parse_num(parts[1]) else {
+            continue;
+        };
+        let sticks = if parts.len() >= 6 {
+            Some([
+                parse_num(parts[2]).unwrap_or(128) as u8,
+                parse_num(parts[3]).unwrap_or(128) as u8,
+                parse_num(parts[4]).unwrap_or(128) as u8,
+                parse_num(parts[5]).unwrap_or(128) as u8,
+            ])
+        } else {
+            None
+        };
+        out.push(TapePoint {
+            frame,
+            buttons: buttons as u16,
+            sticks,
+        });
+    }
+    out.sort_by_key(|p| p.frame);
+    out
+}
+
+pub fn init(cfg: Config) {
+    let assets = cfg.assets_dir.clone().or_else(find_assets_dir);
+    let disc = build_disc(assets.as_deref());
+    let card = CardState::open(cfg.card_path.clone());
+    let tape = cfg
+        .input_script
+        .as_deref()
+        .map(parse_tape)
+        .unwrap_or_default();
+    let sdl = if cfg.headless {
+        None
+    } else {
+        let scale = cfg.scale.unwrap_or(3).clamp(1, 16) as usize;
+        match Sdl::new_scaled("VoXide Deluxe - PC Port", 320, 240, false, scale) {
+            Ok(mut s) => {
+                if cfg.fullscreen {
+                    s.set_fullscreen(true);
+                }
+                s.set_relative_mouse(true);
+                Some(s)
+            }
+            Err(e) => {
+                eprintln!("voxide-host: window init failed ({e}); running headless");
+                None
+            }
+        }
+    };
+    let mixer = if cfg.headless { None } else { Some(sdl::Mixer::new()) };
+    let audio_dir = std::env::temp_dir().join(format!("voxide-pc-audio-{}", std::process::id()));
+    let _ = fs::create_dir_all(&audio_dir);
+    let host = Host {
+        cfg,
+        start: Instant::now(),
+        sdl,
+        keys: [false; 512],
+        mouse_buttons: 0,
+        mouse_dx: 0.0,
+        mouse_dy: 0.0,
+        tape,
+        pad: PadInput::default(),
+        present_count: 0,
+        shot_written: false,
+        disc,
+        card,
+        mixer,
+        xa_cache: HashMap::new(),
+        sfx_written: HashMap::new(),
+        audio_dir,
+    };
+    unsafe { *std::ptr::addr_of_mut!(HOST) = Some(host) };
+}
+
+pub fn vblank_count() -> u32 {
+    let h = host();
+    let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
+    secs.max(0.0) as u32
+}
+
+pub fn next_vblank_time(current: u32) -> Instant {
+    let h = host();
+    let period = 1.0 / (60.0 * h.cfg.speed.max(0.01));
+    h.start + Duration::from_secs_f64((current as f64 + 1.0) * period)
+}
+
+pub fn wait_next_vblank() {
+    poll_input();
+    let cur = vblank_count();
+    let target = next_vblank_time(cur);
+    loop {
+        let now = Instant::now();
+        if now >= target {
+            break;
+        }
+        let remain = target - now;
+        if remain > Duration::from_micros(400) {
+            std::thread::sleep(remain - Duration::from_micros(250));
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+    poll_input();
+}
+
+pub fn sleep_ms(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+pub fn skip_intro() -> bool {
+    host().cfg.skip_intro
+}
+
+fn poll_input() {
+    let h = host();
+    let mut events = Vec::new();
+    if let Some(sdl) = h.sdl.as_mut() {
+        events = sdl.poll_events();
+    }
+    let mut gamepad = PadRaw::default();
+    if let Some(sdl) = h.sdl.as_mut() {
+        gamepad = sdl.poll_pad();
+    }
+    for ev in &events {
+        match ev {
+            Event::Quit => {
+                cleanup_and_exit(0);
+            }
+            Event::Key { sc, down, .. } => {
+                if *sc >= 0 && (*sc as usize) < h.keys.len() {
+                    h.keys[*sc as usize] = *down;
+                }
+            }
+            Event::MouseMove { dx, dy, .. } => {
+                h.mouse_dx += *dx as f64;
+                h.mouse_dy += *dy as f64;
+            }
+            Event::MouseButton { button, down } => {
+                let bit = match *button {
+                    1 => 1,
+                    3 => 2,
+                    _ => 0,
+                };
+                if bit != 0 {
+                    if *down {
+                        h.mouse_buttons |= bit;
+                    } else {
+                        h.mouse_buttons &= !bit;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let key = |sc: i32| -> bool {
+        sc >= 0 && (sc as usize) < h.keys.len() && h.keys[sc as usize]
+    };
+    let mut buttons = 0u16;
+    // Movement: WASD drives D-pad + left stick.
+    let mut lx: i32 = 128;
+    let mut ly: i32 = 128;
+    if key(sdl::SC_W) {
+        buttons |= BUTTON_UP;
+        ly = 0;
+    }
+    if key(sdl::SC_S) {
+        buttons |= BUTTON_DOWN;
+        ly = 255;
+    }
+    if key(sdl::SC_A) {
+        buttons |= BUTTON_LEFT;
+        lx = 0;
+    }
+    if key(sdl::SC_D) {
+        buttons |= BUTTON_RIGHT;
+        lx = 255;
+    }
+    // Look: arrows + relative mouse -> right stick.
+    let mut rx: i32 = 128;
+    let mut ry: i32 = 128;
+    if key(sdl::SC_LEFT) {
+        rx = 0;
+    }
+    if key(sdl::SC_RIGHT) {
+        rx = 255;
+    }
+    if key(sdl::SC_UP) {
+        ry = 0;
+    }
+    if key(sdl::SC_DOWN) {
+        ry = 255;
+    }
+    let mdx = (h.mouse_dx * 12.0).clamp(-127.0, 127.0) as i32;
+    let mdy = (h.mouse_dy * 12.0).clamp(-127.0, 127.0) as i32;
+    if mdx != 0 {
+        rx = (rx + mdx).clamp(0, 255);
+    }
+    if mdy != 0 {
+        ry = (ry - mdy).clamp(0, 255);
+    }
+    h.mouse_dx = 0.0;
+    h.mouse_dy = 0.0;
+    // Buttons.
+    if key(sdl::SC_SPACE) || key(sdl::SC_RETURN) {
+        buttons |= BUTTON_CROSS;
+    }
+    if key(sdl::SC_LSHIFT) || key(sdl::SC_RSHIFT) || key(sdl::SC_BACKSPACE) {
+        buttons |= BUTTON_CIRCLE;
+    }
+    if key(sdl::SC_TAB) || key(sdl::SC_ESCAPE) {
+        buttons |= BUTTON_START;
+    }
+    if key(sdl::SC_DELETE) {
+        buttons |= BUTTON_SELECT;
+    }
+    if key(sdl::SC_E) {
+        buttons |= BUTTON_L2;
+    }
+    if key(sdl::SC_F) {
+        buttons |= BUTTON_R2;
+    }
+    if key(sdl::SC_Q) {
+        buttons |= BUTTON_L1;
+    }
+    if key(sdl::SC_R) {
+        buttons |= BUTTON_R1;
+    }
+    if key(sdl::SC_Z) {
+        buttons |= BUTTON_L3;
+    }
+    if key(sdl::SC_X) {
+        buttons |= BUTTON_R3;
+    }
+    if key(sdl::SC_C) {
+        buttons |= BUTTON_TRIANGLE;
+    }
+    if key(sdl::SC_V) {
+        buttons |= BUTTON_SQUARE;
+    }
+    if key(sdl::SC_J) {
+        buttons |= BUTTON_SQUARE;
+    }
+    if h.mouse_buttons & 1 != 0 {
+        buttons |= BUTTON_R2;
+    }
+    if h.mouse_buttons & 2 != 0 {
+        buttons |= BUTTON_L2;
+    }
+    // Gamepad mapping (mirrors the old PC port's pad mapping).
+    if gamepad.connected {
+        if gamepad.button(sdl::PAD_BUTTON_A) {
+            buttons |= BUTTON_CROSS;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_B) {
+            buttons |= BUTTON_CIRCLE;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_X) {
+            buttons |= BUTTON_SQUARE;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_Y) {
+            buttons |= BUTTON_TRIANGLE;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_BACK) {
+            buttons |= BUTTON_SELECT;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_START) {
+            buttons |= BUTTON_START;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_LEFTSTICK) {
+            buttons |= BUTTON_L3;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_RIGHTSTICK) {
+            buttons |= BUTTON_R3;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_LEFTSHOULDER) {
+            buttons |= BUTTON_L1;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_RIGHTSHOULDER) {
+            buttons |= BUTTON_R1;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_DPAD_UP) {
+            buttons |= BUTTON_UP;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_DPAD_DOWN) {
+            buttons |= BUTTON_DOWN;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_DPAD_LEFT) {
+            buttons |= BUTTON_LEFT;
+        }
+        if gamepad.button(sdl::PAD_BUTTON_DPAD_RIGHT) {
+            buttons |= BUTTON_RIGHT;
+        }
+        if gamepad.axes[sdl::PAD_AXIS_TRIGGERLEFT] > 8000 {
+            buttons |= BUTTON_L2;
+        }
+        if gamepad.axes[sdl::PAD_AXIS_TRIGGERRIGHT] > 8000 {
+            buttons |= BUTTON_R2;
+        }
+        let ax = |v: i16| -> i32 {
+            let n = v as i32;
+            if n.abs() < 6000 {
+                128
+            } else {
+                (128 + (n * 127 / 32767)).clamp(0, 255)
+            }
+        };
+        let glx = ax(gamepad.axes[sdl::PAD_AXIS_LEFTX]);
+        let gly = ax(gamepad.axes[sdl::PAD_AXIS_LEFTY]);
+        let grx = ax(gamepad.axes[sdl::PAD_AXIS_RIGHTX]);
+        let gry = ax(gamepad.axes[sdl::PAD_AXIS_RIGHTY]);
+        if (glx - 128).abs() > 16 {
+            lx = glx;
+        }
+        if (gly - 128).abs() > 16 {
+            ly = gly;
+        }
+        if (grx - 128).abs() > 16 {
+            rx = grx;
+        }
+        if (gry - 128).abs() > 16 {
+            ry = gry;
+        }
+    }
+    let mut pad = PadInput {
+        buttons,
+        lx: lx as u8,
+        ly: ly as u8,
+        rx: rx as u8,
+        ry: ry as u8,
+    };
+    // Scripted tape overrides keyboard for deterministic replay experiments.
+    if !h.tape.is_empty() {
+        let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
+        let frame = secs.max(0.0) as u32;
+        let mut active: Option<&TapePoint> = None;
+        for p in &h.tape {
+            if p.frame <= frame {
+                active = Some(p);
+            } else {
+                break;
+            }
+        }
+        if let Some(p) = active {
+            pad.buttons = p.buttons;
+            if let Some(s) = p.sticks {
+                pad.lx = s[0];
+                pad.ly = s[1];
+                pad.rx = s[2];
+                pad.ry = s[3];
+            } else {
+                pad.lx = 128;
+                pad.ly = 128;
+                pad.rx = 128;
+                pad.ry = 128;
+            }
+        }
+    }
+    h.pad = pad;
+}
+
+pub fn pad_input() -> PadInput {
+    host().pad
+}
+
+pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
+    let hst = host();
+    // Poll input and build the next pad snapshot once per presented frame.
+    poll_input();
+    let mut argb = vec![0u32; w * h];
+    for (i, px) in rgba.chunks_exact(4).enumerate() {
+        if i >= argb.len() {
+            break;
+        }
+        argb[i] = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
+    }
+    hst.present_count += 1;
+    if let Some(sdl) = hst.sdl.as_mut() {
+        sdl.present(&argb);
+    }
+    if let Some(path) = hst.cfg.shot.clone() {
+        if !hst.shot_written && hst.present_count >= hst.cfg.frames.max(1) {
+            let _ = write_ppm(&path, w, h, &argb);
+            hst.shot_written = true;
+            if hst.cfg.exit_after_frames {
+                cleanup_and_exit(0);
+            }
+        }
+    }
+    if hst.cfg.exit_after_frames
+        && hst.cfg.shot.is_none()
+        && hst.present_count >= hst.cfg.frames.max(1)
+    {
+        cleanup_and_exit(0);
+    }
+}
+
+fn write_ppm(path: &Path, w: usize, h: usize, argb: &[u32]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut f = fs::File::create(path)?;
+    write!(f, "P6\n{} {}\n255\n", w, h)?;
+    let mut buf = Vec::with_capacity(w * h * 3);
+    for &p in argb {
+        buf.push(((p >> 16) & 255) as u8);
+        buf.push(((p >> 8) & 255) as u8);
+        buf.push((p & 255) as u8);
+    }
+    f.write_all(&buf)
+}
+
+pub fn disc_find(name: &str) -> Option<(u32, u32)> {
+    host().disc.find(name)
+}
+
+pub fn disc_read_sector(lba: u32, out: &mut [u8; 2048]) -> bool {
+    host().disc.read_sector(lba, out)
+}
+
+pub fn card_read_frame(frame: u16, out: &mut [u8; 128]) -> bool {
+    let h = host();
+    if frame >= 1024 {
+        return false;
+    }
+    let at = frame as usize * 128;
+    out.copy_from_slice(&h.card.data[at..at + 128]);
+    true
+}
+
+pub fn card_write_frame(frame: u16, data: &[u8; 128]) -> bool {
+    let h = host();
+    if frame >= 1024 {
+        return false;
+    }
+    let at = frame as usize * 128;
+    h.card.data[at..at + 128].copy_from_slice(data);
+    h.card.dirty = true;
+    true
+}
+
+pub fn card_commit() {
+    host().card.save();
+}
+
+pub fn save_and_exit(code: i32) -> ! {
+    cleanup_and_exit(code);
+}
+
+fn cleanup_and_exit(code: i32) -> ! {
+    if let Some(h) = unsafe { (*std::ptr::addr_of_mut!(HOST)).as_mut() } {
+        h.card.save();
+        if !h.audio_dir.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&h.audio_dir);
+        }
+    }
+    std::process::exit(code);
+}
+
+pub fn start_load_slot() -> Option<u8> {
+    host().cfg.load_slot
+}
+pub fn start_new_world() -> Option<(i32, bool, bool)> {
+    host().cfg.new_world
+}
+pub fn start_demo_cd() -> Option<usize> {
+    host().cfg.demo_cd
+}
+
+pub fn disc_path_for_lba(lba: u32) -> Option<PathBuf> {
+    let h = host();
+    h.disc.files.iter().find_map(|f| {
+        if lba >= f.lba && lba < f.lba + (f.size.max(1) + 2047) / 2048 {
+            match &f.source {
+                DiscSource::File(path) => Some(path.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    })
+}
+
+/// Play a decoded PCM sample (from the SPU ADPCM decoder) through SDL_mixer,
+/// caching the generated WAV by `tag`.
+pub fn play_sfx_pcm(tag: &str, rate: u32, samples: &[i16], volume: i32) {
+    let h = host();
+    let Some(mixer) = h.mixer.as_mut() else { return };
+    let path = if let Some(p) = h.sfx_written.get(tag) {
+        p.clone()
+    } else {
+        let safe: String = tag
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let p = h.audio_dir.join(format!("sfx-{safe}.wav"));
+        if xa::write_wav(&p, rate.max(8000), samples).is_err() {
+            return;
+        }
+        h.sfx_written.insert(tag.to_string(), p.clone());
+        p
+    };
+    let s = path.to_string_lossy().to_string();
+    mixer.play_wav_volume(tag, &s, volume);
+}
+
+/// Start an XA music channel from the virtual disc (decoding to a cached WAV).
+pub fn play_xa_music(path: &Path, channel: u8, looping: bool, volume_pct: i32) -> bool {
+    let h = host();
+    let Some(mixer) = h.mixer.as_mut() else { return true };
+    let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let key = format!("{name}:{channel}");
+    let wav = if let Some(p) = h.xa_cache.get(&key) {
+        p.clone()
+    } else {
+        let Ok((rate, pcm)) = xa::decode_channel_file(path, channel) else {
+            return false;
+        };
+        let p = h.audio_dir.join(format!("xa-{name}-{channel}.wav"));
+        if xa::write_wav(&p, rate, &pcm).is_err() {
+            return false;
+        }
+        h.xa_cache.insert(key, p.clone());
+        p
+    };
+    let s = wav.to_string_lossy().to_string();
+    mixer.play_music_file(&s, volume_pct.clamp(0, 100), looping)
+}
+
+pub fn stop_music_audio() {
+    if let Some(mutex) = unsafe { (*std::ptr::addr_of_mut!(HOST)).as_mut() } {
+        if let Some(mixer) = mutex.mixer.as_mut() {
+            mixer.stop_music();
+        }
+    }
+}
+
+pub fn set_music_audio_volume(pct: i32) {
+    if let Some(hst) = unsafe { (*std::ptr::addr_of_mut!(HOST)).as_mut() } {
+        if let Some(mixer) = hst.mixer.as_mut() {
+            mixer.set_music_volume(pct.clamp(0, 100));
+        }
+    }
+}

@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn decodes_committed_music_channel_to_stereo_pcm() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let xa = root.join("assets/music/MUSIC1.XA");
         let (rate, pcm) = decode_channel_file(&xa, 0).expect("decode MUSIC1 channel 0");
         assert_eq!(rate, 37_800);

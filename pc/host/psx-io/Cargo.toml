@@ -1,0 +1,18 @@
+[package]
+name = "psx-io"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+name = "psx_io"
+path = "src/lib.rs"
+
+[dependencies]
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+voxide-host = { path = "../voxide-host" }
+voxide-ps1-gpu = { path = "../voxide-ps1-gpu" }
+

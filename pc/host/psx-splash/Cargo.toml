@@ -1,0 +1,21 @@
+[package]
+name = "psx-splash"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_splash"
+path = "../../../.psoxide/sdk/crates/psx-splash/src/lib.rs"
+
+[dependencies]
+psx-display = { path = "../psx-display" }
+psx-font = { path = "../psx-font" }
+psx-gpu = { path = "../psx-gpu" }
+psx-pad = { path = "../psx-pad" }
+psx-rt = { path = "../psx-rt" }
+psx-scene-abi = { path = "../../../.psoxide/sdk/crates/psx-scene-abi" }
+psx-vram = { path = "../psx-vram" }

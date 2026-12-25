@@ -7,6 +7,29 @@ license = "GPL-2.0-or-later"
 publish = false
 
 [workspace]
+members = [
+    ".",
+    "host/voxide-host",
+    "host/voxide-ps1-gpu",
+    "host/psx-io",
+    "host/psx-rt",
+    "host/psx-spu",
+    "host/psx-gpu",
+    "host/psx-vram",
+    "host/psx-font",
+    "host/psx-display",
+    "host/psx-pad",
+    "host/psx-sfx",
+    "host/psx-pack",
+    "host/psx-mc",
+    "host/psx-settings",
+    "host/psx-splash",
+    "host/psx-fx",
+    "host/psx-core",
+    "host/voxide-game",
+    "host/voxide-native",
+]
+default-members = ["."]
 
 [lib]
 name = "voxide_pc"
@@ -21,12 +44,13 @@ name = "voxide-map-editor"
 path = "src/bin/map_editor.rs"
 
 [dependencies]
+voxide-native = { path = "host/voxide-native" }
 psx-math = { path = "../.psoxide/sdk/crates/psx-math" }
-psx-mc = { path = "../.psoxide/sdk/crates/psx-mc", default-features = false }
-psx-settings = { path = "../.psoxide/sdk/crates/psx-settings", default-features = false, features = ["card"] }
-psx-pad = { path = "../.psoxide/sdk/crates/psx-pad" }
-psx-display = { path = "../.psoxide/sdk/crates/psx-display" }
-psx-vram = { path = "crates/psx-vram-mini" }
+psx-mc = { path = "host/psx-mc" }
+psx-settings = { path = "host/psx-settings" }
+psx-pad = { path = "host/psx-pad" }
+psx-display = { path = "host/psx-display" }
+psx-vram = { package = "psx-vram-mini", path = "crates/psx-vram-mini" }
 
 [profile.release]
 opt-level = 3
