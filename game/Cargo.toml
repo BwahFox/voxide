@@ -53,6 +53,12 @@ ram-stress = []
 # Block store stress: a block arena just above the routes' use, so regions
 # fragment and compaction runs. Never ship.
 ram-stress-blk = []
+# Hardware capture showcase only (never ship): boots straight into a world with
+# a mob cast and dropped items in front of the player for capture-card video.
+capture-showcase = []
+# Hardware capture attract soak only (never ship): after a short title pause,
+# enters continuous CD attract mode automatically for capture-card recording.
+capture-attract = []
 # Headless mob-behaviour measurements only (mob.rs LAB): a fixed cast of mobs
 # around the player at the first update, forced night, and mob damage counted
 # instead of dealt. Never ship.

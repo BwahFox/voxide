@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 0.9.1 (2026-12-23).
+can fill up has a stated behaviour when it does. Numbers are as of 0.9.1 (2026-12-23), with the unreleased 1.0 row below.
 
 ## RAM
 
@@ -25,6 +25,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
 | 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro, frozen UI layout revisions) | 13,992 B |
 | 0.9.1 (calibrated DualShock demo-cancel deadzone, compact boot intro helpers) | 14,376 B |
+| Unreleased 1.0 (v25 slot inventory, boats/rails, world copy, textured/spinning drops, refreshed attract demos; cold-helper size pass) | 14,408 B (4,328 B boot-overlay headroom; diagnostic receipts disc also links) |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -70,7 +71,7 @@ coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 1
 offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
 cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
 chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v24) writes packed records:
+Overwriting a cell splits its box around it. A save (VOXS v25; reads and migrates v23/v24) writes packed records:
 single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon 6 B. Older
 saves (v1-v23) still load; adjacent same-block v21 boxes merge into one world box on load. When the store
 is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT

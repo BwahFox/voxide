@@ -1043,7 +1043,7 @@ const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective 
                                                // only moves in 60/N steps and hides real gains.
 const PROFILE_SKIP_WORLD: bool = false; // skip world face render (isolate world cost)
 const PROFILE_SKIP_SUBMIT: bool = false; // build OT but skip GPU draw (isolate fill cost)
-const PROFILE_SKIP_TITLE: bool = false; // TEMP: bypass the title screen for headless in-game captures
+const PROFILE_SKIP_TITLE: bool = cfg!(feature = "capture-showcase"); // bypass the title screen for capture/in-game captures
 const FORCE_TIME: i32 = -1;
 const SHOW_FPS: bool = false;
 const VISTA_VIEW: bool = false;
@@ -2958,6 +2958,8 @@ fn main() {
         RESPAWN_BX = spawn_bx;
         RESPAWN_BZ = spawn_bz;
     }
+    #[cfg(feature = "capture-showcase")]
+    mode::set_flat(true);
     // No synchronous boot gen: the main menu appears immediately and pumps the
     // streaming machinery while it is up, so the world assembles behind the
     // buttons. PLAY finishes any remainder behind the plain progress bar
@@ -2987,6 +2989,8 @@ fn main() {
             player.pitch = -240;
         }
         mob::populate(player.x, player.z);
+        #[cfg(feature = "capture-showcase")]
+        capture_showcase(&mut player);
         // Prime the edge detector with whatever is ACTUALLY held right now, not
         // NONE. The title screen exits on START, world generation then runs for
         // several seconds without polling, and the player is usually still holding
@@ -3010,6 +3014,10 @@ fn main() {
         // seeds all skipped a few hundred frames on every night slept through. One
         // counter cannot be both monotonic and skippable.
         let mut day: u32 = 0;
+        #[cfg(feature = "capture-showcase")]
+        {
+            day = 6000;
+        }
         let mut prev_vbl = interrupts::vblank_count();
         // Game time runs on the shared psx-tick clock: one sim tick per VBlank,
         // and a frame catches up every tick owed since the last one, up to
@@ -3776,6 +3784,11 @@ fn main() {
             if VISTA_VIEW {
                 player.yaw = VISTA_YAW; // FIXED yaw: A/B captures must not drift with fps
                 player.pitch = (-140i32 & 0x0FFF) as i16; // eye-level, slight down: the real gameplay view
+            }
+            #[cfg(feature = "capture-showcase")]
+            {
+                let sweep = (sincos::sin_q12(((frame.wrapping_mul(2)) & 0x0FFF) as u16) * 650) >> 12;
+                player.yaw = (sweep & 0x0FFF) as u16;
             }
             let cam = camera_from_player(player);
             // Java's crosshair: the block ray out to 4.5 blocks, then any mob
@@ -4925,6 +4938,16 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             music::start(true);
         }
         let mut pad = poll_pad().buttons;
+        #[cfg(feature = "capture-attract")]
+        {
+            if t >= 180 && !controls && credits == 0 && !settings && pad.bits() == 0 {
+                let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
+                if request_attract(seed, true, "INSERT GAME DISC") {
+                    sfx::confirm();
+                    return;
+                }
+            }
+        }
         // Only a poll that begins on the title can activate a title row.
         // Otherwise Cross or Start closing a card would immediately reopen it.
         let mut go = false;
@@ -6026,6 +6049,50 @@ fn draw_mark_text(x: i16, y: i16, text: &str, scale: i16, color: (u8, u8, u8)) {
             }
             row += 1;
         }
+    }
+}
+
+/// Hardware capture showcase: look at a short cast and a spread of dropped
+/// items in front of the spawn, at noon, so a capture card can record the
+/// mob models/animations and the textured spinning drops without input.
+#[cfg(feature = "capture-showcase")]
+#[inline(never)]
+fn capture_showcase(p: &mut Player) {
+    p.pitch = -180;
+    p.yaw = 0;
+    mob::capture_cast(p.x, p.z);
+    let drops: [(u8, u16, i32, i32); 8] = [
+        (STONE, 16, -2, 3),
+        (COBBLE, 12, 0, 3),
+        (IRON_INGOT, 3, 2, 3),
+        (RAW_MEAT, 2, -1, 4),
+        (TORCH, 8, 1, 4),
+        (WOOL, 1, -3, 5),
+        (inventory::tool_item(inventory::TOOL_PICK, 4), 1, 3, 5),
+        (POTION_SPEED, 1, 0, 5),
+    ];
+    let mut k = 0usize;
+    while k < drops.len() {
+        let (item, n, dx, dz) = drops[k];
+        let wx = p.x + dx * BLOCK;
+        let wz = p.z + dz * BLOCK;
+        let bx = world_to_block_x(wx);
+        let bz = world_to_block_z(wz);
+        world::ensure_loaded(bx, bz);
+        let h = world::surface_y(bx, bz);
+        if h >= 2 && h <= 100 {
+            spawn_stack_drop(
+                wx,
+                h * BLOCK + 4,
+                wz,
+                inventory::ItemStack::new(item, n as u8),
+                k as u32 * 977 + 17,
+                0,
+                0,
+                0,
+            );
+        }
+        k += 1;
     }
 }
 

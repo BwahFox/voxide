@@ -2786,6 +2786,33 @@ fn spawn_at(kind: u8, sx: i32, sz: i32) {
     }
 }
 
+/// Capture-card showcase cast: ordinary mobs lined up in front of the spawn
+/// (+Z for yaw 0) so one recording shows the species models, faces and gaits.
+#[cfg(feature = "capture-showcase")]
+#[inline(never)]
+pub(crate) fn capture_cast(px: i32, pz: i32) {
+    let cast: [(u8, i32, i32); 9] = [
+        (CHICKEN, -2, 3),
+        (WOLF, 2, 3),
+        (SHEEP, -4, 4),
+        (PIG, 0, 4),
+        (COW, 4, 4),
+        (ZOMBIE, -4, 7),
+        (SKELETON, 4, 7),
+        (SPIDER, 0, 7),
+        (SAPPER, 2, 8),
+    ];
+    let mut k = 0;
+    while k < cast.len() {
+        let (kind, dx, dz) = cast[k];
+        let sx = px + dx * BLOCK;
+        let sz = pz + dz * BLOCK;
+        world::ensure_loaded(world_to_block_x(sx), world_to_block_z(sz));
+        spawn_at(kind, sx, sz);
+        k += 1;
+    }
+}
+
 /// Cheat menu: stand a `kind` at (x, z) on the first clear height at or up
 /// to three blocks over `y`. A full roster gives up its first non-dragon
 /// slot, so the cheat always spawns.
