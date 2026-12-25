@@ -38,8 +38,9 @@ reimplementation rather than a port:
   models/effects; final visual comparison polish remains.
 - **UI**: PC title/worlds/create-world/pause/controls/demos/inventory/chest/
   furnace screens follow the PS1 1.1 layout, wording and frozen `LAYOUT1.DAT`
-  tables; optional PC display rows remain in OPTIONS (flat list rather than
-  PS1's paged options tree), and mouse/keyboard prompt wording is PC-native.
+  tables, and OPTIONS uses the PS1 paged tree (VIDEO/SOUND/STICKS/GAMEPLAY)
+  with PC display rows under VIDEO. Mouse/keyboard prompt wording is
+  PC-native; PS1 sign on-screen-keyboard modal replay remains simplified.
 - **Content tables**: PC reads the shared `layoutfile.rs` format, compiled-in
   `LAYOUT1.DAT` and per-demo `LAYOUT<n>.DAT` assets on demo playback.
 - **PS1 features absent on PC**: only the PS1 system-area license screen and
@@ -118,10 +119,10 @@ Those must not leak into shared gameplay code.
       (boats, minecarts, rails).
 - [x] PC loads a demo's `LAYOUT<n>.DAT` revision from assets during demo
       playback (`pc/src/layout.rs`, tested with layout 0/1 demos).
-- [x] Title, worlds/create-world, pause, controls, demo list/recording prompt,
-      inventory, chest and furnace screens follow the PS1 geometry, prompts and
-      menu flow; remaining OPTIONS page grouping and sign-OSK modal replay are
-      tracked as polish.
+- [x] Title, worlds/create-world, pause, controls, OPTIONS (paged tree), demo
+      list/recording prompt, inventory, chest and furnace screens follow the
+      PS1 geometry, prompts and menu flow; sign-OSK modal replay remains
+      simplified polish.
 - [x] PC mouse/keyboard shortcuts are conveniences on top of the shared screen
       flow (same screens/actions, PC key labels).
 - [x] Creative catalogue remains the same sorted tabbed catalogue on both.

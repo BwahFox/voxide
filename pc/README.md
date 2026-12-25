@@ -99,8 +99,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   creative tabs come from the shared frozen `LAYOUT1.DAT` revision.
 - **Display**: the window auto-fits the monitor at an integer scale by
   default. `F11` toggles borderless fullscreen; `--scale N` (1..16, or `auto`)
-  and `--fullscreen`/`--windowed` override at launch. OPTIONS has `WINDOW
-  SCALE` and `FULLSCREEN` rows (saved in the settings profile). Rendering keeps
+  and `--fullscreen`/`--windowed` override at launch. OPTIONS uses the PS1
+  paged tree; VIDEO SETTINGS has `WINDOW SCALE` and `FULLSCREEN` (saved in the
+  settings profile), and STICK SETTINGS includes look/move deadzones. Rendering keeps
   the 4:3 logical frame aspect, pillarboxing ultrawide displays instead of
   stretching.
 - Boot shows the Purring Cat Studios intro (skip with any key/click after the

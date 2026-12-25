@@ -305,6 +305,7 @@ pub struct Game {
     pub demo_hotbar_target: Option<usize>,
     pub new_world_error: bool,
     pub controls_page: u8,
+    pub settings_page: u8,
 }
 
 impl Game {
@@ -463,6 +464,7 @@ impl Game {
             demo_hotbar_target: None,
             new_world_error: false,
             controls_page: 0,
+            settings_page: 0,
         };
         g.audio.mixer.set_volume(g.settings.sfx_volume as i32);
         Ok(g)
@@ -892,6 +894,7 @@ impl Game {
                 1 => self.screen = Screen::Controls,
                 2 => {
                     self.settings_sel = 0;
+                    self.settings_page = 0;
                     self.settings_msg.clear();
                     self.screen = Screen::Settings { from_title: true };
                 }
@@ -1205,6 +1208,7 @@ impl Game {
                     self.audio.play(self.audio.click());
                 } else {
                     self.settings_sel = 0;
+                    self.settings_page = 0;
                     self.settings_msg.clear();
                     self.screen = Screen::Settings { from_title: false };
                 }
@@ -2545,25 +2549,96 @@ impl Game {
             self.set_display_fullscreen(f);
         }
     }
+    fn settings_page_rows(page: u8) -> &'static [(&'static str, Option<usize>)] {
+        match page {
+            1 => &[
+                ("BRIGHTNESS", Some(0)),
+                ("UI SAFE AREA", Some(1)),
+                ("WINDOW SCALE", Some(11)),
+                ("FULLSCREEN", Some(12)),
+                ("VIEW BOBBING", Some(6)),
+                ("DONE", None),
+            ],
+            2 => &[
+                ("MUSIC VOLUME", Some(2)),
+                ("SFX VOLUME", Some(3)),
+                ("DONE", None),
+            ],
+            3 => &[
+                ("LOOK SPEED X", Some(4)),
+                ("INVERT LOOK Y", Some(5)),
+                ("LOOK SPEED Y", Some(7)),
+                ("LOOK DEADZONE", Some(15)),
+                ("MOVE DEADZONE", Some(16)),
+                ("DONE", None),
+            ],
+            4 => &[
+                ("TOGGLE SPRINT", Some(8)),
+                ("TOGGLE SNEAK", Some(9)),
+                ("30 FPS CAP", Some(10)),
+                ("DONE", None),
+            ],
+            _ => &[
+                ("VIDEO SETTINGS...", Some(100)),
+                ("MUSIC & SOUNDS...", Some(101)),
+                ("STICK SETTINGS...", Some(102)),
+                ("GAMEPLAY...", Some(103)),
+                ("SAVE SETTINGS", Some(104)),
+                ("DONE", Some(105)),
+            ],
+        }
+    }
+
     fn key_settings(&mut self, sc: i32, from_title: bool) {
-        let n = Self::SETTINGS_ROWS;
+        let rows = Self::settings_page_rows(self.settings_page);
+        let n = rows.len();
+        if n == 0 {
+            return;
+        }
+        if self.settings_sel >= n {
+            self.settings_sel = n - 1;
+        }
         if sc == SC_UP || sc == SC_W {
             self.settings_sel = (self.settings_sel + n - 1) % n;
             self.audio.play(self.audio.click());
         } else if sc == SC_DOWN || sc == SC_S {
             self.settings_sel = (self.settings_sel + 1) % n;
             self.audio.play(self.audio.click());
-        } else if sc == SC_LEFT || sc == SC_A || sc == SC_RIGHT || sc == SC_D {
+        } else if matches!(sc, SC_LEFT | SC_A | SC_RIGHT | SC_D) {
             let dir: i8 = if sc == SC_LEFT || sc == SC_A { -1 } else { 1 };
-            self.adjust_setting(self.settings_sel, dir);
-            self.audio.play(self.audio.click());
+            if let Some(idx) = rows[self.settings_sel].1 {
+                if idx < 100 {
+                    self.adjust_setting(idx, dir);
+                    self.audio.play(self.audio.click());
+                }
+            }
         } else if sc == SC_RETURN || sc == SC_SPACE {
-            match self.settings_sel {
-                13 => {
+            match rows[self.settings_sel].1 {
+                Some(100) => {
+                    self.settings_page = 1;
+                    self.settings_sel = 0;
+                    self.audio.play(self.audio.confirm());
+                }
+                Some(101) => {
+                    self.settings_page = 2;
+                    self.settings_sel = 0;
+                    self.audio.play(self.audio.confirm());
+                }
+                Some(102) => {
+                    self.settings_page = 3;
+                    self.settings_sel = 0;
+                    self.audio.play(self.audio.confirm());
+                }
+                Some(103) => {
+                    self.settings_page = 4;
+                    self.settings_sel = 0;
+                    self.audio.play(self.audio.confirm());
+                }
+                Some(104) => {
                     self.save_settings(false);
                     self.audio.play(self.audio.confirm());
                 }
-                14 => {
+                Some(105) => {
                     self.audio.play(self.audio.click());
                     self.screen = if from_title {
                         Screen::Title
@@ -2571,18 +2646,37 @@ impl Game {
                         Screen::Pause
                     };
                 }
-                _ => {
-                    self.adjust_setting(self.settings_sel, 1);
+                Some(idx) => {
+                    self.adjust_setting(idx, 1);
                     self.audio.play(self.audio.click());
+                }
+                None => {
+                    if self.settings_page == 0 {
+                        self.audio.play(self.audio.click());
+                        self.screen = if from_title {
+                            Screen::Title
+                        } else {
+                            Screen::Pause
+                        };
+                    } else {
+                        self.settings_page = 0;
+                        self.settings_sel = 0;
+                        self.audio.play(self.audio.click());
+                    }
                 }
             }
         } else if sc == SC_ESCAPE {
             self.audio.play(self.audio.click());
-            self.screen = if from_title {
-                Screen::Title
+            if self.settings_page != 0 {
+                self.settings_page = 0;
+                self.settings_sel = 0;
             } else {
-                Screen::Pause
-            };
+                self.screen = if from_title {
+                    Screen::Title
+                } else {
+                    Screen::Pause
+                };
+            }
         }
     }
 
@@ -2660,6 +2754,14 @@ impl Game {
             }
             12 => {
                 self.set_display_fullscreen(!self.display_fullscreen);
+            }
+            15 => {
+                let v = self.settings.look_deadzone as i16 + dir as i16 * 5;
+                self.settings.look_deadzone = v.clamp(0, 127) as u8;
+            }
+            16 => {
+                let v = self.settings.move_deadzone as i16 + dir as i16 * 5;
+                self.settings.move_deadzone = v.clamp(0, 127) as u8;
             }
             _ => {}
         }
@@ -7269,7 +7371,16 @@ impl Game {
     }
 
     fn draw_settings(&mut self, fb: &mut Fb) {
-        fb.text_centered(10, "OPTIONS", (0xF0, 0xF0, 0xF0), 2);
+        let from_title = matches!(self.screen, Screen::Settings { from_title: true });
+        let title = match self.settings_page {
+            1 => "VIDEO SETTINGS",
+            2 => "MUSIC & SOUNDS",
+            3 => "STICK SETTINGS",
+            4 => "GAMEPLAY",
+            _ if from_title => "SETTINGS",
+            _ => "OPTIONS",
+        };
+        fb.text_centered(10, title, (0xF0, 0xF0, 0xF0), 2);
         let p = render::rgb(0xC6, 0xC6, 0xC6);
         fb.fill_rect(22, 30, 276, 172, p);
         fb.outline(22, 30, 276, 172, render::rgb(20, 20, 20));
@@ -7284,66 +7395,61 @@ impl Game {
         } else {
             self.settings.game_bytes[1]
         };
-        let rows = [
-            format!("BRIGHTNESS: {}", self.settings.brightness.label().as_str()),
-            format!("UI SAFE AREA: {}", safe),
-            format!("MUSIC VOLUME: {}%", self.settings.music_volume),
-            format!("SFX VOLUME: {}%", self.settings.sfx_volume),
-            format!("LOOK SPEED X: {}%", self.settings.look_speed_percent),
-            format!("INVERT LOOK Y: {}", if self.settings.invert_y() { "ON" } else { "OFF" }),
-            format!(
-                "VIEW BOBBING: {}",
-                if self.settings.game_flags() & (1 << 3) != 0 { "ON" } else { "OFF" }
-            ),
-            format!("LOOK SPEED Y: {}%", look_y),
-            format!(
-                "TOGGLE SPRINT: {}",
-                if self.settings.game_flags() & (1 << 5) != 0 { "ON" } else { "OFF" }
-            ),
-            format!(
-                "TOGGLE SNEAK: {}",
-                if self.settings.game_flags() & (1 << 6) != 0 { "ON" } else { "OFF" }
-            ),
-            format!(
-                "30 FPS CAP: {}",
-                if self.fps_cap_30() { "ON" } else { "OFF" }
-            ),
-            format!(
-                "WINDOW SCALE: {}",
-                if self.display_scale == 0 {
+        let rows = Self::settings_page_rows(self.settings_page);
+        let val = |idx: usize| -> String {
+            match idx {
+                0 => self.settings.brightness.label().as_str().to_string(),
+                1 => safe.to_string(),
+                2 => format!("{}%", self.settings.music_volume),
+                3 => format!("{}%", self.settings.sfx_volume),
+                4 => format!("{}%", self.settings.look_speed_percent),
+                5 => if self.settings.invert_y() { "ON" } else { "OFF" }.to_string(),
+                6 => if self.settings.game_flags() & (1 << 3) != 0 { "ON" } else { "OFF" }.to_string(),
+                7 => format!("{}%", look_y),
+                8 => if self.settings.game_flags() & (1 << 5) != 0 { "ON" } else { "OFF" }.to_string(),
+                9 => if self.settings.game_flags() & (1 << 6) != 0 { "ON" } else { "OFF" }.to_string(),
+                10 => if self.fps_cap_30() { "ON" } else { "OFF" }.to_string(),
+                11 => if self.display_scale == 0 {
                     "AUTO".to_string()
                 } else {
                     format!("{}X", self.display_scale)
-                }
-            ),
-            format!(
-                "FULLSCREEN: {}",
-                if self.display_fullscreen { "ON" } else { "OFF" }
-            ),
-            "SAVE SETTINGS".to_string(),
-            "BACK".to_string(),
-        ];
-        for (i, s) in rows.iter().enumerate() {
-            let y = 36 + i as i32 * 11;
+                },
+                12 => if self.display_fullscreen { "ON" } else { "OFF" }.to_string(),
+                15 => format!("{}", self.settings.look_deadzone),
+                16 => format!("{}", self.settings.move_deadzone),
+                _ => String::new(),
+            }
+        };
+        for (i, (label, key)) in rows.iter().enumerate() {
+            let y = 42 + i as i32 * 16;
             let sel = i == self.settings_sel;
             if sel {
-                fb.fill_rect(28, y - 2, 264, 10, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(28, y - 3, 264, 14, render::rgb(0x55, 0x66, 0x99));
             }
             let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
-            fb.text_plain(36, y, s, c, 1);
+            fb.text_plain(36, y, label, c, 1);
+            if let Some(idx) = key {
+                if *idx < 100 {
+                    let text = val(*idx);
+                    let w = font::text_width(&text, 1);
+                    fb.text_plain(286 - w, y, &text, c, 1);
+                }
+            }
         }
-        fb.text_plain(
-            28,
-            204,
-            &format!(
-                "{}  {}",
-                self.settings_msg,
-                if self.settings_format_ok { "(PRESS ENTER AGAIN TO FORMAT)" } else { "" }
-            ),
-            (0x40, 0x20, 0x20),
-            1,
-        );
-        fb.text(24, 222, "W/S: ROW   A/D: CHANGE   ENTER: OK   ESC: BACK  F11 FULLSCREEN", (0xFF, 0xFF, 0xFF), 1);
+        if !self.settings_msg.is_empty() {
+            fb.text_plain(
+                28,
+                190,
+                &format!(
+                    "{}  {}",
+                    self.settings_msg,
+                    if self.settings_format_ok { "(PRESS ENTER AGAIN TO FORMAT)" } else { "" }
+                ),
+                (0x40, 0x20, 0x20),
+                1,
+            );
+        }
+        fb.text(24, 212, "W/S: ROW  A/D: CHANGE  ENTER: OK  ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
     }
 
     fn draw_controls(&mut self, fb: &mut Fb) {
@@ -9066,6 +9172,29 @@ mod tests {
         assert_eq!(g.screen, Screen::Title);
         assert!(save::delete_demo(&mut g.card, slot).is_ok());
         assert_eq!(save::demos(&mut g.card).count, 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_settings_paged_tree_navigates_and_adjusts() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("settings-tree");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.screen = Screen::Settings { from_title: true };
+        g.settings_page = 0;
+        g.settings_sel = 0;
+        // Enter VIDEO SETTINGS, change brightness, back out to main.
+        g.key_settings(SC_RETURN, true);
+        assert_eq!(g.settings_page, 1);
+        let before = g.settings.brightness;
+        g.key_settings(SC_RIGHT, true);
+        assert_ne!(g.settings.brightness, before);
+        g.key_settings(SC_ESCAPE, true);
+        assert_eq!(g.settings_page, 0);
+        // Main DONE exits to the title.
+        g.settings_sel = 5;
+        g.key_settings(SC_RETURN, true);
+        assert_eq!(g.screen, Screen::Title);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
