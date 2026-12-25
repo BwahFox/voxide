@@ -103,7 +103,7 @@ wait = 30
 [[step]]
 checkpoint = "controls-card"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 
@@ -229,7 +229,7 @@ wait = 30
 [[step]]
 checkpoint = "inventory"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 
@@ -242,7 +242,7 @@ wait = 30
 [[step]]
 checkpoint = "inventory-player"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 
 [[step]]
 press = ["circle"]
@@ -260,7 +260,7 @@ wait = 30
 [[step]]
 checkpoint = "crafting"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 

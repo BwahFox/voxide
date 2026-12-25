@@ -286,6 +286,8 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn step_boat(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) {
     unsafe {
         let bx = world_to_block_x(X[i]);
@@ -330,7 +332,7 @@ fn step_boat(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
         let nbx = world_to_block_x(nx);
         let nbz = world_to_block_z(nz);
         let nwy = world_to_block_y(Y[i] + 4);
-        if is_water(get_block_i32(nbx, nwy, nbz)) && nbx >= 0 && nbz >= 0 {
+        if is_water(get_block_i32(nbx, nwy, nbz)) {
             X[i] = nx;
             Z[i] = nz;
             if ridden && (VX[i] != 0 || VZ[i] != 0) {
@@ -396,6 +398,8 @@ fn turn_yaw(player: &mut Player, target: u16, step: i32) -> bool {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) {
     unsafe {
         let bx = world_to_block_x(X[i]);

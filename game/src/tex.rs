@@ -11,14 +11,16 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
-// Eight rows of 16 (seven until the armour icons, five before the second icon set). The atlas sits at VRAM
-// (384,0); a 4bpp page is 256x256 texels, so the page could hold SIXTEEN rows
-// (256 tiles). The binding limit is the CLUT band below at y=256: two CLUTs
-// per tile stack one row apart, so 128 tiles fill y=256..511 exactly. Colored
-// wool uses 15 extra CLUT rows to the right of the page at x=640..655,
-// y=256..270, clear of the framebuffers (x<320), font page (x=320) and portal
-// bank strip. Everything here stays clear of those.
-pub const TILE_COUNT: usize = 128;
+// Eight full rows of 16 (seven until the armour icons, five before the second
+// icon set), plus row 8's three vehicle icons (boats, minecarts, rails). The
+// atlas sits at VRAM (384,0); a 4bpp page is 256x256 texels, so the page could
+// hold SIXTEEN rows (256 tiles). The original 128 tiles fill the main CLUT band
+// at y=256..511 exactly; the three extra icons park their opaque/alpha CLUTs in
+// free columns x=400..447 at rows 256/257, clear of the portal bank strip
+// (row 430) and colored wool (x=640..655, y=256..270). Everything here stays
+// clear of the framebuffers (x<320) and font page (x=320).
+pub const BASE_TILES: usize = 128;
+pub const TILE_COUNT: usize = 131;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -245,6 +247,9 @@ pub const T_I_LEVER: u8 = 124; // lever icon
 pub const T_I_RSTORCH: u8 = 125; // redstone torch icon
 pub const T_JUKEBOX: u8 = 126; // jukebox cabinet with a record slot and note
 pub const T_SIGN: u8 = 127; // wooden sign board with painted text lines
+pub const T_I_BOAT: u8 = 128; // boat item/hotbar icon
+pub const T_I_MINECART: u8 = 129; // minecart item/hotbar icon
+pub const T_I_RAIL: u8 = 130; // rail block item/hotbar icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -256,6 +261,10 @@ const CLUT_Y: u16 = 256;
 /// at x=639), clear of the portal's bank strip at row 430.
 const WOOL_CLUT_X: u16 = 640;
 const WOOL_CLUT_Y: u16 = 256;
+/// Opaque/alpha CLUT slots for the three extra icons, in the free columns
+/// right of the main 16-halfword CLUT column at y=256..257.
+const EXTRA_CLUT_X: u16 = 400;
+const EXTRA_CLUT_Y: u16 = CLUT_Y;
 
 #[derive(Copy, Clone)]
 pub struct BlockTex {
@@ -892,7 +901,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1282,7 +1291,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2138,6 +2147,7 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
         T_I_BUCKET..=ICON2_LAST => {
             Some(ICONS[(T_I_BOW - T_I_COAL + 1 + tile - T_I_BUCKET) as usize])
         }
+        T_I_BOAT..=T_I_RAIL => Some(EXTRA_ICONS[(tile - T_I_BOAT) as usize]),
         _ => None,
     }
 }
@@ -3522,6 +3532,97 @@ const I_BOOTS: Icon = icon(
         b"................",
     ],
 );
+const I_BOAT: Icon = icon(
+    [
+        (58, 36, 20),
+        (132, 90, 48),
+        (180, 132, 76),
+        (88, 60, 34),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"...1........1...",
+        b"..141......141..",
+        b"..111111111111..",
+        b".12222222222221.",
+        b".12333333333321.",
+        b".12334444443321.",
+        b".12333333333321.",
+        b".12222222222221.",
+        b"..111111111111..",
+        b"................",
+        b"................",
+        b"................",
+    ],
+);
+const I_MINECART: Icon = icon(
+    [
+        (44, 46, 54),
+        (118, 122, 132),
+        (178, 182, 194),
+        (64, 68, 78),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"..111111111111..",
+        b".13333333333331.",
+        b".13222222222231.",
+        b".13244444444231.",
+        b".13244444444231.",
+        b".13222222222231.",
+        b".12222222222221.",
+        b".11111111111111.",
+        b"..11........11..",
+        b".1221......1221.",
+        b".1221......1221.",
+        b"..11........11..",
+        b"................",
+    ],
+);
+const I_RAIL: Icon = icon(
+    [
+        (56, 40, 24),
+        (136, 98, 54),
+        (194, 198, 208),
+        (112, 116, 126),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"..3..........3..",
+        b"..3..........3..",
+        b".11111111111111.",
+        b".12222222222221.",
+        b".11111111111111.",
+        b"..3..........3..",
+        b"..3..........3..",
+        b"..4..........4..",
+        b".11111111111111.",
+        b".12222222222221.",
+        b".11111111111111.",
+        b"..3..........3..",
+        b"..3..........3..",
+        b"..4..........4..",
+        b"................",
+    ],
+);
+const EXTRA_ICONS: [&Icon; 3] = [&I_BOAT, &I_MINECART, &I_RAIL];
 const ICONS: [&Icon; 46] = [
     &I_COAL,
     &I_INGOT,
@@ -3687,8 +3788,10 @@ pub fn upload() -> BlockTex {
         ty += 1;
     }
 
-    // One CLUT per tile: normal CLUTs stack at rows CLUT_Y.., the STP (blend)
-    // variants at CLUT_Y + TILE_COUNT.. . Each is 16 texels wide (32 bytes).
+    // One CLUT per tile: the original 128 stack normal rows at CLUT_Y.. and
+    // STP (blend) variants at CLUT_Y + BASE_TILES.. . The three extra vehicle
+    // icons use free columns beside the CLUT band; colored wool keeps its rows
+    // right of the page. Each CLUT is 16 texels wide (32 bytes).
     let mut bt = BlockTex::EMPTY;
     bt.tpage = tpage.uv_word(0);
     let mut t = 0;
@@ -3711,13 +3814,22 @@ pub fn upload() -> BlockTex {
             clut_a[i * 2 + 1] = (a >> 8) as u8;
             i += 1;
         }
-        if t < TILE_COUNT {
+        if t < BASE_TILES {
             let ny = CLUT_Y + t as u16;
-            let ay = CLUT_Y + TILE_COUNT as u16 + t as u16;
+            let ay = CLUT_Y + BASE_TILES as u16 + t as u16;
             upload_bytes(VramRect::new(CLUT_X, ny, 16, 1), &clut);
             upload_bytes(VramRect::new(CLUT_X, ay, 16, 1), &clut_a);
             bt.clut[t] = Clut::new(CLUT_X, ny).uv_word();
             bt.clut_alpha[t] = Clut::new(CLUT_X, ay).uv_word();
+        } else if t < TILE_COUNT {
+            let e = (t - BASE_TILES) as u16;
+            let nx = EXTRA_CLUT_X + 16 * e;
+            let ny = EXTRA_CLUT_Y;
+            let ay = EXTRA_CLUT_Y + 1;
+            upload_bytes(VramRect::new(nx, ny, 16, 1), &clut);
+            upload_bytes(VramRect::new(nx, ay, 16, 1), &clut_a);
+            bt.clut[t] = Clut::new(nx, ny).uv_word();
+            bt.clut_alpha[t] = Clut::new(nx, ay).uv_word();
         } else {
             // Colored wool is opaque only; reuse the opaque CLUT for alpha
             // material word construction and park the rows clear of the page.
@@ -3736,7 +3848,7 @@ pub fn upload() -> BlockTex {
 /// same row (x = CLUT_X + 16 * bank), in the CLUT band nothing else uses past
 /// x = CLUT_X + 16.
 fn upload_portal_banks() {
-    let ay = CLUT_Y + TILE_COUNT as u16 + T_PORTAL as u16;
+    let ay = CLUT_Y + BASE_TILES as u16 + T_PORTAL as u16;
     let mut b = 1;
     while b < PORTAL_FRAMES {
         let mut clut = [0u8; 32];

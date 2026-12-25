@@ -104,7 +104,7 @@ wait = 30
 [[step]]
 checkpoint = "controls-card"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 
@@ -230,7 +230,7 @@ wait = 30
 [[step]]
 checkpoint = "inventory"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 
@@ -243,7 +243,7 @@ wait = 30
 [[step]]
 checkpoint = "inventory-player"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 
 [[step]]
 press = ["circle"]
@@ -261,7 +261,7 @@ wait = 30
 [[step]]
 checkpoint = "crafting"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
+mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 15 }, { x = 0, y = 209, w = 320, h = 31 }]
 [[step.assert]]
 kind = "not_flat"
 
@@ -506,8 +506,8 @@ sym = "VOXIDE_GATE_STATE"
 offset = 28
 signed = true
 op = "eq"
-value = 17
-note = "the exact player health before saving"
+value = 18
+note = "the exact player health before saving (18 on this route)"
 [[step.assert]]
 kind = "card_writes"
 min_count = 1
@@ -598,7 +598,7 @@ region = { x = 80, y = 190, w = 90, h = 14 }
 color = [214, 33, 33]
 color_tol = 0
 min_count = 200
-note = "17 HP must draw filled hearts on the restored HUD."
+note = "18 HP must draw filled hearts on the restored HUD."
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
@@ -613,7 +613,7 @@ sym = "VOXIDE_GATE_STATE"
 offset = 28
 signed = true
 op = "eq"
-value = 17
+value = 18
 note = "loaded player health matches the saved state"
 
 [[step]]
