@@ -268,7 +268,7 @@ addressing layer.
 | Rendering | PS1 GPU commands | PC GPU renderer (default, window-res OpenGL) or PS1 software rasterizer | `voxide-ps1-gpu::pc`, `voxide-host::gl_gpu`, `voxide-ps1-gpu` | shared game/shader code + save/demo compat; PS1 graphics an option |
 | Audio/music/jukebox | SPU + CD-XA | decoded ADPCM voices + decoded XA WAVs | `psx-io::host_spu`, `voxide-host::xa` | no audio-CD drive |
 | Boot intro | Purring Cat | Purring Cat (same PS1 code/assets) | `game/src/intro.rs`, `assets/intro` | `--skip-intro` host option |
-| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start; PC mouse UI disabled during record/playback; VBlank-paced playback skips intermediate renders so 60 Hz PC takes play real-time on slower PS1 frames |
+| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start; PC mouse UI disabled during record/playback; VBlank-paced playback skips intermediate renders so 60 Hz PC takes play real-time on slower PS1 frames; recorded START menu closes replay while world pause stays blocked |
 | Input | DualShock 1 | keyboard/mouse/gamepad/scripted tape | `voxide-host` -> `psx-io` SIO0 | game sees `psx_pad::PadState` |
 | Map editor/CLI | n/a | PC extras | `pc/src/bin/map_editor.rs`, `pc/src/main.rs` | separate host tool; shares save format |
 

@@ -136,8 +136,9 @@ Window and display options:
   a demo recorded on PC (including inventory/chest/furnace screens) plays back
   on PS1 and vice versa. Playback is paced by a 60 Hz VBlank tick clock
   (skipping intermediate renders when the host/console is slower), so a
-  60 fps PC-recorded take keeps its real duration on PS1. Use the normal
-  controls or a gamepad while recording.
+  60 fps PC-recorded take keeps its real duration on PS1, and recorded START
+  presses that close crafting/inventory/container menus are replayed while the
+  pause tree stays blocked. Use the normal controls or a gamepad while recording.
 - **PC GPU renderer (default)**: `--renderer pc` (also `--pc-renderer`) draws
   the game through OpenGL 3.3 in a framebuffer that follows the window's
   drawable size, so a 5120x1440 window renders at 5120x1440 (not a fixed 320x240
