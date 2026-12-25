@@ -21,12 +21,15 @@
 //! Plain data with no dependencies beyond the kind constants, so the host
 //! tests include this file as it is.
 
-use crate::{BED, DOOR_C, LADDER, LEVER, PISTON, PISTON_HEAD, RSTORCH, SIGN, TORCH};
+use crate::{BED, DOOR_C, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, TORCH};
 
 /// First id past the kinds.
 pub const EXT0: u8 = 128;
 /// Signs that can stand at once; the cell state picks one of this many slots.
 pub const SIGN_STATES: u8 = 16;
+/// Rail states: 0 legacy unoriented flat (all four ports), 1 flat NS,
+/// 2 flat EW, 3..6 ascending toward +Z/+X/-Z/-X.
+pub const RAIL_STATES: u8 = 7;
 
 /// A kind whose cells carry `states` states (state 0 is the kind itself).
 #[derive(Copy, Clone)]
@@ -35,7 +38,7 @@ pub struct Family {
     pub states: u8,
 }
 
-pub const FAMILIES: [Family; 9] = [
+pub const FAMILIES: [Family; 10] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
     // bits 0..2 open/facing, bit 3 upper, bit 4 hinge side (0 legacy/default)
     Family {
@@ -81,6 +84,11 @@ pub const FAMILIES: [Family; 9] = [
         kind: SIGN,
         states: SIGN_STATES,
     },
+    // see RAIL_STATES: legacy flat, NS, EW, ascending +Z/+X/-Z/-X
+    Family {
+        kind: RAIL,
+        states: RAIL_STATES,
+    },
 ];
 
 const NFAM: usize = FAMILIES.len();
@@ -92,6 +100,10 @@ const EXT_BASE_USED: usize = {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
+        if f.kind == RAIL {
+            i += 1;
+            continue;
+        }
         let s = if f.kind == DOOR_C {
             16
         } else {
@@ -106,8 +118,15 @@ const EXT_BASE_USED: usize = {
 /// original ext id, so existing saves keep decoding every cell unchanged.
 const DOOR_HINGE_EXTRA: usize = 16;
 const DOOR_EXTRA_FIRST: u8 = (EXT0 as usize + EXT_BASE_USED) as u8;
-/// Number of ext ids in use.
-pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA;
+/// Tool item ids 217..=232 live in the inventory item space; the world palette
+/// leaves that gap untouched so old v25 tool stacks keep their ids. Rail states
+/// 1..6 start after the door-hinge extras + that reserve: 233..=238.
+pub const RAIL_EXT_FIRST: u8 = (EXT0 as usize + EXT_BASE_USED + DOOR_HINGE_EXTRA + 16) as u8;
+const RAIL_OFF: usize = (RAIL_EXT_FIRST as usize) - (EXT0 as usize);
+const RAIL_EXTRA: usize = RAIL_STATES as usize - 1;
+/// Number of ext ids in use (assigned ids are 128..=216 plus 233..=238).
+pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA + RAIL_EXTRA;
+const _: () = assert!(RAIL_OFF + RAIL_EXTRA <= 128);
 const _: () = assert!(
     EXT0 as usize + EXT_USED <= 256,
     "the palette outgrew a byte"
@@ -134,6 +153,10 @@ const fn build() -> Tables {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
+        if f.kind == RAIL {
+            i += 1;
+            continue;
+        }
         let base_states = if f.kind == DOOR_C {
             16
         } else {
@@ -156,6 +179,25 @@ const fn build() -> Tables {
         t.state[next - EXT0 as usize] = s;
         next += 1;
         s += 1;
+    }
+    // Rail family gets the ids after the door-hinge extras and the 16-id tool
+    // item reserve (233..=238).
+    let mut i = 0;
+    while i < NFAM {
+        let f = FAMILIES[i];
+        if f.kind == RAIL {
+            t.fam_of[f.kind as usize] = i as u8;
+            t.first[i] = RAIL_EXT_FIRST;
+            let mut s = 1;
+            while s < f.states {
+                let id = RAIL_EXT_FIRST as usize + s as usize - 1;
+                t.kind[id - EXT0 as usize] = f.kind;
+                t.state[id - EXT0 as usize] = s as u8;
+                s += 1;
+            }
+            break;
+        }
+        i += 1;
     }
     t
 }
@@ -219,7 +261,11 @@ pub fn make(kind: u8, state: u8) -> u8 {
 /// True when `b` is a cell this palette can hold (not an unassigned ext id).
 #[inline]
 pub fn valid(b: u8) -> bool {
-    b < EXT0 || ((b - EXT0) as usize) < EXT_USED
+    if b < EXT0 {
+        return true;
+    }
+    let i = (b - EXT0) as usize;
+    i < EXT_BASE_USED + DOOR_HINGE_EXTRA || (i >= RAIL_OFF && i < RAIL_OFF + RAIL_EXTRA)
 }
 
 /// Same kind, other state.
@@ -349,6 +395,38 @@ pub fn sign_slot(b: u8) -> u8 {
     state_of(b)
 }
 
+// ---- Rails: flat NS/EW and ascending directions (state 2..5 = +Z/+X/-Z/-X).
+// A slope block sits in the lower cell and rises toward its direction; its
+// high port is at y+1 and its low port at y.
+
+#[inline]
+pub fn rail(state: u8) -> u8 {
+    make(RAIL, state % RAIL_STATES)
+}
+#[inline]
+pub fn is_rail(b: u8) -> bool {
+    kind_of(b) == RAIL
+}
+/// State of a rail cell; 0 for non-rails.
+#[inline]
+pub fn rail_state(b: u8) -> u8 {
+    if kind_of(b) == RAIL {
+        state_of(b)
+    } else {
+        0
+    }
+}
+/// Ascending slope direction (facing index 0 +Z, 1 +X, 2 -Z, 3 -X), if any.
+#[inline]
+pub fn rail_slope_dir(b: u8) -> Option<u8> {
+    let s = rail_state(b);
+    if s >= 3 {
+        Some((s - 3) & 3)
+    } else {
+        None
+    }
+}
+
 // ---- Pistons: a direction in the order of `crate::DIRS` (+X -X +Y -Y +Z -Z),
 // stored from up so that state 0, the kind itself, is a retracted piston facing up.
 
@@ -425,11 +503,39 @@ mod tests {
                 seen[b] = true;
             }
         }
-        for b in EXT0 as usize..EXT0 as usize + EXT_USED {
-            assert!(seen[b], "hole at {b}");
-        }
-        assert!(!valid(EXT0 + EXT_USED as u8));
+        assert!(valid(RAIL_EXT_FIRST));
+        assert!(valid(RAIL_EXT_FIRST + RAIL_STATES - 2));
+        assert!(!valid(RAIL_EXT_FIRST + RAIL_STATES - 1));
+        assert!(!valid(217));
+        assert!(!valid(232));
         assert_eq!(kind_of(255), 0);
+    }
+
+
+    #[test]
+    fn rail_states_cover_flat_axes_and_four_slopes() {
+        assert_eq!(RAIL, rail(0));
+        assert_eq!(RAIL_EXT_FIRST, 233);
+        assert_eq!(rail(1), 233);
+        assert_eq!(rail(2), 234);
+        assert_eq!(rail(3), 235);
+        assert_eq!(rail(4), 236);
+        assert_eq!(rail(5), 237);
+        assert_eq!(rail(6), 238);
+        for s in 0..RAIL_STATES {
+            let b = rail(s);
+            assert!(is_rail(b));
+            assert_eq!(rail_state(b), s);
+            if s < 3 {
+                assert_eq!(rail_slope_dir(b), None);
+            } else {
+                assert_eq!(rail_slope_dir(b), Some(s - 3));
+            }
+        }
+        assert_eq!(rail(RAIL_STATES), rail(0));
+        // 1.0's unnumbered rail and every old ext id keep their exact bytes.
+        assert_eq!(make(RAIL, 0), 125);
+        assert_eq!(rail_state(125), 0);
     }
 
     #[test]

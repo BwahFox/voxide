@@ -117,6 +117,40 @@ fn settle(n: &mut Net, g: &Grid) -> Vec<Effect> {
     run(n, g, 4)
 }
 
+
+#[test]
+fn rail_shapes_are_flat_or_stepped_slopes() {
+    use shape::MAX_PARTS;
+    let mut out = [shape::EMPTY; MAX_PARTS];
+    for s in 0..bstate::RAIL_STATES {
+        let n = shape::parts(bstate::rail(s), &mut out);
+        if s < 3 {
+            assert_eq!(n, 3, "flat rail {s}");
+            for p in &out[..n] {
+                assert!(p.b[4] <= 2, "flat rail stays low: {:?}", p.b);
+            }
+        } else {
+            assert_eq!(n, 5, "sloped rail {s}");
+            assert!(out[..n].iter().any(|p| p.b[4] >= 12), "slope rises: {s}");
+            let d = s - 3;
+            let high: Vec<_> = out[..n]
+                .iter()
+                .filter(|p| p.b[4] >= 8)
+                .map(|p| p.b)
+                .collect();
+            assert!(!high.is_empty());
+            for b in high {
+                match d {
+                    0 => assert_eq!(b[5], 16, "+Z slope high end"),
+                    1 => assert_eq!(b[3], 16, "+X slope high end"),
+                    2 => assert_eq!(b[2], 0, "-Z slope high end"),
+                    _ => assert_eq!(b[0], 0, "-X slope high end"),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_lever_powers_a_line_of_dust_and_it_fades() {
     let mut g = Grid::floor();

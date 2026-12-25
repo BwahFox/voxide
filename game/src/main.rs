@@ -733,7 +733,8 @@ fn armor_recipe_slot(out: u8) -> Option<usize> {
 const BLOCK_KINDS: usize = 128;
 
 const _: () = assert!(
-    inventory::TOOL_ITEM_BASE as usize >= bstate::EXT0 as usize + bstate::EXT_USED
+    inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
+        <= bstate::RAIL_EXT_FIRST as usize
 );
 const _: () = assert!(
     inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
@@ -3961,7 +3962,7 @@ fn main() {
                             }
                         }
                     } else if player.selected == MINECART
-                        && get_block_i32(pick.bx, pick.by, pick.bz) == RAIL
+                        && bstate::is_rail(get_block_i32(pick.bx, pick.by, pick.bz))
                     {
                         if let Some(vi) = vehicle::spawn_cart_at(pick.bx, pick.by, pick.bz, player.yaw)
                         {

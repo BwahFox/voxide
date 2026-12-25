@@ -27,7 +27,7 @@ pub const CHEST_SLOTS: usize = 27;
 pub const LEGACY_KINDS: usize = 128;
 
 /// First free item id above the current block-state palette (`EXT0 128 +
-/// EXT_USED 89 = 217`). Keep this in sync with `bstate`; `main.rs` has a
+/// old ext ids ended at 216; 1.1 rail states are 233..237`). Keep this in sync with `bstate`; `main.rs` has a
 /// compile-time check.
 pub const TOOL_ITEM_BASE: u8 = 217;
 pub const TOOL_ITEM_COUNT: u8 = 16;

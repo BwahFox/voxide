@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.0.0
+VoXide Deluxe (PSX)  -  v1.1.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -9,7 +9,21 @@ license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 PC port is not included in this release and remains deferred.
 
-New in v1.0.0 (1.0 / 0.10 slot inventory):
+New in v1.1.0 (sloped rails and VOXS v26):
+- Sloped rails: place a rail beside a higher rail (or on a step below one)
+  and it auto-shapes into a ramp; flat rails orient along straight runs and
+  corners stay four-way. Rails with heights render as stepped slopes, while
+  old 1.0 rails keep loading and driving unchanged.
+- Minecarts climb and descend sloped rails with gravity, carry downhill
+  momentum up to 1.5x their normal top speed, still corner and turn the
+  rider, and drop back as items when their supporting rail pops.
+- VOXS v26: same layout as v25 with the new rail palette states (ids 233..238;
+  all old ids unchanged). Reads v25 and v24 saves; v23 and older convert via
+  docs/SAVE-CONVERSION.md. Host save tools accept v26.
+- PS1 shipping link leaves 15,432 B free RAM and 5,352 B boot-overlay
+  headroom; PGO layout refreshed.
+
+Includes the v1.0.0 release (1.0 / 0.10 slot inventory):
 - Slot inventory overhaul and VOXS v25: 36 real stacks plus the 9-slot hotbar,
   4 armor stacks and a real off-hand stack; per-stack tool/armor durability,
   held-item tools, 27-slot chests, rebuilt STORAGE/PLAYER/container screens,

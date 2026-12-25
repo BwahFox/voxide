@@ -242,3 +242,20 @@ fn inspector_and_vacuum_handle_v25_slot_saves() {
     assert_eq!(st2.version, 25);
     assert_eq!(st2.records, vrep[0].after_records);
 }
+
+#[test]
+fn inspector_and_vacuum_handle_v26_sloped_rail_saves() {
+    let (_e, edits, records) = frag_edits();
+    let mut payload = payload_with_edits_v25(&edits, records);
+    payload[4..6].copy_from_slice(&26u16.to_le_bytes());
+    assert_eq!(validate_payload(&payload).unwrap().0, 26);
+    let image = card_with(&[(WORLD, payload)]);
+    let reports = inspect_card(&image, None).unwrap();
+    let st = reports[0].edits.as_ref().unwrap();
+    assert_eq!(st.version, 26);
+    assert_eq!(st.records, records);
+    let (out, vrep) = vacuum_card(&image, None).unwrap();
+    assert_eq!(vrep.len(), 1);
+    let new_payload = read_payload(&out, WORLD);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 26);
+}

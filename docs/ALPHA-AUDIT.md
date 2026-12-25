@@ -1,6 +1,6 @@
 # Alpha 1.1.2_01 baseline audit
 
-Status snapshot for the 1.0 audit: what VoXide Deluxe carries from the
+Status snapshot for the 1.0/1.1 audit: what VoXide Deluxe carries from the
 Alpha-era target, what is a Deluxe extra, and what was intentionally decided
 otherwise. PS1 is the primary target; PC parity is tracked in
 `docs/PC-PARITY.md` and is finished after the PS1 feature freeze.
@@ -18,7 +18,7 @@ different**, **Deluxe extra**.
 | Redstone dust, torches, levers, doors, pistons, TNT | present | present/polished | Keep |
 | Stairs, slabs, fences, ladders, beds, signs, chests, furnaces, enchanting table, jukebox | present; jukebox/CD extra | present/polished | Keep |
 | Boats | present | present/polished | Included (PS1 first); save tail, water steering, break item |
-| Rails + minecarts | present | present/polished | Included (PS1 first); basic straight/connected track driving and save tail |
+| Rails + minecarts | present | present/polished | Included (PS1 first); 1.1 adds auto-shaped sloped rails (flat NS/EW + four slopes) and gravity/downhill momentum in the save tail |
 | Falling sand/gravel | present | missing | Skipped unless it fits the PS1 RAM/CPU budget cheaply; not required for 1.0 |
 | Item stacks, tools, armor, durability, food, off-hand | Alpha + Deluxe off-hand/durability model | present/polished | Slot model (v25), held tools, manual food with L2 |
 | Crafting | Alpha 2x2 + table; Deluxe tabbed recipe book | present/polished | Keep 2x2 pocket grid + recipe book, frozen `LAYOUT<n>.DAT` revisions |
@@ -35,7 +35,7 @@ different**, **Deluxe extra**.
 | Off-hand slot | Deluxe extra | present | Real stack, torch light, placement fallback, L1+R1 swap |
 | Plant sway | not required | skipped | Plants stay static; no sway work |
 | Colored lighting | not required | deferred | Post-1.0 consideration; no engine work for 1.0 |
-| Save/card limits, 99 world slots, hidden demo slots | Deluxe design | present | VOXS v25 rolling window (reads v24/v23); card preflight exact |
+| Save/card limits, 99 world slots, hidden demo slots | Deluxe design | present | VOXS v26 rolling window (reads v25/v24); card preflight exact |
 | Demo record/playback, attract mode, frozen layout revisions | Deluxe extra | present/polished | Keep; old pre-v25 demos use `legacy.rs`; DEMO1..6/8 refreshed to v25/layout 1, DEMO7 still legacy |
 | Boot intro (Purring Cat Studios) | Deluxe extra | present | Keep; public build uses non-copyrighted assets |
 
@@ -49,8 +49,8 @@ different**, **Deluxe extra**.
   demo slots, 4,096-edit store, fixed vehicle/sign pools) rather than
   unbounded PC-style storage.
 - **Boats/minecarts** are deliberately compact: boats steer on open water with
-  drag and wake particles; minecarts follow connected flat rail cells with
-  simple automatic cornering. Slopes, furnace/powered minecarts and storage
-  carts are out of scope for 1.0.
+  drag and wake particles; minecarts follow connected flat and sloped rail
+  cells with port matching, automatic cornering and simple slope gravity
+  (1.1.0). Furnace/powered minecarts and storage carts remain out of scope.
 - **Colored lighting** and **falling sand/gravel** are post-1.0/optional
   unless a cheap safe PS1 implementation falls out of normal polish.

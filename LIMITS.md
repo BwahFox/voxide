@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 1.0.0 (2026-12-24).
+can fill up has a stated behaviour when it does. Numbers are as of 1.1.0 (2026-12-25).
 
 ## RAM
 
@@ -26,6 +26,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro, frozen UI layout revisions) | 13,992 B |
 | 0.9.1 (calibrated DualShock demo-cancel deadzone, compact boot intro helpers) | 14,376 B |
 | 1.0.0 (v25 slot inventory, boats/rails + vehicle icons, world copy, textured/spinning drops, refreshed demos, cold-helper size pass) | 17,416 B (7,336 B boot-overlay headroom; diagnostic receipts disc also links) |
+| 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,432 B (5,352 B boot-overlay headroom; diagnostic receipts disc also links) |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the
@@ -73,14 +74,22 @@ coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 1
 offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
 cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
 chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v25; reads and migrates v23/v24) writes packed records:
-single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon 6 B. Older
-saves (v1-v23) still load; adjacent same-block v21 boxes merge into one world box on load. When the store
+Overwriting a cell splits its box around it. A save (VOXS v26; same layout as v25, reads and migrates v25/v24) writes packed
+records: single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon
+6 B. Older saves go through `docs/SAVE-CONVERSION.md`; adjacent same-block v21
+boxes merge into one world box on load. When the store
 is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
 shows; a blast logs its craters only if all of them fit, so a crater never comes back half
 filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
 a cross-chunk box if needed); `clear_chunk` clips boxes to the rest of the world and is
 atomic if the split cannot fit.
+
+Rails (1.1.0) use seven palette states per cell: legacy state 0 (id 125, kept
+with its 1.0 four-way flat connection), flat NS, flat EW, and four slopes
+ascending +Z/+X/-Z/-X. The six extra states take ids 233..238 after the 16-id
+tool-item reserve (217..232), so no old world-cell or inventory stack id moved.
+No new pool, buffer or save section is added: rail state is the existing block
+byte in the edit store and save payload.
 
 ## Redstone
 

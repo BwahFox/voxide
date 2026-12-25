@@ -19,7 +19,7 @@ use crate::{
     STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
 };
 
-pub const MAX_PARTS: usize = 3;
+pub const MAX_PARTS: usize = 5;
 /// Marks a face that is not drawn.
 pub const NO_TILE: u8 = 0xFF;
 
@@ -161,6 +161,7 @@ fn push(out: &mut [Part; MAX_PARTS], n: &mut usize, p: Part) {
 
 /// The boxes of block `b` (any cell, state included), in drawing order. Empty
 /// for a block that is not a shape.
+#[cfg_attr(not(test), optimize(size))]
 pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
     let mut n = 0;
     let k = kind_of(b);
@@ -350,10 +351,32 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
         }
         RAIL => {
             // Two low side rails and a cross tie: opaque wood tiles, no cutout
-            // ladder texture (that made rails look like trapdoors).
-            push(out, &mut n, part([2, 0, 0, 4, 2, 16], all(tex::T_WOOD_SIDE)));
-            push(out, &mut n, part([12, 0, 0, 14, 2, 16], all(tex::T_WOOD_SIDE)));
-            push(out, &mut n, part([0, 0, 6, 16, 2, 10], all(tex::T_PLANK)));
+            // ladder texture (that made rails look like trapdoors). State 0 is
+            // the legacy unoriented flat rail (drawn NS, as 1.0 did); state 1
+            // is flat NS; state 2 is flat EW; states 3..6 are stepped ramps
+            // ascending +Z/+X/-Z/-X.
+            if s < 3 {
+                let p1 = part([2, 0, 0, 4, 2, 16], all(tex::T_WOOD_SIDE));
+                let p2 = part([12, 0, 0, 14, 2, 16], all(tex::T_WOOD_SIDE));
+                let p3 = part([0, 0, 6, 16, 2, 10], all(tex::T_PLANK));
+                let f = if s == 2 { 1 } else { 0 };
+                push(out, &mut n, turned(p1, f));
+                push(out, &mut n, turned(p2, f));
+                push(out, &mut n, turned(p3, f));
+            } else {
+                let f = (s - 3) & 3;
+                // Laid out ascending +Z (low at z=0, high at z=16), then turned.
+                let low_l = part([2, 0, 0, 4, 4, 9], all(tex::T_WOOD_SIDE));
+                let high_l = part([2, 8, 7, 4, 12, 16], all(tex::T_WOOD_SIDE));
+                let low_r = part([12, 0, 0, 14, 4, 9], all(tex::T_WOOD_SIDE));
+                let high_r = part([12, 8, 7, 14, 12, 16], all(tex::T_WOOD_SIDE));
+                let tie = part([0, 4, 5, 16, 6, 9], all(tex::T_PLANK));
+                push(out, &mut n, turned(low_l, f));
+                push(out, &mut n, turned(low_r, f));
+                push(out, &mut n, turned(high_l, f));
+                push(out, &mut n, turned(high_r, f));
+                push(out, &mut n, turned(tie, f));
+            }
         }
         _ => {}
     }

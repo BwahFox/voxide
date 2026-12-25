@@ -45,7 +45,7 @@ picks the tool that suits the block you are aiming at. Doors, beds, levers,
 redstone dust and torches, pistons and ladders are real shaped blocks (a door
 is two blocks that face and swing, a bed is a foot and a head, dust carries
 power 15 blocks and fades), and a block can carry state. Structures, falling
-sand and hoppers are not in yet; boats, minecarts and rails are included.
+sand and hoppers are not in yet; boats, minecarts and flat/sloped rails are included.
 
 Detailed terrain draws 20 blocks ahead (the outermost ring as coarse two-block
 tops), projected on the GTE, using 2D greedy meshing over cached per-chunk face
@@ -216,9 +216,14 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   toggles sit/follow (meat still heals). Use a boat item (5 planks) on water
   to place a boat, L2 near a boat or minecart to ride it and L2 again to step
   off; while riding, the left stick steers (boats turn with the camera and
-  reach 1.5x sprinting speed; minecarts follow connected rails). R2 breaks a boat or minecart back into
-  its item. Rails craft from 6 iron ingots + 1 stick (16 rails) and minecarts
-  from 5 iron ingots; place a minecart on a rail and drive it along the track.
+  reach 1.5x sprinting speed; minecarts follow connected rails, climb slopes
+  and roll downhill under gravity up to 1.5x their normal top speed). R2
+  breaks a boat or minecart back into its item. Rails craft from 6 iron ingots
+  + 1 stick (16 rails) and minecarts from 5 iron ingots; place a minecart on a
+  rail and drive it along the track. A rail placed beside a rail one block
+  higher (or placed on the step next to a lower rail) auto-shapes into a
+  sloped rail; removing the higher rail or a supporting block reshapes it
+  back. Old flat-only rail builds still load and drive as before.
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
   shown at the top centre of the screen
@@ -456,6 +461,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.1.0**: sloped rails and minecarts. Rails now have flat NS/EW and four ascending slope states (`+Z/+X/-Z/-X`, palette ids 233..238 after the reserved tool-item range) and auto-shape into slopes from neighbouring rail heights when placed, broken or unsupported; rails with no height step orient along their line, and legacy state-0 rails keep their 1.0 four-way connections so existing saves still drive. Minecarts follow port-matched flat and sloped rails, climb with rider power, roll downhill under gravity up to 1.5x their normal top speed, carry momentum onto flat track, drop their item if a supporting rail pops, and still turn at corners. Saves bump to VOXS v26 (same layout as v25, adding the sloped-rail palette states) with a rolling window of v25/v24; 1.0 saves load unchanged and v23/older use `docs/SAVE-CONVERSION.md`. Host save tools accept v26. The PGO layout was refreshed and the shipping link leaves 15,432 B free RAM and 5,352 B boot-overlay headroom.
 
 **1.0.0**: the slot-inventory 1.0 release. VOXS v25 stores 36 real item stacks plus the 9-slot hotbar, 4 armor stacks and an off-hand stack (reading and migrating v24/v23), with per-stack tool/armor durability, held-tool mining/combat, 27-slot chests and the rebuilt STORAGE/PLAYER/container inventory screens. Adds boats, minecarts and rails (layout revision 1, dedicated vehicle icons, water steering and rail following, saved in the v25 tail), PS1 world copy/backup from WORLDS with preflight/recovery messages, textured bobbing/spinning dropped items with pickup pop, species-specific mob silhouettes with creeper swell and dragon wing animation, calibrated DualShock resting centres, manual food eating and `RAW_FISH` fishing, lighter meadow foliage with automatic foliage pop-off, adaptive dense-crop plant draw distance (shrink fast, grow back slowly with hysteresis), manual colored-wool dyeing recipes, and DEMO1..6/8 refreshed to v25/layout 1 (DEMO7 Greenvale remains the legacy v24/layout 0 recording). The PS1 shipping link leaves 17,416 B free RAM and 7,336 B boot-overlay headroom; all gate journeys and the refreshed goldens pass.
 

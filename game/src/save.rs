@@ -26,11 +26,12 @@ use psx_mc::{
     queue_frames, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step, FORMAT_FRAMES,
 };
 
-/// Payload magic. A new layout bumps
-/// VERSION and teaches `layout` where its sections moved; every older version
-/// still loads.
+/// Payload magic. A new layout bumps VERSION and teaches `layout` where its
+/// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
+/// plus the previous two: v26 reads v25 and v24. v26 keeps the v25 layout and
+/// adds the sloped-rail block states.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 25;
+const VERSION: u16 = 26;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -177,8 +178,11 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // payload top nibble of 0xF marks start/direction/length; boxes stay as v22).
 // Version 24 adds diagonal ribbon records in the same 6-byte world record (a
 // payload top nibble of 0x1, length 2..128, direction in one of the 8 two-axis
-// diagonals, and thickness 2..16 in payload bits 7..10). Older versions
-// 1..23 (except 14/15) still load.
+// diagonals, and thickness 2..16 in payload bits 7..10).
+// Version 25 stores the slot inventory and 27-slot chests.
+// Version 26 keeps the v25 layout and adds the sloped-rail block-state palette
+// ids (233..238). The reader keeps the current format plus the previous two:
+// v26 reads v25 and v24; older saves go through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -684,14 +688,15 @@ const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
 };
 
 /// Where a supported layout version keeps its sections. v23 and v24 share
-/// the same packed header; v25 changes only the inventory/chest records.
+/// the same packed header; v25 introduces the slot inventory/chest records
+/// and v26 keeps that layout with the sloped-rail palette states.
 #[derive(Copy, Clone)]
 struct Layout {
     counts: usize,
     hdr: usize,
     /// Where x,y,z end in a container record (8 since v4).
     pos: usize,
-    /// v25 real slot inventory and 27-slot chests.
+    /// v25/v26 real slot inventory and 27-slot chests.
     slots: bool,
 }
 
@@ -912,7 +917,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     put_i32(buf, OFF_EXTRA + 4, p.food_items);
     put_i32(buf, OFF_EXTRA + 8, p.saturation);
     put_i32(buf, OFF_EXTRA + 12, p.exhaustion);
-    // v25 carries durability on the slot stacks; the legacy durability block
+    // v25/v26 carry durability on the slot stacks; the legacy durability block
     // stays reserved as zeroes so the later header offsets do not move.
     let mut k = 0;
     while k < 4 {
@@ -959,7 +964,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
         OFF_WEATHER + 16,
         unsafe { SAVE_SEQ }.wrapping_add(1) as i32,
     );
-    // The v25 equipment lives in the slot section; keep the old equip block
+    // The v25/v26 equipment lives in the slot section; keep the old equip block
     // reserved/zeroed.
     buf[OFF_EQUIP..OFF_EQUIP + EQUIP_BYTES].fill(0);
 
@@ -1523,7 +1528,7 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn readable_seq(len: usize) -> Option<u32> {
     let buf = unsafe { &BUF[..len] };
-    if len < 6 || buf[..4] != MAGIC || !(23..=VERSION).contains(&get_u16(buf, 4)) {
+    if len < 6 || buf[..4] != MAGIC || !(24..=VERSION).contains(&get_u16(buf, 4)) {
         return None;
     }
     let l = layout(get_u16(buf, 4));
@@ -1543,7 +1548,7 @@ pub(crate) fn payload_valid(buf: &[u8]) -> bool {
         return false;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return false;
     }
     let l = layout(ver);
@@ -1565,7 +1570,7 @@ pub(crate) fn prune_payload_in_place(
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -1617,7 +1622,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -1797,8 +1802,8 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
     out
 }
 
-/// Version 25: decode real slot stacks, then temporarily flatten them into the
-/// old runtime model while gameplay/UI are migrated. Once the runtime uses
+/// Version 25/26: decode real slot stacks, then temporarily flatten them into
+/// the old runtime model while gameplay/UI are migrated. Once the runtime uses
 /// SlotInventory directly this downgrade disappears.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes

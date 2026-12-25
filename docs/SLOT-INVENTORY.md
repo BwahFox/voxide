@@ -1,8 +1,10 @@
 # Slot inventory redesign
 
-Status: in progress (started 2026-12-24 on `exp/slot-inventory`). This changes
-the PS1 and PC inventory from count-per-item pools to real Minecraft-style
-slots. It is the 0.10/1.0 foundation work described in `docs/1.0-ROADMAP.md`.
+Status: shipped in 1.0.0 (started 2026-12-24 on `exp/slot-inventory`). This
+changed the PS1 and PC inventory from count-per-item pools to real
+Minecraft-style slots. It is the 0.10/1.0 foundation work described in
+`docs/1.0-ROADMAP.md`; for the 1.1.0 v26 rolling window see
+`docs/SAVE-CONVERSION.md` (v26 reads v25/v24).
 
 ## Progress
 

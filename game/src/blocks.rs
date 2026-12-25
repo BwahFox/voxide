@@ -43,6 +43,143 @@ fn put(x: i32, y: i32, z: i32, b: u8) {
     world::wake_fluid(x, y, z);
 }
 
+/// The block level a rail cell offers in direction `dir`, if any. State 0 is
+/// the legacy unoriented flat rail (all four ports, as 1.0 rails behaved);
+/// state 1 runs NS, state 2 EW; a slope offers its low port opposite its rise
+/// and its high port toward it at y+1.
+#[cfg_attr(not(test), optimize(size))]
+pub(crate) fn rail_port_level(b: u8, cy: i32, dir: u8) -> Option<i32> {
+    let s = bstate::rail_state(b);
+    match s {
+        0 => Some(cy),
+        1 => {
+            if dir & 1 == 0 {
+                Some(cy)
+            } else {
+                None
+            }
+        }
+        2 => {
+            if dir & 1 == 1 {
+                Some(cy)
+            } else {
+                None
+            }
+        }
+        _ => {
+            let sd = (s - 3) & 3;
+            if sd == dir {
+                Some(cy + 1)
+            } else if (sd ^ 2) == dir {
+                Some(cy)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// The rail cell reached from `(x,y,z)` with rail `b` going in `dir`, if the
+/// two cells share a port at the same level. The neighbour may be flat, a
+/// slope starting at the same level, or a slope whose high end is this level.
+#[cfg_attr(not(test), optimize(size))]
+pub(crate) fn rail_connect(x: i32, y: i32, z: i32, b: u8, dir: u8) -> Option<(i32, i32, i32)> {
+    let level = rail_port_level(b, y, dir)?;
+    let dx = bstate::FDX[dir as usize];
+    let dz = bstate::FDZ[dir as usize];
+    let back = dir ^ 2;
+    let n0 = get_block_i32(x + dx, level, z + dz);
+    if bstate::is_rail(n0) && rail_port_level(n0, level, back) == Some(level) {
+        return Some((x + dx, level, z + dz));
+    }
+    let low = level - 1;
+    let n1 = get_block_i32(x + dx, low, z + dz);
+    if bstate::is_rail(n1) && rail_port_level(n1, low, back) == Some(level) {
+        return Some((x + dx, low, z + dz));
+    }
+    None
+}
+
+/// Pick the state for a rail at `(x,y,z)`: slope toward a connected higher
+/// rail if there is one, otherwise a flat rail oriented along same-level
+/// neighbours (`keep` preserves an existing flat orientation when ambiguous).
+#[cfg_attr(not(test), optimize(size))]
+fn rail_desired_state(x: i32, y: i32, z: i32, keep: u8) -> u8 {
+    let mut d = 0u8;
+    while d < 4 {
+        let dx = bstate::FDX[d as usize];
+        let dz = bstate::FDZ[d as usize];
+        let nb = get_block_i32(x + dx, y + 1, z + dz);
+        let back = d ^ 2;
+        if bstate::is_rail(nb) && rail_port_level(nb, y + 1, back) == Some(y + 1) {
+            return 3 + d;
+        }
+        d += 1;
+    }
+    let mut has_x = false;
+    let mut has_z = false;
+    d = 0;
+    while d < 4 {
+        let dx = bstate::FDX[d as usize];
+        let dz = bstate::FDZ[d as usize];
+        let nb = get_block_i32(x + dx, y, z + dz);
+        let back = d ^ 2;
+        if bstate::is_rail(nb) && rail_port_level(nb, y, back) == Some(y) {
+            if d == 1 || d == 3 {
+                has_x = true;
+            } else {
+                has_z = true;
+            }
+        }
+        d += 1;
+    }
+    if has_x && has_z {
+        // An L corner or crossing: the legacy unoriented flat rail keeps all
+        // four ports, as rails behaved before 1.1.
+        0
+    } else if has_x {
+        2
+    } else if has_z {
+        1
+    } else if keep < 3 {
+        keep
+    } else {
+        0
+    }
+}
+
+#[cfg_attr(not(test), optimize(size))]
+fn rail_recalc_at(x: i32, y: i32, z: i32) {
+    let b = get_block_i32(x, y, z);
+    if !bstate::is_rail(b) {
+        return;
+    }
+    let cur = bstate::rail_state(b);
+    let want = rail_desired_state(x, y, z, cur);
+    if want != cur {
+        let nb = bstate::rail(want);
+        set_block_i32(x, y, z, nb);
+        record_edit(x, y, z, nb);
+    }
+}
+
+/// Re-evaluate the rail at a changed cell and its same-level/lower neighbours
+/// after a rail is placed, broken or unsupported. (A rail's shape depends only
+/// on same-level and higher rails, so lower neighbours at y-1 are the only
+/// other cells that can change to/from a slope pointing up at this cell.)
+#[cfg_attr(not(test), optimize(size))]
+fn rail_settle_around(x: i32, y: i32, z: i32) {
+    rail_recalc_at(x, y, z);
+    let mut d = 0u8;
+    while d < 4 {
+        let nx = x + bstate::FDX[d as usize];
+        let nz = z + bstate::FDZ[d as usize];
+        rail_recalc_at(nx, y, nz);
+        rail_recalc_at(nx, y - 1, nz);
+        d += 1;
+    }
+}
+
 /// Mount of a torch or lever hung on the face `(nx, ny, nz)` of the block at
 /// the other end of the ray (the cell it goes in minus the cell it hangs on).
 /// 0 is the floor, 1..4 a wall facing 0..3; None where it cannot hang.
@@ -157,7 +294,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             if !is_sturdy(get_block_i32(px, py - 1, pz)) {
                 return None;
             }
-            RAIL
+            bstate::rail(rail_desired_state(px, py, pz, 0))
         }
         crate::STAIRS_N => crate::stairs_for_yaw(player.yaw),
         PISTON => {
@@ -227,6 +364,10 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
     unsafe {
         LAST_PLACED = first;
         LAST_SECOND = 0;
+    }
+    if item == RAIL {
+        rail_settle_around(px, py, pz);
+        unsafe { LAST_PLACED = get_block_i32(px, py, pz) };
     }
     if let Some((x, y, z, b)) = second {
         put(x, y, z, b);
@@ -417,6 +558,7 @@ fn hangs_on(b: u8) -> Option<(i32, i32, i32)> {
 }
 
 /// Pop a block that has lost what held it, dropping its item.
+#[cfg_attr(not(test), optimize(size))]
 fn pop(x: i32, y: i32, z: i32, drop_item: bool) {
     let b = get_block_i32(x, y, z);
     if b == AIR {
@@ -431,7 +573,24 @@ fn pop(x: i32, y: i32, z: i32, drop_item: bool) {
             (x ^ z ^ y) as u32,
         );
     }
+    let was_rail = kind_of(b) == RAIL;
+    if was_rail {
+        drop_cart_on_rail(x, y, z);
+    }
     put(x, y, z, AIR);
+    if was_rail {
+        rail_settle_around(x, y, z);
+    }
+}
+
+/// A minecart left on a rail that disappears drops back as its item.
+#[cfg_attr(not(test), optimize(size))]
+fn drop_cart_on_rail(x: i32, y: i32, z: i32) {
+    if let Some(vi) = crate::vehicle::at_cell(crate::world::dimension(), x, y, z) {
+        if let Some((item, vx, vy, vz)) = crate::vehicle::break_vehicle(vi) {
+            crate::give_drop(vx, vy, vz, item, (x ^ y ^ z) as u32);
+        }
+    }
 }
 
 /// Foliage that sits on the block underneath it and pops off when that block
@@ -489,12 +648,8 @@ pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
     } else if was == crate::OBSIDIAN {
         crate::break_portals_around_obsidian(x, y, z);
     } else if kind_of(was) == RAIL {
-        // A minecart left on a removed rail drops back as its item.
-        if let Some(vi) = crate::vehicle::at_cell(crate::world::dimension(), x, y, z) {
-            if let Some((item, vx, vy, vz)) = crate::vehicle::break_vehicle(vi) {
-                crate::give_drop(vx, vy, vz, item, (x ^ y ^ z) as u32);
-            }
-        }
+        drop_cart_on_rail(x, y, z);
+        rail_settle_around(x, y, z);
     }
     settle(x, y, z);
     crate::redstone::mark_dirty();

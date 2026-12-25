@@ -4,6 +4,7 @@
 //! broken and are saved in the VOXS v25 tail section.
 
 use crate::*;
+use crate::bstate;
 
 const MAX_VEH: usize = 6;
 pub const KIND_BOAT: u8 = 0;
@@ -36,6 +37,10 @@ const CART_MAX_Q8: i32 = crate::WALK_Q8 * crate::SPRINT_PCT * 2 / 100;
 /// is about 3477 Q8, comfortably above the 3068 Q8 cap).
 const CART_ACCEL_Q8: i32 = units::cbps2_q8(3600);
 const CART_DRAG: i32 = 244;
+/// Slope gravity along the track (1800 hundredths of a block/s^2 ~= 82 Q8/tick/tick).
+const CART_GRAV_Q8: i32 = units::cbps2_q8(1800);
+/// Downhill momentum may exceed the normal powered cap up to 1.5x.
+const CART_GRAV_CAP_Q8: i32 = CART_MAX_Q8 * 3 / 2;
 
 pub fn reset() {
     unsafe {
@@ -109,16 +114,20 @@ pub fn spawn_boat_at(bx: i32, by: i32, bz: i32, yaw: u16) -> Option<usize> {
 }
 
 /// Place a minecart on the rail block at (bx, by, bz).
+#[optimize(size)]
 pub fn spawn_cart_at(bx: i32, by: i32, bz: i32, yaw: u16) -> Option<usize> {
-    if get_block_i32(bx, by, bz) != RAIL {
+    let b = get_block_i32(bx, by, bz);
+    if !bstate::is_rail(b) {
         return None;
     }
+    let wx = bx * BLOCK + BLOCK / 2;
+    let wz = bz * BLOCK + BLOCK / 2;
     spawn(
         KIND_CART,
         world::dimension(),
-        bx * BLOCK + BLOCK / 2,
-        by * BLOCK,
-        bz * BLOCK + BLOCK / 2,
+        wx,
+        rail_surface_y(b, bx, by, bz, wx, wz),
+        wz,
         yaw,
     )
 }
@@ -127,7 +136,7 @@ fn cell_of(i: usize) -> (i32, i32, i32) {
     unsafe {
         (
             world_to_block_x(X[i]),
-            world_to_block_y(Y[i] + 4),
+            world_to_block_y(Y[i]),
             world_to_block_z(Z[i]),
         )
     }
@@ -312,7 +321,7 @@ fn step_boat(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
             }
             return;
         }
-        let on_water = is_water(get_block_i32(bx, world_to_block_y(Y[i] + 4), bz));
+        let on_water = is_water(get_block_i32(bx, world_to_block_y(Y[i]), bz));
         let ridden = RIDING == i as i8;
         if ridden {
             YAW[i] = player.yaw;
@@ -367,8 +376,53 @@ fn step_boat(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
     }
 }
 
-fn rail_at(bx: i32, by: i32, bz: i32) -> bool {
-    get_block_i32(bx, by, bz) == RAIL
+/// A rail cell's connected neighbour in `dir`, shared with block shaping.
+fn rail_connect(x: i32, y: i32, z: i32, b: u8, dir: u8) -> Option<(i32, i32, i32)> {
+    crate::blocks::rail_connect(x, y, z, b, dir)
+}
+
+/// World Y of the track surface in a rail cell at (wx, wz); flat rails sit at
+/// the bottom of their cell and slopes interpolate linearly to the high end.
+#[optimize(size)]
+fn rail_surface_y(b: u8, bx: i32, by: i32, bz: i32, wx: i32, wz: i32) -> i32 {
+    let base = by * BLOCK;
+    match bstate::rail_state(b) {
+        3 => base + (wz - bz * BLOCK).clamp(0, BLOCK),
+        4 => base + (wx - bx * BLOCK).clamp(0, BLOCK),
+        5 => base + ((bz + 1) * BLOCK - wz).clamp(0, BLOCK),
+        6 => base + ((bx + 1) * BLOCK - wx).clamp(0, BLOCK),
+        _ => base,
+    }
+}
+
+#[optimize(size)]
+fn find_rail_cell(wx: i32, wz: i32, wy: i32) -> Option<(i32, i32, i32, u8)> {
+    let cx = world_to_block_x(wx);
+    let cz = world_to_block_z(wz);
+    let fy = world_to_block_y(wy);
+    let mut best: Option<(i32, (i32, i32, i32, u8))> = None;
+    let mut k = 0;
+    while k < 3 {
+        let cy = if k == 0 {
+            fy
+        } else if k == 1 {
+            fy - 1
+        } else {
+            fy + 1
+        };
+        if cy >= 0 && cy < world::CH {
+            let b = get_block_i32(cx, cy, cz);
+            if bstate::is_rail(b) {
+                let sy = rail_surface_y(b, cx, cy, cz, wx, wz);
+                let d = (sy - wy).abs();
+                if d <= BLOCK && best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, (cx, cy, cz, b)));
+                }
+            }
+        }
+        k += 1;
+    }
+    best.map(|(_, c)| c)
 }
 
 fn yaw_for_dir(dx: i32, dz: i32) -> u16 {
@@ -384,6 +438,7 @@ fn yaw_for_dir(dx: i32, dz: i32) -> u16 {
 }
 
 /// Rotate the player toward `target` by a bounded step; returns true when done.
+#[optimize(size)]
 fn turn_yaw(player: &mut Player, target: u16, step: i32) -> bool {
     let cur = player.yaw as i32;
     let mut diff = ((target as i32) - cur) & 0x0FFF;
@@ -405,20 +460,14 @@ fn turn_yaw(player: &mut Player, target: u16, step: i32) -> bool {
 #[optimize(size)]
 fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) {
     unsafe {
-        let bx = world_to_block_x(X[i]);
-        let by = world_to_block_y(Y[i] + 4);
-        let bz = world_to_block_z(Z[i]);
-        if !rail_at(bx, by, bz) {
+        let Some((mut bx, mut by, mut bz, mut b)) = find_rail_cell(X[i], Z[i], Y[i]) else {
             VX[i] = 0;
             VZ[i] = 0;
             TURNING[i] = false;
             return;
-        }
-        Y[i] = by * BLOCK;
+        };
+        Y[i] = rail_surface_y(b, bx, by, bz, X[i], Z[i]);
         let ridden = RIDING == i as i8;
-        // A corner turn rotates the rider's view smoothly toward the new rail
-        // direction (about 0.1 s for a 90 degree turn), while the cart model
-        // always faces its direction of travel.
         if ridden && TURNING[i] {
             if turn_yaw(player, TURN_TARGET[i], 160) {
                 TURNING[i] = false;
@@ -430,177 +479,280 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
             sincos::sin_q12(player.yaw),
             sincos::cos_q12(player.yaw),
         );
-        // World-space input (same axes as the walking controls).
         let ix = sy * f + cy * s;
         let iz = cy * f - sy * s;
 
         // Starting from rest: pick the connected rail direction closest to the
-        // rider's input (not just the look axis, so a corner still starts).
-        if VX[i] == 0 && VZ[i] == 0 && f != 0 {
-            let mut best = 0i32;
+        // rider's input; on a slope with no input, gravity starts it downhill.
+        if VX[i] == 0 && VZ[i] == 0 {
+            let mut best_dir = 0xFFu8;
             let mut best_dot = i32::MIN;
-            let mut set_x = false;
-            if rail_at(bx + 1, by, bz) && ix >= best_dot {
-                best_dot = ix;
-                best = 1;
-                set_x = true;
-            }
-            if rail_at(bx - 1, by, bz) && -ix >= best_dot {
-                best_dot = -ix;
-                best = -1;
-                set_x = true;
-            }
-            if rail_at(bx, by, bz + 1) && iz >= best_dot {
-                best_dot = iz;
-                best = 1;
-                set_x = false;
-            }
-            if rail_at(bx, by, bz - 1) && -iz >= best_dot {
-                best_dot = -iz;
-                best = -1;
-                set_x = false;
-            }
-            if best != 0 {
-                let mag = f.abs().max(8) * CART_ACCEL_Q8 * 2 / 127;
-                if set_x {
-                    VX[i] = best * mag;
-                } else {
-                    VZ[i] = best * mag;
+            if f != 0 {
+                let mut d = 0u8;
+                while d < 4 {
+                    if rail_connect(bx, by, bz, b, d).is_some() {
+                        let dot =
+                            ix * bstate::FDX[d as usize] + iz * bstate::FDZ[d as usize];
+                        if dot >= best_dot {
+                            best_dot = dot;
+                            best_dir = d;
+                        }
+                    }
+                    d += 1;
                 }
-                YAW[i] = yaw_for_dir(axis_sign(VX[i]), axis_sign(VZ[i]));
+            } else if let Some(sd) = bstate::rail_slope_dir(b) {
+                let down = sd ^ 2;
+                if rail_connect(bx, by, bz, b, down).is_some() {
+                    best_dir = down;
+                }
+            }
+            if best_dir != 0xFF {
+                let mag = if f != 0 {
+                    f.abs().max(8) * CART_ACCEL_Q8 * 2 / 127
+                } else {
+                    CART_GRAV_Q8 * 2
+                };
+                VX[i] = 0;
+                VZ[i] = 0;
+                match best_dir {
+                    0 => VZ[i] = mag,
+                    1 => VX[i] = mag,
+                    2 => VZ[i] = -mag,
+                    _ => VX[i] = -mag,
+                }
+                YAW[i] = yaw_for_dir(
+                    bstate::FDX[best_dir as usize],
+                    bstate::FDZ[best_dir as usize],
+                );
             }
         }
 
-        // Drag, then accelerate along the current rail axis. Keeping the
-        // launch impulse above a few Q8 units stops drag from rounding it to
-        // zero before the cart has started.
-        if VX[i] != 0 && VZ[i] != 0 {
-            if VX[i].abs() >= VZ[i].abs() {
-                VZ[i] = 0;
-            } else {
-                VX[i] = 0;
+        // Drag, rider acceleration and slope gravity along the current cell.
+        if VX[i] != 0 || VZ[i] != 0 {
+            if VX[i] != 0 && VZ[i] != 0 {
+                if VX[i].abs() >= VZ[i].abs() {
+                    VZ[i] = 0;
+                } else {
+                    VX[i] = 0;
+                }
             }
-        }
-        drag(&mut VX[i], CART_DRAG);
-        drag(&mut VZ[i], CART_DRAG);
-        if f != 0 {
-            if VX[i] != 0 {
-                VX[i] += axis_sign(VX[i]) * f * CART_ACCEL_Q8 / 127;
-            } else if VZ[i] != 0 {
-                VZ[i] += axis_sign(VZ[i]) * f * CART_ACCEL_Q8 / 127;
-            }
-        }
-        clamp_speed(&mut VX[i], CART_MAX_Q8);
-        clamp_speed(&mut VZ[i], CART_MAX_Q8);
-        if VX[i] != 0 && VZ[i] != 0 {
-            if VX[i].abs() >= VZ[i].abs() {
-                VZ[i] = 0;
+            let dir = if VX[i] > 0 {
+                1u8
+            } else if VX[i] < 0 {
+                3u8
+            } else if VZ[i] > 0 {
+                0u8
             } else {
-                VX[i] = 0;
+                2u8
+            };
+            drag(&mut VX[i], CART_DRAG);
+            drag(&mut VZ[i], CART_DRAG);
+            let mut sp = if VX[i] != 0 { VX[i].abs() } else { VZ[i].abs() };
+            let had_over = sp > CART_MAX_Q8;
+            // Rider acceleration only up to the normal powered cap; downhill
+            // momentum above it is left to drag (and gravity) to bleed off.
+            if f != 0 && sp < CART_MAX_Q8 {
+                let add = f * CART_ACCEL_Q8 / 127;
+                if VX[i] != 0 {
+                    VX[i] += axis_sign(VX[i]) * add;
+                } else if VZ[i] != 0 {
+                    VZ[i] += axis_sign(VZ[i]) * add;
+                }
+                sp = if VX[i] != 0 { VX[i].abs() } else { VZ[i].abs() };
+            }
+            let mut on_down = false;
+            if let Some(sd) = bstate::rail_slope_dir(b) {
+                if dir == sd {
+                    let nsp = sp - CART_GRAV_Q8;
+                    let sign = if VX[i] != 0 {
+                        axis_sign(VX[i])
+                    } else {
+                        axis_sign(VZ[i])
+                    };
+                    if nsp <= 0 {
+                        VX[i] = 0;
+                        VZ[i] = 0;
+                        sp = 0;
+                    } else {
+                        if VX[i] != 0 {
+                            VX[i] = sign * nsp;
+                        } else {
+                            VZ[i] = sign * nsp;
+                        }
+                        sp = nsp;
+                    }
+                } else if dir == (sd ^ 2) {
+                    on_down = true;
+                    let nsp = (sp + CART_GRAV_Q8).min(CART_GRAV_CAP_Q8);
+                    let sign = if VX[i] != 0 {
+                        axis_sign(VX[i])
+                    } else {
+                        axis_sign(VZ[i])
+                    };
+                    if VX[i] != 0 {
+                        VX[i] = sign * nsp;
+                    } else {
+                        VZ[i] = sign * nsp;
+                    }
+                    sp = nsp;
+                }
+            }
+            let limit = if on_down || had_over {
+                CART_GRAV_CAP_Q8
+            } else {
+                CART_MAX_Q8
+            };
+            if sp > limit {
+                let sign = if VX[i] != 0 {
+                    axis_sign(VX[i])
+                } else {
+                    axis_sign(VZ[i])
+                };
+                if VX[i] != 0 {
+                    VX[i] = sign * limit;
+                } else {
+                    VZ[i] = sign * limit;
+                }
             }
         }
 
-        // At the centre of a cell with no straight rail ahead, turn onto a
-        // perpendicular rail (an L corner) and rotate the rider to face it.
+        // At cell centre with no straight rail ahead, turn onto a perpendicular
+        // connected rail (an L corner); slopes do not turn mid-cell.
         let cx = bx * BLOCK + BLOCK / 2;
         let cz = bz * BLOCK + BLOCK / 2;
-        if VX[i] != 0 {
-            let dir = axis_sign(VX[i]);
-            let passed = if dir > 0 { X[i] >= cx } else { X[i] <= cx };
-            if passed && !rail_at(bx + dir, by, bz) {
-                let can_p = rail_at(bx, by, bz + 1);
-                let can_m = rail_at(bx, by, bz - 1);
-                let pref = axis_sign(iz);
-                let chosen = if can_p && can_m {
-                    if pref < 0 { -1 } else { 1 }
-                } else if can_p {
-                    1
-                } else if can_m {
-                    -1
-                } else {
-                    0
-                };
-                if chosen != 0 {
-                    let speed = VX[i].abs().max(16);
-                    X[i] = cx;
-                    VX[i] = 0;
-                    VZ[i] = chosen * speed;
-                    let target = yaw_for_dir(0, chosen);
-                    YAW[i] = target;
-                    if ridden {
-                        TURN_TARGET[i] = target;
-                        TURNING[i] = true;
+        if VX[i] != 0 || VZ[i] != 0 {
+            let dir = if VX[i] > 0 {
+                1u8
+            } else if VX[i] < 0 {
+                3u8
+            } else if VZ[i] > 0 {
+                0u8
+            } else {
+                2u8
+            };
+            let passed = match dir {
+                1 => X[i] >= cx,
+                3 => X[i] <= cx,
+                0 => Z[i] >= cz,
+                _ => Z[i] <= cz,
+            };
+            if passed && rail_connect(bx, by, bz, b, dir).is_none() {
+                let p1 = (dir + 1) & 3;
+                let p2 = (dir + 3) & 3;
+                let mut chosen = 0xFFu8;
+                let mut best_dot = i32::MIN;
+                let mut k = 0u8;
+                while k < 2 {
+                    let d = if k == 0 { p1 } else { p2 };
+                    if rail_connect(bx, by, bz, b, d).is_some() {
+                        let dot =
+                            ix * bstate::FDX[d as usize] + iz * bstate::FDZ[d as usize];
+                        if dot > best_dot {
+                            best_dot = dot;
+                            chosen = d;
+                        }
                     }
-                } else {
-                    VX[i] = 0;
-                    X[i] = cx;
+                    k += 1;
                 }
-            }
-        } else if VZ[i] != 0 {
-            let dir = axis_sign(VZ[i]);
-            let passed = if dir > 0 { Z[i] >= cz } else { Z[i] <= cz };
-            if passed && !rail_at(bx, by, bz + dir) {
-                let can_p = rail_at(bx + 1, by, bz);
-                let can_m = rail_at(bx - 1, by, bz);
-                let pref = axis_sign(ix);
-                let chosen = if can_p && can_m {
-                    if pref < 0 { -1 } else { 1 }
-                } else if can_p {
-                    1
-                } else if can_m {
-                    -1
-                } else {
-                    0
-                };
-                if chosen != 0 {
-                    let speed = VZ[i].abs().max(16);
+                if chosen != 0xFF {
+                    let speed = if VX[i] != 0 {
+                        VX[i].abs().max(16)
+                    } else {
+                        VZ[i].abs().max(16)
+                    };
+                    X[i] = cx;
                     Z[i] = cz;
+                    VX[i] = 0;
                     VZ[i] = 0;
-                    VX[i] = chosen * speed;
-                    let target = yaw_for_dir(chosen, 0);
+                    match chosen {
+                        0 => VZ[i] = speed,
+                        1 => VX[i] = speed,
+                        2 => VZ[i] = -speed,
+                        _ => VX[i] = -speed,
+                    }
+                    let target = yaw_for_dir(
+                        bstate::FDX[chosen as usize],
+                        bstate::FDZ[chosen as usize],
+                    );
                     YAW[i] = target;
                     if ridden {
                         TURN_TARGET[i] = target;
                         TURNING[i] = true;
                     }
                 } else {
+                    VX[i] = 0;
                     VZ[i] = 0;
-                    Z[i] = cz;
                 }
             }
         }
 
-        // Move along the chosen axis; stop at the end of the track.
-        if VX[i] != 0 {
-            let nx = X[i] + (VX[i] >> 8);
+        // Move along the chosen axis; cross into the next rail cell only when
+        // its port matches, otherwise stop at the cell centre.
+        if VX[i] != 0 || VZ[i] != 0 {
+            let dir = if VX[i] > 0 {
+                1u8
+            } else if VX[i] < 0 {
+                3u8
+            } else if VZ[i] > 0 {
+                0u8
+            } else {
+                2u8
+            };
+            let mut nx = X[i];
+            let mut nz = Z[i];
+            if VX[i] != 0 {
+                nx += VX[i] >> 8;
+            } else {
+                nz += VZ[i] >> 8;
+            }
             let nbx = world_to_block_x(nx);
-            if nbx != bx {
-                if rail_at(nbx, by, bz) {
-                    X[i] = nx;
+            let nbz = world_to_block_z(nz);
+            if nbx != bx || nbz != bz {
+                if let Some((tx, ty, tz)) = rail_connect(bx, by, bz, b, dir) {
+                    if tx == nbx && tz == nbz {
+                        X[i] = nx;
+                        Z[i] = nz;
+                        bx = tx;
+                        by = ty;
+                        bz = tz;
+                        b = get_block_i32(bx, by, bz);
+                        let ccx = bx * BLOCK + BLOCK / 2;
+                        let ccz = bz * BLOCK + BLOCK / 2;
+                        if VX[i] != 0 {
+                            Z[i] = ccz;
+                        } else {
+                            X[i] = ccx;
+                        }
+                        Y[i] = rail_surface_y(b, bx, by, bz, X[i], Z[i]);
+                    } else {
+                        VX[i] = 0;
+                        VZ[i] = 0;
+                        X[i] = cx;
+                        Z[i] = cz;
+                    }
                 } else {
                     VX[i] = 0;
+                    VZ[i] = 0;
                     X[i] = cx;
+                    Z[i] = cz;
                 }
             } else {
                 X[i] = nx;
-            }
-            Z[i] = cz;
-            YAW[i] = yaw_for_dir(axis_sign(VX[i]), 0);
-        } else if VZ[i] != 0 {
-            let nz = Z[i] + (VZ[i] >> 8);
-            let nbz = world_to_block_z(nz);
-            if nbz != bz {
-                if rail_at(bx, by, nbz) {
-                    Z[i] = nz;
-                } else {
-                    VZ[i] = 0;
-                    Z[i] = cz;
-                }
-            } else {
                 Z[i] = nz;
+                if VX[i] != 0 {
+                    Z[i] = cz;
+                } else {
+                    X[i] = cx;
+                }
+                Y[i] = rail_surface_y(b, bx, by, bz, X[i], Z[i]);
             }
-            X[i] = cx;
-            YAW[i] = yaw_for_dir(0, axis_sign(VZ[i]));
+            if VX[i] != 0 || VZ[i] != 0 {
+                if VX[i] != 0 {
+                    YAW[i] = yaw_for_dir(axis_sign(VX[i]), 0);
+                } else {
+                    YAW[i] = yaw_for_dir(0, axis_sign(VZ[i]));
+                }
+            }
         }
 
         if ridden {
