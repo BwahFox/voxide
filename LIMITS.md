@@ -28,6 +28,12 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.0.0 (v25 slot inventory, boats/rails + vehicle icons, world copy, textured/spinning drops, refreshed demos, cold-helper size pass) | 17,416 B (7,336 B boot-overlay headroom; diagnostic receipts disc also links) |
 | 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,464 B (5,384 B boot-overlay headroom; diagnostic receipts disc also links) |
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
+| Unreleased PC-port merge (demo pacing/menu-close replay, startup jump fix) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
+
+The diagnostic receipts/gate disc adds state blocks and helper code on top of
+the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
+than shipping's `hot=500`) so it fits again (the old `hot=500` receipts link
+overflowed `.bss` by ~1 KB). The lab discs keep `GATE_PGO_VARIANT=off`.
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the

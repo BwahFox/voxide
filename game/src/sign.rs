@@ -176,6 +176,14 @@ pub fn edit(
     if crate::demo_run::playing() && !crate::demo_run::modal_frames() {
         return true;
     }
+    // PC live editing accepts direct keyboard typing; recording/playback keep
+    // the recorded pad-driven OSK so VXDM streams stay cross-platform.
+    #[cfg(not(target_arch = "mips"))]
+    let text_input = !crate::demo_run::recording() && !crate::demo_run::playing();
+    #[cfg(not(target_arch = "mips"))]
+    if text_input {
+        psx_io::ui::set_text_mode(true);
+    }
     // Wait out the gameplay frame still in flight before drawing the immediate-
     // mode card; otherwise the first screen swap races the queued world frame
     // and flashes for a frame.
@@ -191,9 +199,60 @@ pub fn edit(
         music::tick();
         let state = poll_pad();
         let Some(pad) = crate::demo_run::modal_pad(&state, &mut real_prev) else {
+            #[cfg(not(target_arch = "mips"))]
+            if text_input {
+                psx_io::ui::set_text_mode(false);
+            }
             return false;
         };
+        #[cfg(not(target_arch = "mips"))]
+        if text_input {
+            loop {
+                let code = psx_io::ui::take_text();
+                if code == 0 {
+                    break;
+                }
+                match code {
+                    8 => {
+                        if len > 0 {
+                            len -= 1;
+                            sfx::blip();
+                        }
+                    }
+                    10 => {
+                        unsafe {
+                            LENS[slot as usize] = len as u8;
+                            let mut k = 0;
+                            while k < len {
+                                TEXTS[slot as usize][k] = buf[k];
+                                k += 1;
+                            }
+                        }
+                        psx_io::ui::set_text_mode(false);
+                        sfx::confirm();
+                        return true;
+                    }
+                    27 => {
+                        psx_io::ui::set_text_mode(false);
+                        sfx::blip();
+                        return true;
+                    }
+                    c if (0x20..=0x7E).contains(&c) => {
+                        if len < MAX_TEXT {
+                            buf[len] = c as u8;
+                            len += 1;
+                            sfx::blip();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if pad.pressed_since(prev, button::CIRCLE) {
+            #[cfg(not(target_arch = "mips"))]
+            if text_input {
+                psx_io::ui::set_text_mode(false);
+            }
             sfx::blip();
             return true;
         }
@@ -241,6 +300,10 @@ pub fn edit(
                             TEXTS[slot as usize][k] = buf[k];
                             k += 1;
                         }
+                    }
+                    #[cfg(not(target_arch = "mips"))]
+                    if text_input {
+                        psx_io::ui::set_text_mode(false);
                     }
                     sfx::confirm();
                     return true;

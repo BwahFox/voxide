@@ -187,13 +187,17 @@ GATE_EXE ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR)/$(TARGET)/release/voxid
 #   make gate-disc FEATURES=block-lab GATE_DIR=$PWD/build/gate-blocks GATE_SYMBOLS=$PWD/build/gate-blocks-symbols.txt
 GATE_DIR ?= $(ROOT)/build/gate
 GATE_SYMBOLS ?= $(ROOT)/build/gate-symbols.txt
+# The diagnostic receipts code adds enough text to overflow the image with the
+# shipping hot=500 profile; a lower inlining threshold leaves ample RAM and
+# changes no simulation behavior the journeys check.
+GATE_PGO_VARIANT ?= hot=250
 gate-symbols: psoxide
 	@mkdir -p "$(ROOT)/build"
 	$(PSOXIDE_SIZE) block "$(GATE_EXE)" VOXG:3:92:VOXIDE_GATE_STATE VSET:3:84:VOXIDE_SETTINGS_STATE \
 		VMUS:1:64:VOXIDE_MUSIC_STATE > "$(GATE_SYMBOLS)"
 
 gate-disc:
-	@$(MAKE) --no-print-directory compile FEATURES="$(strip $(FEATURES) receipts)"
+	@$(MAKE) --no-print-directory compile PGO_VARIANT="$(GATE_PGO_VARIANT)" FEATURES="$(strip $(FEATURES) receipts)"
 	@$(MAKE) --no-print-directory gate-symbols
 	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag PACK_EXE="$(GATE_EXE)" PACK_OUT="$(GATE_DIR)/voxide.bin"
 
@@ -204,11 +208,11 @@ gate-disc:
 # build leaves the save-pull exe in game/target, so run `make gate-disc` again
 # before packing a shipping disc.
 gate-labs:
-	@$(MAKE) --no-print-directory gate-disc FEATURES=block-lab PGO_VARIANT=off \
+	@$(MAKE) --no-print-directory gate-disc FEATURES=block-lab GATE_PGO_VARIANT=off \
 		GATE_DIR="$(ROOT)/build/gate-blocks" GATE_SYMBOLS="$(ROOT)/build/gate-blocks-symbols.txt"
-	@$(MAKE) --no-print-directory gate-disc FEATURES=music-lab PGO_VARIANT=off \
+	@$(MAKE) --no-print-directory gate-disc FEATURES=music-lab GATE_PGO_VARIANT=off \
 		GATE_DIR="$(ROOT)/build/gate-lab" GATE_SYMBOLS="$(ROOT)/build/gate-lab-symbols.txt"
-	@$(MAKE) --no-print-directory gate-disc FEATURES=save-pull PGO_VARIANT=off \
+	@$(MAKE) --no-print-directory gate-disc FEATURES=save-pull GATE_PGO_VARIANT=off \
 		GATE_DIR="$(ROOT)/build/gate-pull" GATE_SYMBOLS="$(ROOT)/build/gate-pull-symbols.txt"
 
 # disc always installs into the game library too, so EVERY build (disc, smoke,
