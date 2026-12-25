@@ -22,7 +22,11 @@ const BOAT_ACCEL_Q8: i32 = crate::units::cbps2_q8(3600);
 const BOAT_DRAG: i32 = 244;
 const CART_MAX_Q8: i32 = WALK_Q8 * SPRINT_PCT * 2 / 100;
 const CART_ACCEL_Q8: i32 = crate::units::cbps2_q8(3600);
-const CART_DRAG: i32 = 244;
+/// Rolling friction: 252/256 per tick keeps coasting momentum for several
+/// seconds (244 bled it out in about a third of a second).
+const CART_DRAG: i32 = 252;
+/// Below this speed an unpowered cart settles to rest instead of creeping.
+const CART_STOP_Q8: i32 = 32;
 const CART_GRAV_Q8: i32 = crate::units::cbps2_q8(1800);
 const CART_GRAV_CAP_Q8: i32 = CART_MAX_Q8 * 3 / 2;
 
@@ -648,6 +652,11 @@ fn step_cart(
             } else {
                 v.vz = sign * limit;
             }
+            sp = limit;
+        }
+        if f == 0 && !on_down && sp < CART_STOP_Q8 {
+            v.vx = 0;
+            v.vz = 0;
         }
     }
     let cx = bx * BLOCK + BLOCK / 2;
@@ -930,6 +939,36 @@ mod tests {
         assert_eq!(crate::world_to_block_z(v.z), 0, "cart settled on low rail cell");
         assert!(v.z >= 0 && v.z <= BLOCK, "stopped inside the low rail cell: {}", v.z);
         assert_eq!(v.y, 40 * BLOCK);
+    }
+
+    #[test]
+    fn cart_coasts_and_keeps_momentum() {
+        let (mut w, mut save) = test_world();
+        for z in 0..=20 {
+            w.set(0, 0, 40, z, bstate::rail(1));
+        }
+        let mut cart = Vehicle::new(0, KIND_CART, 32, 40 * BLOCK, 32, 0);
+        cart.vz = CART_MAX_Q8;
+        save.vehicles.push(cart);
+        let mut riding = -1i8;
+        for _ in 0..60 {
+            tick(&w, &mut save, &mut riding, 0, 0);
+        }
+        let v = &save.vehicles[0];
+        assert!(
+            v.vz > CART_MAX_Q8 / 4,
+            "cart kept coasting momentum: {}",
+            v.vz
+        );
+        // A slow unpowered cart settles instead of creeping forever.
+        let mut slow = Vehicle::new(0, KIND_CART, 32, 40 * BLOCK, 32, 0);
+        slow.vz = 64;
+        save.vehicles[0] = slow;
+        for _ in 0..120 {
+            tick(&w, &mut save, &mut riding, 0, 0);
+        }
+        assert_eq!(save.vehicles[0].vz, 0);
+        assert_eq!(save.vehicles[0].vx, 0);
     }
 
     #[test]

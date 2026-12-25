@@ -2,8 +2,8 @@
 
 Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. It shares
 the PS1 world format, terrain generator, save payloads and gameplay rules,
-including the 1.1.0 sloped-rail/minecart/boat systems, VOXS v26 saves and
-layout revision 1, VXDM demo recording/playback and continuous attract mode,
+including the 1.1.1 fixes, 1.1.0 sloped-rail/minecart/boat systems, VOXS v26
+saves and layout revision 1, VXDM demo recording/playback and continuous attract mode,
 per-demo `LAYOUT<n>.DAT` loading, shared mob face/body textures and first-person
 held-item/sky rendering. Remaining polish is tracked in `docs/PC-PARITY.md`.
 

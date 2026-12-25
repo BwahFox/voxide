@@ -1,8 +1,8 @@
 # PC 1:1 parity plan
 
-Status: tracking document (updated 2026-12-25 for 1.1.0). PC lives on
-`pc-port`; 1.1 gameplay/saves are in sync and remaining parity work is tracked
-below.
+Status: tracking document (updated 2026-12-25 for 1.1.1). PC lives on
+`pc-port`; 1.1 gameplay/saves/demos/rendering/UI are in sync and remaining
+parity polish is tracked below.
 
 ## Definition of parity
 
