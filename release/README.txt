@@ -6,7 +6,8 @@ top of the PSoXide SDK.
 
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
-non-copyrighted soundtrack from PCSLOGO2001.
+non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
+PC port is not included in this release and remains deferred.
 
 New in v1.0.0 (1.0 / 0.10 slot inventory):
 - Slot inventory overhaul and VOXS v25: 36 real stacks plus the 9-slot hotbar,
