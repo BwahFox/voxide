@@ -110,6 +110,7 @@ extern "C" {
     fn SDL_GetWindowSize(window: *mut SdlWindow, w: *mut c_int, h: *mut c_int);
     fn SDL_GetMouseState(x: *mut c_int, y: *mut c_int) -> u32;
     fn SDL_ShowCursor(toggle: c_int) -> c_int;
+    fn SDL_GetScancodeName(scancode: c_int) -> *const c_char;
 }
 
 // SDL_GameController axes/buttons (SDL2 values).
@@ -280,6 +281,10 @@ pub struct Sdl {
     pub h: usize,
     tex_w: usize,
     tex_h: usize,
+    /// Display aspect ratio used to fit the framebuffer (e.g. 4:3 or 16:9).
+    aspect_w: usize,
+    aspect_h: usize,
+    window_scale: usize,
     pub headless: bool,
     ctrl: *mut SdlGameController,
 }
@@ -365,6 +370,9 @@ impl Sdl {
                 h,
                 tex_w: w,
                 tex_h: h,
+                aspect_w: w.max(1),
+                aspect_h: h.max(1),
+                window_scale: scale.max(1),
                 headless: headless || window.is_null() || renderer.is_null(),
                 ctrl,
             })
@@ -399,13 +407,39 @@ impl Sdl {
         }
     }
 
+    pub fn set_display_aspect(&mut self, aw: usize, ah: usize) {
+        self.aspect_w = aw.max(1);
+        self.aspect_h = ah.max(1);
+        if !self.headless && !self.window.is_null() {
+            // Keep the window shaped like the selected display aspect so the
+            // stretched/scaled image fills it without pillarboxing.
+            let s = self.window_scale.max(1);
+            self.set_window_scale(s);
+        }
+    }
+
+    pub fn window_scale(&self) -> usize {
+        if self.window.is_null() {
+            return 1;
+        }
+        let (mut ww, mut wh) = (0, 0);
+        unsafe { SDL_GetWindowSize(self.window, &mut ww, &mut wh) };
+        if ww <= 0 || self.w == 0 {
+            return 1;
+        }
+        ((ww as usize + self.w - 1) / self.w).max(1)
+    }
+
     pub fn set_window_scale(&mut self, scale: usize) {
         if self.headless || self.window.is_null() {
             return;
         }
         let s = scale.clamp(1, 16) as c_int;
+        self.window_scale = scale.clamp(1, 16);
+        let ww = self.w as c_int * s;
+        let wh = (self.w as c_int * self.aspect_h as c_int / self.aspect_w as c_int) * s;
         unsafe {
-            SDL_SetWindowSize(self.window, self.w as c_int * s, self.h as c_int * s);
+            SDL_SetWindowSize(self.window, ww, wh.max(1));
             SDL_SetWindowPosition(self.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
     }
@@ -492,9 +526,9 @@ impl Sdl {
                 ow = self.w as c_int;
                 oh = self.h as c_int;
             }
-            // Preserve the 4:3 logical aspect: pillarbox ultrawide and
-            // letterbox tall windows instead of stretching.
-            let (dx, dy, dw, dh) = fit_aspect_rect(ow, oh, w, h);
+            // Fit the selected display aspect (4:3 by default, 16:9 with
+            // PC widescreen): pillarbox ultrawide / letterbox tall windows.
+            let (dx, dy, dw, dh) = fit_aspect_rect(ow, oh, self.aspect_w, self.aspect_h);
             let dst = Rect {
                 x: dx,
                 y: dy,
@@ -588,6 +622,20 @@ impl Sdl {
         let (mut x, mut y) = (0, 0);
         unsafe { SDL_GetMouseState(&mut x, &mut y) };
         (x, y)
+    }
+    pub fn key_name(scancode: i32) -> String {
+        let p = unsafe { SDL_GetScancodeName(scancode as c_int) };
+        if p.is_null() {
+            return format!("KEY{}", scancode);
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .to_ascii_uppercase();
+        if s.is_empty() || s == "UNKNOWN" {
+            format!("KEY{}", scancode)
+        } else {
+            s
+        }
     }
     pub fn mouse_delta(&self) -> (i32, i32) {
         let (mut x, mut y) = (0, 0);

@@ -97,6 +97,23 @@ L1/R1, triggers = L2/R2, D-pad and both sticks map to the DualShock controls.
 
 Window and display options:
 
+- **F2 in-game PC settings menu**: a host-rendered overlay (pauses the game
+  while open) with three pages:
+  - **VIDEO**: resolution (1x 320x240 .. 4x 1280x960), texture filter,
+    geometry correction, widescreen 16:9 display aspect, window scale
+    (Auto/1x..6x), fullscreen, and **frame rate** (60 = PS1 speed; 90/120/144/
+    240 scales the host VBlank/game clock and present rate so the game runs
+    at PC rates). Frame pacing is relative to the previous present, so a
+    slightly slow frame no longer snaps to 30 fps.
+  - **CONTROLS**: mouse sensitivity (10..500%), mouse UI cursor toggle,
+    mouse flick-look toggle, reset key bindings.
+  - **KEYS**: rebind all 20 keyboard actions (move, look, jump, sneak, use,
+    mine, hotbar, inventory, crafting, pause, drop, sprint, pick); select a
+    row and press Enter, then press the new key (Esc cancels).
+  Navigate with arrows/Enter/Tab or mouse hover/click/wheel; F2/Esc/right
+  click closes. Settings persist to `$VOXIDE_CONFIG` or
+  `$XDG_CONFIG_HOME/voxide-pc/settings.conf` (default
+  `~/.config/voxide-pc/settings.conf`).
 - The window auto-fits at an integer scale by default; `--scale N` (1..16, or
   `auto`) and `--fullscreen`/`--windowed` are launch options. F11-style
   display settings also live in the in-game OPTIONS tree (the PS1 UI).
@@ -104,8 +121,10 @@ Window and display options:
   resolution (default 2 = 640x480; 4 = 1280x960). Geometry correction
   (subpixel GTE vertices + perspective-correct texturing) is on by default;
   `--no-geometry-correction` disables it. `--texture-filter` enables bilinear
-  enhanced texture sampling. `--native-res` selects the exact 320x240 affine
-  PS1 path (`--res 1 --no-geometry-correction --no-texture-filter`).
+  enhanced texture sampling. `--widescreen` stretches the 4:3 framebuffer to a
+  16:9 display aspect; `--fps N` selects the host/game clock rate (60 = PS1 speed default,
+  90/120/144/240 faster). `--native-res` selects the exact 320x240
+  affine PS1 path (`--res 1 --no-geometry-correction --no-texture-filter`).
 - **Mouse UI**: in menus/inventory the software cursor hovers slots and rows;
   left click acts as Cross (take/place/swap, activate), right click acts as
   Square in slot grids or Circle/Back in option/craft/cheat/controls menus,
@@ -212,7 +231,8 @@ replaced:
 - `psx-pack` (build-time copy with the MIPS cfg gates removed)
 - thin SDK wrapper packages whose `[lib] path` points directly at the
   `.psoxide` crate sources (GPU/VRAM/font/display/pad/sfx/mc/settings/splash/fx)
-- `voxide-host` (window/input/screenshot/virtual disc/card file/audio/agent server)
+- `voxide-host` (window/input/screenshot/virtual disc/card file/audio/agent
+  server/F2 PC settings overlay + persistent `settings.conf`)
 - `voxide-pgxp` + `pc/host/psx-gte` (high-precision GTE vertex cache for
   geometry correction; `psx-gte` compiles the `.psoxide` GTE sources with our
   host shim)

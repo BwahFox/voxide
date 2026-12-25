@@ -152,6 +152,21 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
   click acts as Square in slot grids or Circle/Back in option menus, wheel
   pages lists/tabs. `--no-mouse-ui` disables it.
+- **F2 PC settings overlay**: host-rendered menu pausing the game while open,
+  with VIDEO (internal resolution, texture filter, geometry correction,
+  widescreen 16:9 display aspect, window scale, fullscreen, frame rate),
+  CONTROLS (mouse sensitivity, mouse UI, flick look, reset bindings) and KEYS
+  (rebind 20 actions). Settings persist in
+  `$VOXIDE_CONFIG` / `$XDG_CONFIG_HOME/voxide-pc/settings.conf`. CLI flags
+  (`--res`, `--no-geometry-correction`, `--texture-filter`, `--widescreen`,
+  `--fps`, `--scale`, `--fullscreen`, `--no-mouse-ui`, `--no-mouse-flick`)
+  override saved settings.
+- **Frame pacing / rate**: default 60 Hz pacing is relative to the previous
+  present (no absolute VBlank-grid snapping, so a 17 ms frame runs at ~53 fps
+  instead of collapsing to 30 fps). `--fps N` (or the F2 menu) scales the host
+  VBlank/game clock and present rate: 60 is PS1 speed; 90/120/144/240 run the
+  game faster at PC rates. Widescreen 16:9 stretches the framebuffer for
+  display (the game's 4:3 projection/FOV is unchanged).
 - **Mouse flick look**: live gameplay applies raw mouse deltas directly
   (`512` Q8 PS1-angle units per pixel at 100% sensitivity, scaled by
   `--mouse-sensitivity` and in-game look speed) so fast flicks are not capped

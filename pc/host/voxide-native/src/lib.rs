@@ -17,6 +17,9 @@ USAGE:
   Geometry correction (subpixel vertices + perspective-correct textures) is on
   by default; use --no-geometry-correction for the faithful PS1 path.
   --texture-filter enables bilinear enhanced texture sampling.
+  --widescreen stretches the display to 16:9; --no-mouse-flick uses stick look.
+  --fps N sets the host/game clock rate (60 = PS1 speed; 90..480 faster).
+  F2 in-game opens the PC settings menu (video, controls, key bindings).
   --agent-listen 127.0.0.1:PORT starts the structured JSON-lines agent server.
   Card/save subcommands are handled by the voxide-pc binary.
 "
@@ -38,6 +41,7 @@ fn parse_scale(s: &str) -> Option<u8> {
 /// Parse and run the game with command-line arguments (without argv[0]).
 pub fn run_cli(args: &[String], prog: &str) {
     let mut cfg = Config::default();
+    voxide_host::load_saved_settings(&mut cfg);
     let mut headless_flag = false;
     let mut auto_new = false;
     let mut auto_seed: Option<i32> = None;
@@ -172,6 +176,22 @@ pub fn run_cli(args: &[String], prog: &str) {
                 cfg.geometry_correction = false;
                 cfg.texture_filter = false;
             }
+            "--fps" => {
+                i += 1;
+                if i < args.len() {
+                    if let Ok(v) = args[i].parse::<u16>() {
+                        cfg.fps_limit = v.clamp(30, 480);
+                    }
+                }
+            }
+            a if a.starts_with("--fps=") => {
+                if let Ok(v) = a[6..].parse::<u16>() {
+                    cfg.fps_limit = v.clamp(30, 480);
+                }
+            }
+            "--widescreen" => cfg.widescreen = true,
+            "--no-widescreen" => cfg.widescreen = false,
+            "--no-mouse-flick" => cfg.mouse_look_direct = false,
             "--fullscreen" => cfg.fullscreen = true,
             "--windowed" => cfg.fullscreen = false,
             "--assets" => {

@@ -504,6 +504,116 @@ impl Enhanced {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_axis_aligned_textured_quad(
+        &mut self,
+        vram: &[u16],
+        tex: &TexSampler,
+        clut: &[u16; 256],
+        pp: &EnhParams,
+        v: [(i32, i32); 4],
+        uvs: [(u16, u16); 4],
+        tint: (u32, u32, u32),
+        raw: bool,
+        gouraud: Option<[u32; 4]>,
+        semi: bool,
+        blend: BlendMode,
+    ) {
+        let (v0, v1, v2) = (v[0], v[1], v[2]);
+        let dx = (v1.0 - v0.0) as f64;
+        let dy = (v2.1 - v0.1) as f64;
+        if dx == 0.0 || dy == 0.0 {
+            return;
+        }
+        let s = pp.scale as i32;
+        let nx0 = v0.0.min(v1.0).max(pp.draw_left).max(0);
+        let nx1 = (v0.0.max(v1.0) - 1)
+            .min(pp.draw_right)
+            .min(ENH_W as i32 - 1);
+        let ny0 = v0.1.min(v2.1).max(pp.draw_top).max(0)
+            .min(v0.1.max(v2.1) - 1);
+        let ny1 = (v0.1.max(v2.1) - 1)
+            .min(pp.draw_bottom)
+            .min(ENH_H as i32 - 1);
+        if nx0 > nx1 || ny0 > ny1 {
+            return;
+        }
+        let (u0, vv0) = (uvs[0].0 as f64, uvs[0].1 as f64);
+        let du_dx = (uvs[1].0 as f64 - u0) / dx;
+        let dv_dy = (uvs[2].1 as f64 - vv0) / dy;
+        let u_dy = (uvs[2].0 as f64 - u0) / dy;
+        let v_dx = (uvs[1].1 as f64 - vv0) / dx;
+        let cols = gouraud.map(|c| {
+            [
+                [
+                    (c[0] & 0xff) as f64,
+                    ((c[0] >> 8) & 0xff) as f64,
+                    ((c[0] >> 16) & 0xff) as f64,
+                ],
+                [
+                    (c[1] & 0xff) as f64,
+                    ((c[1] >> 8) & 0xff) as f64,
+                    ((c[1] >> 16) & 0xff) as f64,
+                ],
+                [
+                    (c[2] & 0xff) as f64,
+                    ((c[2] >> 8) & 0xff) as f64,
+                    ((c[2] >> 16) & 0xff) as f64,
+                ],
+            ]
+        });
+        for py in ny0..=ny1 {
+            let ty = (py - v0.1) as f64;
+            for px in nx0..=nx1 {
+                let tx = (px - v0.0) as f64;
+                // PS1 attribute planes seed texel coordinates with +0.5 and
+                // sample once per native pixel; doing the same keeps scaled
+                // bitmap-font glyphs identical (crisp) at higher resolutions.
+                let u = u0 + 0.5 + tx * du_dx + ty * u_dy;
+                let vv = vv0 + 0.5 + tx * v_dx + ty * dv_dy;
+                let Some(texel) = self.sample_texel(vram, tex, clut, u, vv, pp.filter) else {
+                    continue;
+                };
+                let shaded = if raw {
+                    texel
+                } else if let Some(c) = cols {
+                    let fx = tx / dx;
+                    let fy = ty / dy;
+                    let cr = (c[0][0] + (c[1][0] - c[0][0]) * fx + (c[2][0] - c[0][0]) * fy)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    let cg = (c[0][1] + (c[1][1] - c[0][1]) * fx + (c[2][1] - c[0][1]) * fy)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    let cb = (c[0][2] + (c[1][2] - c[0][2]) * fx + (c[2][2] - c[0][2]) * fy)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    if pp.dither {
+                        modulate_tint_dithered(texel, cr, cg, cb, px, py)
+                    } else {
+                        modulate_tint(texel, cr, cg, cb)
+                    }
+                } else if pp.dither {
+                    modulate_tint_dithered(texel, tint.0, tint.1, tint.2, px, py)
+                } else {
+                    modulate_tint(texel, tint.0, tint.1, tint.2)
+                };
+                let mode = if semi && (texel & 0x8000) != 0 {
+                    blend
+                } else {
+                    BlendMode::Opaque
+                };
+                for sy in 0..s {
+                    let hy = py * s + sy;
+                    for sx in 0..s {
+                        let hx = px * s + sx;
+                        self.plot_high(pp, hx, hy, shaded, mode);
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_quad_internal(
         &mut self,
         vram: &[u16],
@@ -900,12 +1010,21 @@ impl Gpu {
     ) {
         self.update_clut_if_needed(clut_word);
         let mut pp = self.enh_params(blend);
-        // Screen-axis-aligned textured quads are 2D UI/sprites, not projected
-        // terrain: keep their integer vertices (and no perspective warp).
+        // Screen-axis-aligned textured quads are 2D UI/text/sprites, not
+        // projected terrain: keep native pixel vertices and sample at the
+        // same native pixel UVs as the PS1 GPU.
         let axis_aligned =
             v[0].1 == v[1].1 && v[2].1 == v[3].1 && v[0].0 == v[2].0 && v[1].0 == v[3].0;
         if axis_aligned {
             pp.geometry = false;
+            let tex = self.sampler();
+            let clut = self.clut_cache;
+            let enhanced = &mut self.enhanced;
+            let words = self.vram.words();
+            enhanced.draw_axis_aligned_textured_quad(
+                words, &tex, &clut, &pp, v, uvs, tint, raw, gouraud, semi, blend,
+            );
+            return;
         }
         let tex = self.sampler();
         let clut = self.clut_cache;

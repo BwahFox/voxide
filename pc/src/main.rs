@@ -17,6 +17,7 @@ USAGE:
   voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
             [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
   voxide-pc --headless --skip-intro --new-world --agent-listen 127.0.0.1:7777
+  In-game: press F2 for the PC settings menu (video/controls/keys).
   voxide-pc card new PATH                 create a formatted 128 KiB PS1 card
   voxide-pc card list PATH                list files on a PS1 card image
   voxide-pc card extract PATH NAME OUT    extract a file payload from a card

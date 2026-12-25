@@ -10,6 +10,7 @@
 #[path = "../../../src/sdl.rs"]
 pub mod sdl;
 mod agent;
+mod pc_menu;
 pub mod xa;
 
 use std::collections::HashMap;
@@ -38,6 +39,75 @@ pub const BUTTON_CIRCLE: u16 = 1 << 13;
 pub const BUTTON_CROSS: u16 = 1 << 14;
 pub const BUTTON_SQUARE: u16 = 1 << 15;
 
+/// PC-only remappable keyboard actions (F2 settings > CONTROLS/KEYS).
+pub const KEY_ACTIONS: usize = 20;
+pub const KEY_ACTION_NAMES: [&str; KEY_ACTIONS] = [
+    "MOVE FORWARD",
+    "MOVE BACK",
+    "MOVE LEFT",
+    "MOVE RIGHT",
+    "LOOK UP",
+    "LOOK DOWN",
+    "LOOK LEFT",
+    "LOOK RIGHT",
+    "JUMP / CROSS",
+    "SNEAK / CIRCLE",
+    "USE / L2",
+    "MINE / R2",
+    "PREV ITEM / L1",
+    "NEXT ITEM / R1",
+    "INVENTORY",
+    "CRAFTING",
+    "PAUSE / START",
+    "DROP / SELECT",
+    "SPRINT / L3",
+    "PICK / R3",
+];
+
+pub const K_FWD: usize = 0;
+pub const K_BACK: usize = 1;
+pub const K_LEFT: usize = 2;
+pub const K_RIGHT: usize = 3;
+pub const K_LOOK_UP: usize = 4;
+pub const K_LOOK_DOWN: usize = 5;
+pub const K_LOOK_LEFT: usize = 6;
+pub const K_LOOK_RIGHT: usize = 7;
+pub const K_CROSS: usize = 8;
+pub const K_CIRCLE: usize = 9;
+pub const K_L2: usize = 10;
+pub const K_R2: usize = 11;
+pub const K_L1: usize = 12;
+pub const K_R1: usize = 13;
+pub const K_TRIANGLE: usize = 14;
+pub const K_SQUARE: usize = 15;
+pub const K_START: usize = 16;
+pub const K_SELECT: usize = 17;
+pub const K_L3: usize = 18;
+pub const K_R3: usize = 19;
+
+pub const DEFAULT_BINDINGS: [i32; KEY_ACTIONS] = [
+    sdl::SC_W,
+    sdl::SC_S,
+    sdl::SC_A,
+    sdl::SC_D,
+    sdl::SC_UP,
+    sdl::SC_DOWN,
+    sdl::SC_LEFT,
+    sdl::SC_RIGHT,
+    sdl::SC_SPACE,
+    sdl::SC_LSHIFT,
+    sdl::SC_E,
+    sdl::SC_F,
+    sdl::SC_Q,
+    sdl::SC_R,
+    sdl::SC_C,
+    sdl::SC_V,
+    sdl::SC_TAB,
+    sdl::SC_DELETE,
+    sdl::SC_Z,
+    sdl::SC_X,
+];
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub headless: bool,
@@ -56,8 +126,16 @@ pub struct Config {
     pub geometry_correction: bool,
     /// Bilinear texture filtering in the enhanced renderer.
     pub texture_filter: bool,
+    /// Stretch the 4:3 framebuffer into a 16:9 display aspect.
+    pub widescreen: bool,
+    /// Host frame/game-clock rate in Hz (`60` = PS1 speed).
+    pub fps_limit: u16,
     /// Host software mouse cursor and menu hover/click bridge.
     pub mouse_ui: bool,
+    /// Direct (uncapped/flick) mouse look instead of the PS1 stick mapping.
+    pub mouse_look_direct: bool,
+    /// Remappable keyboard scancodes per action.
+    pub bindings: [i32; KEY_ACTIONS],
     /// Optional TCP address (host:port) for the structured agent I/O server.
     pub agent_listen: Option<String>,
     pub scale: Option<u8>,
@@ -86,7 +164,11 @@ impl Default for Config {
             res_scale: 2,
             geometry_correction: true,
             texture_filter: false,
+            widescreen: false,
+            fps_limit: 60,
             mouse_ui: true,
+            mouse_look_direct: true,
+            bindings: DEFAULT_BINDINGS,
             agent_listen: None,
             scale: None,
             fullscreen: false,
@@ -116,6 +198,157 @@ pub fn default_card_path() -> PathBuf {
         .join("share")
         .join("voxide-pc")
         .join("memorycard.mcd")
+}
+
+/// Persistent PC-port settings file (F2 menu):
+/// `$VOXIDE_CONFIG`, else `$XDG_CONFIG_HOME/voxide-pc/settings.conf`,
+/// else `~/.config/voxide-pc/settings.conf`.
+pub fn settings_path() -> PathBuf {
+    if let Ok(p) = std::env::var("VOXIDE_CONFIG") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+        if !x.is_empty() {
+            return PathBuf::from(x).join("voxide-pc").join("settings.conf");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".config")
+        .join("voxide-pc")
+        .join("settings.conf")
+}
+
+fn parse_bool_text(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Apply saved PC settings over the defaults before CLI parsing, so explicit
+/// command-line flags still win.
+pub fn load_saved_settings(cfg: &mut Config) {
+    let Ok(text) = fs::read_to_string(settings_path()) else {
+        return;
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "res_scale" => {
+                if let Ok(n) = v.parse::<u8>() {
+                    cfg.res_scale = n.clamp(1, 4);
+                }
+            }
+            "texture_filter" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.texture_filter = b;
+                }
+            }
+            "geometry_correction" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.geometry_correction = b;
+                }
+            }
+            "widescreen" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.widescreen = b;
+                }
+            }
+            "fps_limit" => {
+                if let Ok(n) = v.parse::<u16>() {
+                    cfg.fps_limit = n.clamp(30, 480).max(30);
+                }
+            }
+            "window_scale" => {
+                if let Ok(n) = v.parse::<u8>() {
+                    cfg.scale = if n == 0 { Some(0) } else { Some(n.clamp(1, 16)) };
+                }
+            }
+            "fullscreen" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.fullscreen = b;
+                }
+            }
+            "mouse_sensitivity" => {
+                if let Ok(n) = v.parse::<f64>() {
+                    cfg.mouse_sensitivity = (n / 100.0).clamp(0.1, 5.0);
+                }
+            }
+            "mouse_ui" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.mouse_ui = b;
+                }
+            }
+            "mouse_look_direct" => {
+                if let Some(b) = parse_bool_text(v) {
+                    cfg.mouse_look_direct = b;
+                }
+            }
+            k if k.starts_with("key") => {
+                if let Ok(idx) = k[3..].parse::<usize>() {
+                    if idx < KEY_ACTIONS {
+                        if let Ok(sc) = v.parse::<i32>() {
+                            cfg.bindings[idx] = sc;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn save_settings(cfg: &Config) {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let scale = cfg.scale.map(|s| s as i32).unwrap_or(3);
+    let fps = cfg.fps_limit.max(30);
+    let mut out = String::new();
+    out.push_str("# VoXide Deluxe PC settings (F2 in-game)\n");
+    out.push_str(&format!("res_scale={}\n", cfg.res_scale.clamp(1, 4)));
+    out.push_str(&format!("texture_filter={}\n", cfg.texture_filter as u8));
+    out.push_str(&format!(
+        "geometry_correction={}\n",
+        cfg.geometry_correction as u8
+    ));
+    out.push_str(&format!("widescreen={}\n", cfg.widescreen as u8));
+    out.push_str(&format!("fps_limit={}\n", fps));
+    out.push_str(&format!("window_scale={}\n", scale));
+    out.push_str(&format!("fullscreen={}\n", cfg.fullscreen as u8));
+    out.push_str(&format!(
+        "mouse_sensitivity={}\n",
+        (cfg.mouse_sensitivity * 100.0).round().clamp(10.0, 500.0) as i32
+    ));
+    out.push_str(&format!("mouse_ui={}\n", cfg.mouse_ui as u8));
+    out.push_str(&format!(
+        "mouse_look_direct={}\n",
+        cfg.mouse_look_direct as u8
+    ));
+    for (i, &sc) in cfg.bindings.iter().enumerate() {
+        out.push_str(&format!("key{}={}\n", i, sc));
+    }
+    let tmp = path.with_extension("conf.tmp");
+    if fs::write(&tmp, out).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+pub fn save_settings_from_host() {
+    if let Some(h) = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() } {
+        save_settings(&h.cfg);
+    }
 }
 
 pub fn find_assets_dir() -> Option<PathBuf> {
@@ -407,6 +640,22 @@ struct Host {
     ui_virtual_buttons: u8,
     ui_virtual_wheel_pending: i32,
     mouse_direct: bool,
+    mouse_direct_game: bool,
+    pc_menu: crate::pc_menu::PcMenu,
+    last_frame: Vec<u32>,
+    last_w: usize,
+    last_h: usize,
+    pause_offset: Duration,
+    clock_offset: f64,
+    last_frame_at: Option<Instant>,
+    menu_open_vblank: u32,
+    menu_pause_start: Option<Instant>,
+    menu_key_events: Vec<i32>,
+    menu_left_clicks: u32,
+    menu_right_clicks: u32,
+    menu_wheel: i32,
+    menu_win_pos: Option<(f32, f32)>,
+    menu_mouse: Option<(f32, f32)>,
     agent: Option<agent::AgentServer>,
     agent_ready: bool,
     agent_clock: u32,
@@ -545,12 +794,15 @@ pub fn init(cfg: Config) {
     let sdl = if cfg.headless {
         None
     } else {
-        let scale = cfg.scale.unwrap_or(3).clamp(1, 16) as usize;
-        if cfg.res_scale > 1 {
+        let scale = Sdl::scale_value(cfg.scale.unwrap_or(3), 320, 240);
+        if cfg.res_scale > 1 || cfg.widescreen {
             Sdl::set_scale_quality(1);
         }
         match Sdl::new_scaled("VoXide Deluxe - PC Port", 320, 240, false, scale) {
             Ok(mut s) => {
+                if cfg.widescreen {
+                    s.set_display_aspect(16, 9);
+                }
                 if cfg.fullscreen {
                     s.set_fullscreen(true);
                 }
@@ -599,6 +851,22 @@ pub fn init(cfg: Config) {
         ui_virtual_buttons: 0,
         ui_virtual_wheel_pending: 0,
         mouse_direct: true,
+        mouse_direct_game: true,
+        pc_menu: crate::pc_menu::PcMenu::new(),
+        last_frame: Vec::new(),
+        last_w: 0,
+        last_h: 0,
+        pause_offset: Duration::ZERO,
+        clock_offset: 0.0,
+        last_frame_at: None,
+        menu_open_vblank: 0,
+        menu_pause_start: None,
+        menu_key_events: Vec::new(),
+        menu_left_clicks: 0,
+        menu_right_clicks: 0,
+        menu_wheel: 0,
+        menu_win_pos: None,
+        menu_mouse: None,
         agent,
         agent_ready: false,
         agent_clock: 0,
@@ -645,19 +913,35 @@ pub fn enhance_config() -> (u32, bool, bool) {
     }
 }
 
-pub fn vblank_count() -> u32 {
-    let h = host();
+fn host_clock_rate(h: &Host) -> f64 {
+    h.cfg.fps_limit.max(30) as f64 * h.cfg.speed.max(0.01)
+}
+
+fn vblank_count_host(h: &Host) -> u32 {
     if h.agent.is_some() {
         return h.agent_clock;
     }
-    let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
-    secs.max(0.0) as u32
+    let elapsed = h.start.elapsed().saturating_sub(h.pause_offset);
+    let v = elapsed.as_secs_f64() * host_clock_rate(h) + h.clock_offset;
+    if v <= 0.0 {
+        0
+    } else if v >= u32::MAX as f64 {
+        u32::MAX
+    } else {
+        v as u32
+    }
+}
+
+pub fn vblank_count() -> u32 {
+    vblank_count_host(host())
 }
 
 pub fn next_vblank_time(current: u32) -> Instant {
     let h = host();
-    let period = 1.0 / (60.0 * h.cfg.speed.max(0.01));
-    h.start + Duration::from_secs_f64((current as f64 + 1.0) * period)
+    let period = 1.0 / host_clock_rate(h);
+    h.start
+        + h.pause_offset
+        + Duration::from_secs_f64((current as f64 + 1.0) * period)
 }
 
 pub fn wait_next_vblank() {
@@ -665,23 +949,177 @@ pub fn wait_next_vblank() {
         wait_next_vblank_agent();
         return;
     }
-    pump_events();
-    let cur = vblank_count();
-    let target = next_vblank_time(cur);
-    loop {
-        let now = Instant::now();
-        if now >= target {
-            break;
-        }
-        let remain = target - now;
-        if remain > Duration::from_micros(400) {
-            std::thread::sleep(remain - Duration::from_micros(250));
-        } else {
-            std::hint::spin_loop();
-        }
+    if host().pc_menu.open {
+        pc_menu_run();
     }
     pump_events();
+    if host().pc_menu.open {
+        pc_menu_run();
+    }
+    let period = {
+        let h = host();
+        Duration::from_secs_f64(1.0 / host_clock_rate(h))
+    };
+    let target = {
+        let h = host();
+        h.last_frame_at.map(|last| last + period)
+    };
+    if let Some(target) = target {
+        loop {
+            let now = Instant::now();
+            if now >= target {
+                break;
+            }
+            let remain = target - now;
+            if remain > Duration::from_micros(400) {
+                std::thread::sleep(remain - Duration::from_micros(250));
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+    {
+        let h = host();
+        h.last_frame_at = Some(Instant::now());
+    }
+    pump_events();
+    if host().pc_menu.open {
+        pc_menu_run();
+    }
     build_pad();
+}
+
+fn open_pc_menu(h: &mut Host) {
+    h.pc_menu.open_menu();
+    if let Some(sdl) = h.sdl.as_mut() {
+        sdl.set_relative_mouse(false);
+        sdl.show_cursor(false);
+    }
+    h.mouse_dx = 0.0;
+    h.mouse_dy = 0.0;
+    h.menu_pause_start = Some(Instant::now());
+    h.menu_open_vblank = vblank_count_host(h);
+    h.last_frame_at = None;
+    h.menu_key_events.clear();
+    h.menu_left_clicks = 0;
+    h.menu_right_clicks = 0;
+    h.menu_wheel = 0;
+    if let Some(sdl) = h.sdl.as_ref() {
+        let (mx, my) = sdl.mouse_state();
+        h.menu_win_pos = Some((mx as f32, my as f32));
+        let win = sdl.window_size();
+        let (aw, ah) = if h.cfg.widescreen {
+            (16usize, 9usize)
+        } else {
+            (4usize, 3usize)
+        };
+        h.menu_mouse = h
+            .menu_win_pos
+            .and_then(|(x, y)| map_window_to_menu(x, y, win, aw, ah));
+    }
+}
+
+fn close_pc_menu(h: &mut Host) {
+    h.pc_menu.open = false;
+    h.pc_menu.rebind = None;
+    h.pc_menu.dirty = false;
+    if let Some(start) = h.menu_pause_start.take() {
+        h.pause_offset += start.elapsed();
+    }
+    // Rate may have changed while paused: resume from the exact VBlank count
+    // we froze on so the game clock neither jumps nor catches up.
+    let elapsed = h.start.elapsed().saturating_sub(h.pause_offset);
+    let raw = elapsed.as_secs_f64() * host_clock_rate(h);
+    h.clock_offset = f64::from(h.menu_open_vblank) - raw;
+    h.last_frame_at = None;
+    h.menu_key_events.clear();
+    h.menu_left_clicks = 0;
+    h.menu_right_clicks = 0;
+    h.menu_wheel = 0;
+    if let Some(sdl) = h.sdl.as_mut() {
+        sdl.set_relative_mouse(!h.ui_active);
+        sdl.show_cursor(false);
+        if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 {
+            let frame = h.last_frame.clone();
+            sdl.present_sized(&frame, h.last_w, h.last_h);
+        }
+    }
+}
+
+fn render_pc_menu(h: &mut Host) {
+    let (w, hh) = if h.last_frame.is_empty() || h.last_w == 0 || h.last_h == 0 {
+        (320usize, 240usize)
+    } else {
+        (h.last_w, h.last_h)
+    };
+    let mut argb = if h.last_frame.is_empty() {
+        vec![0u32; w * hh]
+    } else {
+        h.last_frame.clone()
+    };
+    pc_menu::draw_overlay(&mut argb, w, hh, &h.cfg, &h.pc_menu);
+    if let Some(sdl) = h.sdl.as_mut() {
+        sdl.present_sized(&argb, w, hh);
+    }
+}
+
+fn pc_menu_run() {
+    loop {
+        pump_events();
+        let (keys, left, right, wheel) = {
+            let h = host();
+            let keys = core::mem::take(&mut h.menu_key_events);
+            (
+                keys,
+                core::mem::take(&mut h.menu_left_clicks) > 0,
+                core::mem::take(&mut h.menu_right_clicks) > 0,
+                core::mem::take(&mut h.menu_wheel),
+            )
+        };
+        let old_display = {
+            let h = host();
+            (h.cfg.widescreen, h.cfg.scale, h.cfg.fullscreen)
+        };
+        let res = {
+            let h = host();
+            pc_menu::handle_input(&mut h.pc_menu, &mut h.cfg, &keys, left, right, wheel)
+        };
+        let h = host();
+        if res.changed {
+            let eff = h.mouse_direct_game && h.cfg.mouse_look_direct;
+            if eff != h.mouse_direct {
+                h.mouse_direct = eff;
+                h.mouse_dx = 0.0;
+                h.mouse_dy = 0.0;
+            }
+            let new_display = (h.cfg.widescreen, h.cfg.scale, h.cfg.fullscreen);
+            if new_display != old_display {
+                if let Some(sdl) = h.sdl.as_mut() {
+                    let (aw, ah) = if h.cfg.widescreen {
+                        (16, 9)
+                    } else {
+                        (320, 240)
+                    };
+                    sdl.set_display_aspect(aw, ah);
+                    sdl.apply_display(h.cfg.scale.unwrap_or(3), h.cfg.fullscreen);
+                }
+            }
+            save_settings(&h.cfg);
+            h.pc_menu.dirty = true;
+        }
+        if res.redraw {
+            h.pc_menu.dirty = true;
+        }
+        if res.close {
+            close_pc_menu(h);
+            return;
+        }
+        if h.pc_menu.dirty {
+            render_pc_menu(h);
+            h.pc_menu.dirty = false;
+        }
+        std::thread::sleep(Duration::from_millis(6));
+    }
 }
 
 fn wait_next_vblank_agent() {
@@ -864,16 +1302,34 @@ fn pump_events() {
             Event::Quit => cleanup_and_exit(0),
             Event::Key { sc, down, .. } => {
                 if *sc >= 0 && (*sc as usize) < h.keys.len() {
+                    let was = h.keys[*sc as usize];
                     h.keys[*sc as usize] = *down;
+                    if *down && !was {
+                        if *sc == sdl::SC_F2 && !h.pc_menu.open {
+                            open_pc_menu(h);
+                        } else if h.pc_menu.open {
+                            h.menu_key_events.push(*sc);
+                        }
+                    }
                 }
             }
             Event::MouseMove { dx, dy, x, y, .. } => {
                 h.mouse_dx += *dx as f64;
                 h.mouse_dy += *dy as f64;
                 h.ui_win_pos = Some((*x as f32, *y as f32));
+                if h.pc_menu.open {
+                    h.menu_win_pos = Some((*x as f32, *y as f32));
+                }
             }
             Event::MouseButton { button, down } => {
-                if *down && h.ui_active {
+                if *down && h.pc_menu.open {
+                    match *button {
+                        1 => h.menu_left_clicks = h.menu_left_clicks.saturating_add(1),
+                        3 => h.menu_right_clicks = h.menu_right_clicks.saturating_add(1),
+                        _ => {}
+                    }
+                }
+                if *down && h.ui_active && !h.pc_menu.open {
                     match *button {
                         1 => h.ui_left_clicks = h.ui_left_clicks.saturating_add(1),
                         3 => h.ui_right_clicks = h.ui_right_clicks.saturating_add(1),
@@ -894,26 +1350,64 @@ fn pump_events() {
                 }
             }
             Event::Wheel { y } => {
-                if h.ui_active {
+                if h.pc_menu.open {
+                    h.menu_wheel += *y;
+                } else if h.ui_active {
                     h.ui_wheel += *y;
                 }
             }
             _ => {}
         }
     }
-    if h.ui_active && h.sdl.is_some() {
+    if h.ui_active && h.sdl.is_some() && !h.pc_menu.open {
+        let wide = h.cfg.widescreen;
         h.ui_pos = h
             .ui_win_pos
-            .and_then(|(x, y)| map_window_to_game(x, y, win_size));
+            .and_then(|(x, y)| map_window_to_game(x, y, win_size, wide));
+    }
+    if h.pc_menu.open {
+        let (aw, ah) = if h.cfg.widescreen {
+            (16usize, 9usize)
+        } else {
+            (4usize, 3usize)
+        };
+        h.menu_mouse = h
+            .menu_win_pos
+            .and_then(|(x, y)| map_window_to_menu(x, y, win_size, aw, ah));
     }
 }
 
-fn map_window_to_game(x: f32, y: f32, win: (i32, i32)) -> Option<(f32, f32)> {
+fn map_window_to_menu(
+    x: f32,
+    y: f32,
+    win: (i32, i32),
+    aw: usize,
+    ah: usize,
+) -> Option<(f32, f32)> {
     let (ww, wh) = win;
     if ww <= 0 || wh <= 0 {
         return None;
     }
-    let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, 320, 240);
+    let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, aw, ah);
+    if dw <= 0 || dh <= 0 {
+        return None;
+    }
+    if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
+        return None;
+    }
+    Some((
+        (x - dx as f32) * 320.0 / dw as f32,
+        (y - dy as f32) * 240.0 / dh as f32,
+    ))
+}
+
+fn map_window_to_game(x: f32, y: f32, win: (i32, i32), wide: bool) -> Option<(f32, f32)> {
+    let (ww, wh) = win;
+    if ww <= 0 || wh <= 0 {
+        return None;
+    }
+    let (aw, ah) = if wide { (16usize, 9usize) } else { (4usize, 3usize) };
+    let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, aw, ah);
     if dw <= 0 || dh <= 0 {
         return None;
     }
@@ -943,8 +1437,10 @@ pub fn mouse_look_delta(dx: f64, dy: f64, sensitivity: f64) -> (i32, i32) {
 /// rate) unless the game switches to PS1 stick mode for demo recording.
 pub fn set_mouse_look_direct(on: bool) {
     let h = host();
-    if h.mouse_direct != on {
-        h.mouse_direct = on;
+    h.mouse_direct_game = on;
+    let effective = on && h.cfg.mouse_look_direct;
+    if h.mouse_direct != effective {
+        h.mouse_direct = effective;
         h.mouse_dx = 0.0;
         h.mouse_dy = 0.0;
     }
@@ -988,9 +1484,10 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
                 let (mx, my) = sdl.mouse_state();
                 h.ui_win_pos = Some((mx as f32, my as f32));
                 let win = sdl.window_size();
+                let wide = h.cfg.widescreen;
                 h.ui_pos = h
                     .ui_win_pos
-                    .and_then(|(x, y)| map_window_to_game(x, y, win));
+                    .and_then(|(x, y)| map_window_to_game(x, y, win, wide));
             }
         } else {
             h.ui_pos = None;
@@ -1106,27 +1603,29 @@ fn build_pad() {
     let h = host();
     let keys = h.keys;
     let gamepad = h.gamepad;
+    let bindings = h.cfg.bindings;
     let key = |sc: i32| -> bool {
         sc >= 0 && (sc as usize) < keys.len() && keys[sc as usize]
     };
+    let act = |i: usize| -> bool { key(bindings[i]) };
     let mut buttons = 0u16;
 
-    // Movement: WASD drives D-pad + left stick.
+    // Movement: remappable WASD drives D-pad + left stick.
     let mut lx: i32 = 128;
     let mut ly: i32 = 128;
-    if key(sdl::SC_W) {
+    if act(K_FWD) {
         buttons |= BUTTON_UP;
         ly = 0;
     }
-    if key(sdl::SC_S) {
+    if act(K_BACK) {
         buttons |= BUTTON_DOWN;
         ly = 255;
     }
-    if key(sdl::SC_A) {
+    if act(K_LEFT) {
         buttons |= BUTTON_LEFT;
         lx = 0;
     }
-    if key(sdl::SC_D) {
+    if act(K_RIGHT) {
         buttons |= BUTTON_RIGHT;
         lx = 255;
     }
@@ -1136,40 +1635,43 @@ fn build_pad() {
     let mut ry: i32 = 128;
     let mut gamepad_look = false;
     // Buttons.
-    if key(sdl::SC_SPACE) || key(sdl::SC_RETURN) {
+    if act(K_CROSS) || (bindings[K_CROSS] == sdl::SC_SPACE && key(sdl::SC_RETURN)) {
         buttons |= BUTTON_CROSS;
     }
-    if key(sdl::SC_LSHIFT) || key(sdl::SC_RSHIFT) || key(sdl::SC_BACKSPACE) {
+    if act(K_CIRCLE)
+        || (bindings[K_CIRCLE] == sdl::SC_LSHIFT
+            && (key(sdl::SC_RSHIFT) || key(sdl::SC_BACKSPACE)))
+    {
         buttons |= BUTTON_CIRCLE;
     }
-    if key(sdl::SC_TAB) || key(sdl::SC_ESCAPE) {
+    if act(K_START) || (bindings[K_START] == sdl::SC_TAB && key(sdl::SC_ESCAPE)) {
         buttons |= BUTTON_START;
     }
-    if key(sdl::SC_DELETE) {
+    if act(K_SELECT) {
         buttons |= BUTTON_SELECT;
     }
-    if key(sdl::SC_E) {
+    if act(K_L2) {
         buttons |= BUTTON_L2;
     }
-    if key(sdl::SC_F) {
+    if act(K_R2) {
         buttons |= BUTTON_R2;
     }
-    if key(sdl::SC_Q) {
+    if act(K_L1) {
         buttons |= BUTTON_L1;
     }
-    if key(sdl::SC_R) {
+    if act(K_R1) {
         buttons |= BUTTON_R1;
     }
-    if key(sdl::SC_Z) {
+    if act(K_L3) {
         buttons |= BUTTON_L3;
     }
-    if key(sdl::SC_X) {
+    if act(K_R3) {
         buttons |= BUTTON_R3;
     }
-    if key(sdl::SC_C) {
+    if act(K_TRIANGLE) {
         buttons |= BUTTON_TRIANGLE;
     }
-    if key(sdl::SC_V) || key(sdl::SC_J) {
+    if act(K_SQUARE) || (bindings[K_SQUARE] == sdl::SC_V && key(sdl::SC_J)) {
         buttons |= BUTTON_SQUARE;
     }
     if !h.ui_active && h.mouse_buttons & 1 != 0 {
@@ -1255,16 +1757,16 @@ fn build_pad() {
     }
 
     if !gamepad_look {
-        let arrow_x = if key(sdl::SC_LEFT) {
+        let arrow_x = if act(K_LOOK_LEFT) {
             Some(0)
-        } else if key(sdl::SC_RIGHT) {
+        } else if act(K_LOOK_RIGHT) {
             Some(255)
         } else {
             None
         };
-        let arrow_y = if key(sdl::SC_UP) {
+        let arrow_y = if act(K_LOOK_UP) {
             Some(0)
-        } else if key(sdl::SC_DOWN) {
+        } else if act(K_LOOK_DOWN) {
             Some(255)
         } else {
             None
@@ -1331,6 +1833,9 @@ fn build_pad() {
             h.agent_pad = None;
         }
     }
+    if h.pc_menu.open {
+        pad = PadInput::default();
+    }
     h.pad = pad;
 }
 
@@ -1353,6 +1858,9 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
             draw_ui_cursor(&mut argb, w, h, gx, gy);
         }
     }
+    hst.last_frame = argb.clone();
+    hst.last_w = w;
+    hst.last_h = h;
     hst.present_count += 1;
     if let Some(sdl) = hst.sdl.as_mut() {
         sdl.present_sized(&argb, w, h);
@@ -1376,7 +1884,7 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
 
 /// Classic arrow pointer, scaled with the internal resolution so it matches
 /// the UI pixel size and is captured in headless screenshots too.
-fn draw_ui_cursor(argb: &mut [u32], w: usize, h: usize, gx: f32, gy: f32) {
+pub(crate) fn draw_ui_cursor(argb: &mut [u32], w: usize, h: usize, gx: f32, gy: f32) {
     const ARROW: [&str; 19] = [
         "X............",
         "XX...........",

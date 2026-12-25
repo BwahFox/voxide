@@ -36,6 +36,11 @@ fn push_gp1(word: u32) {
 fn present_now() {
     let (rgba, w, h) = gpu().display_rgba8();
     voxide_host::present_frame(&rgba, w as usize, h as usize);
+    // Apply any changed PC video settings after presenting this frame so the
+    // currently drawn enhanced buffer is not cleared before it is shown; the
+    // next frame's GPU commands use the new resolution/geometry/filter state.
+    let (scale, geometry, filter) = voxide_host::enhance_config();
+    gpu().set_enhanced(scale, geometry, filter);
     // The GPU has consumed this frame's primitives; start a fresh PGXP
     // vertex cache for the next frame's projections.
     voxide_pgxp::begin_frame();
