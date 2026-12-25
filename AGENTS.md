@@ -13,6 +13,8 @@ changes, then read the document that owns the area you are changing.
   release notes summary.
 - **`pc/README.md`** — PC port commands, features, save format, map editor and
   current port status.
+- **`docs/SHAPE-CULLING.md`** — shaped-block culling/draw-order fix (stair,
+  door, bed and fence pool starvation; hidden/off-screen shape culling).
 - **`LIMITS.md`** — PS1 fixed limits (no allocator, static tables, edit store,
   light, etc.). Read before adding state to the PS1 build.
 - **`AUDIT.md`** — Java-parity tuning rules and deliberate PS1 deviations.

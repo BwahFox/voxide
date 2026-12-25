@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Shaped-block rendering no longer starves the per-frame 256-quad plant/shape pool: shaped blocks and wire now pass a whole-cell frustum test before projecting, nearby shapes (within 6 blocks on every axis) draw first, and world quads wholly past a screen edge no longer take a packet. This fixes flickering/missing stairs, doors, beds and fences in dense builds (817 shaped blocks: 9.8 -> 15.6 fps in the headless PSoXide replay) without changing the pool budget.
+
 ## pc-port parity update (2026-12-25)
 
 - VXDM v2 demos on PC: implemented playback and recording over the shared `game/src/demo.rs` codec, including the semantic direction/speed stick codec, sim-tick RLE, jukebox audio command table, visited-chunk snapshot pruning, card files `BESLES-00000VXDEMO01..99` (`VOXIDE DEMO`), the hidden DEMOS list (`T` on WORLDS), CD `assets/demos/DEMO*.VXD` discovery, title-song-end attract, ATTRACT MODE continuous chaining, missing-asset failure handling and per-demo `LAYOUT<n>.DAT` loading/restoration. Pause `RECORD DEMO` offers the 1..4 block budget prompt, clean-reloads the snapshot and records semantic pad frames (including hotbar L1/R1 edits and menu-screen inputs); SAVE WORLD/LOAD WORLD/SAVE AND QUIT require saving or discarding an active take. Playback replays with the recorded look profile, applies recorded jukebox commands, keeps inventory/chest/furnace screens ticking the world, blocks pause/card actions and exits on real input. CLI `--demo N` plays a CD demo headlessly for smoke tests.
