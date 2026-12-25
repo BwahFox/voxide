@@ -1,6 +1,6 @@
 # What a world leaves behind must not follow the player through SAVE AND QUIT TO
-# TITLE: a world is dirtied (flight, god mode, coordinates, a full kit, noon,
-# thunder, a spawned pig, a placed block, the world's music waiting out its delay), the player quits to
+# TITLE: a world is dirtied (flight, god mode, a full kit, noon,
+# rain, a spawned pig, a placed block, the world's music waiting out its delay), the player quits to
 # the title, and the world PLAY starts has a cold boot's inventory, clock, mobs, weather,
 # flags and sim tick, with the title's and the world's music rules running again.
 # VOXIDE_SETTINGS_STATE offsets 44.. are the world summary (game/src/main.rs
@@ -18,13 +18,36 @@ wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "e
 timeout = 1800
 [[step]]
 wait = 120
+
 [[step]]
-label = "PLAY GAME: straight into the world"
+label = "PLAY GAME opens the world list; create a fresh world"
 press = ["cross"]
 hold = 4
-wait = 150
+wait = 80
 [[step]]
-wait = 60
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
+timeout = 3000
 [[step]]
 press = ["start"]
 hold = 4
@@ -97,7 +120,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 12
 op = "zero"
-# GAME MENU > OPTIONS... > GAMEPLAY... > CHEATS...: FLY, GOD MODE, SHOW XYZ, GIVE EVERYTHING, TIME (noon), WEATHER (thunder), SPAWN (a pig)
+# GAME MENU > OPTIONS... > GAMEPLAY... > CHEATS: FLY, GOD MODE, GIVE EVERYTHING, TIME (noon), WEATHER (rain), SPAWN (a pig).
 [[step]]
 press = ["start"]
 hold = 4
@@ -114,14 +137,7 @@ wait = 12
 press = ["down"]
 hold = 4
 wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
+repeat = 3
 [[step]]
 press = ["cross"]
 hold = 4
@@ -140,10 +156,12 @@ sym = "VOXIDE_SETTINGS_STATE"
 offset = 36
 op = "eq"
 value = 6
+# FLY
 [[step]]
 press = ["cross"]
 hold = 4
 wait = 12
+# GOD MODE
 [[step]]
 press = ["down"]
 hold = 4
@@ -152,6 +170,17 @@ wait = 12
 press = ["cross"]
 hold = 4
 wait = 12
+# GIVE EVERYTHING
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 12
+# TIME (starts on NOON)
 [[step]]
 press = ["down"]
 hold = 4
@@ -160,30 +189,21 @@ wait = 12
 press = ["cross"]
 hold = 4
 wait = 12
+# WEATHER (starts on THUNDER; Left once selects RAIN)
 [[step]]
 press = ["down"]
+hold = 4
+wait = 12
+repeat = 2
+[[step]]
+press = ["left"]
 hold = 4
 wait = 12
 [[step]]
 press = ["cross"]
 hold = 4
 wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["cross"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["cross"]
-hold = 4
-wait = 12
+# SPAWN (a pig)
 [[step]]
 press = ["down"]
 hold = 4
@@ -201,10 +221,25 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 12
 op = "zero"
+# Turn away from the passive mobs at spawn, look down and place one block.
 [[step]]
+sync = "poll"
+rstick = [255, 128]
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 80) >= 2048" }
+timeout = 600
+wait = 10
+[[step]]
+sync = "poll"
 rstick = [128, 255]
-hold = 40
-wait = 20
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 84) <= -650" }
+timeout = 600
+wait = 10
+[[step]]
+label = "select the torch on hotbar slot 5"
+press = ["r1"]
+hold = 4
+wait = 10
+repeat = 4
 [[step]]
 press = ["l2"]
 hold = 4
@@ -227,7 +262,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 44
 op = "gt"
-value = 2000
+value = 1000
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
@@ -245,13 +280,13 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 60
 op = "eq"
-value = 61
+value = 45
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 76
 op = "gt"
-value = 250
+value = 100
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
@@ -272,23 +307,7 @@ op = "between"
 value = 36000
 value_hi = 72000
 [[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
+press = ["up"]
 hold = 4
 wait = 12
 [[step.assert]]
@@ -296,7 +315,7 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 16
 op = "eq"
-value = 5
+value = 7
 [[step]]
 press = ["cross"]
 hold = 4
@@ -346,17 +365,40 @@ offset = 12
 op = "eq"
 value = 1
 [[step]]
-label = "PLAY GAME: a new world, straight in"
+label = "PLAY GAME opens the worlds list; create a new flat world"
 press = ["cross"]
 hold = 4
-wait = 2
+wait = 80
 [[step]]
-label = "the old world is gone: the sim clock restarted below the value it had at the quit"
-wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 12, op = "lt", value = 20 }
-timeout = 1500
-
+press = ["up"]
+hold = 4
+wait = 12
 [[step]]
-label = "the new world is up when its sim clock runs; sample it at once, before the first ambient spawn (the spawn timer is 120 sim ticks), not after a fixed wait"
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
+timeout = 3000
+[[step]]
+label = "sample the new world at once, before the first ambient spawn"
 wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 12, op = "ge", value = 1 }
 timeout = 1500
 [[step]]

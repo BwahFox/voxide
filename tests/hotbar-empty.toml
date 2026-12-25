@@ -1,18 +1,42 @@
 # The old empty caption had 243 white pixels here. Dirt has 181 on this route.
 name = "voxide-hotbar"
 title = "An empty slot clears the caption and a filled slot brings it back"
+disc = ["build/gate/voxide.cue"]
 pad = "dualshock"
 max_ticks = 1900
 
 [[step]]
-wait_until = { kind = "pixels", color = [140,140,140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140,140,140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1200
 
+
+[[step]]
+label = "PLAY GAME opens the world list; create a fresh world"
+press = ["cross"]
+hold = 4
+wait = 80
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 130
-
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 press = ["l1"]
 hold = 6
@@ -23,7 +47,7 @@ checkpoint = "empty"
 golden = false
 [[step.assert]]
 kind = "pixels"
-region = { x = 124, y = 172, w = 72, h = 8 }
+region = { x = 124, y = 165, w = 72, h = 11 }
 color = [255, 255, 255]
 color_tol = 10
 max_count = 10
@@ -38,7 +62,7 @@ checkpoint = "filled"
 golden = false
 [[step.assert]]
 kind = "pixels"
-region = { x = 124, y = 172, w = 72, h = 8 }
+region = { x = 124, y = 165, w = 72, h = 11 }
 color = [255, 255, 255]
 color_tol = 10
 min_count = 85

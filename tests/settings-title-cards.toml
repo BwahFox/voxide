@@ -5,74 +5,94 @@ title = "VoXide: title cards close once and re-open only on a fresh press"
 disc = ["build/gate/voxide.cue"]
 pad = "dualshock"
 memcard = "fresh"
-max_ticks = 2000
+max_ticks = 2500
 
 [[step]]
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [166, 166, 166], color_tol = 4, region = { x = 101, y = 109, w = 118, h = 8 }, min_count = 500 }
 timeout = 1500
 [[step]]
 wait = 120
 
-# Up + Cross only selects Credits. Its button is now highlighted.
+# Down + Cross only selects CONTROLS (its bevel turns bright); it does not open it.
 [[step]]
-press = ["up", "cross"]
+press = ["down", "cross"]
 hold = 12
 wait = 16
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [140, 140, 140]
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+min_count = 500
+[[step.assert]]
+kind = "pixels"
+region = { x = 101, y = 109, w = 118, h = 8 }
+color = [139, 139, 139]
 color_tol = 4
 min_count = 500
 
-# Open, turn the page, then close it with Cross.
+# Cross opens CONTROLS; another Cross turns its page; a third closes it.
 [[step]]
 press = ["cross"]
 hold = 8
 wait = 16
-repeat = 2
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [198, 198, 198]
-color_tol = 5
-min_count = 500
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+max_count = 20
+[[step]]
+press = ["cross"]
+hold = 8
+wait = 16
+[[step.assert]]
+kind = "pixels"
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+max_count = 20
 [[step]]
 press = ["cross"]
 hold = 12
 wait = 16
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [140, 140, 140]
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
 color_tol = 4
 min_count = 500
 
-# Controls. Cross on DONE must return to the title even when held.
-[[step]]
-press = ["up"]
-hold = 4
-wait = 16
-repeat = 2
+# A held Cross that closes the last page must not reopen the card; a fresh
+# press opens it again, and START closes it back to the title.
 [[step]]
 press = ["cross"]
 hold = 8
 wait = 16
-repeat = 2
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [198, 198, 198]
-color_tol = 5
-min_count = 500
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+max_count = 20
+[[step]]
+press = ["cross"]
+hold = 8
+wait = 16
+[[step.assert]]
+kind = "pixels"
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+max_count = 20
 [[step]]
 press = ["cross"]
 hold = 12
 wait = 16
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [140, 140, 140]
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
 color_tol = 4
 min_count = 500
 [[step]]
@@ -81,18 +101,18 @@ hold = 8
 wait = 16
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [198, 198, 198]
-color_tol = 5
-min_count = 500
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
+color_tol = 4
+max_count = 20
 [[step]]
 press = ["start"]
 hold = 12
 wait = 16
 [[step.assert]]
 kind = "pixels"
-region = { x = 100, y = 148, w = 120, h = 18 }
-color = [140, 140, 140]
+region = { x = 101, y = 129, w = 118, h = 8 }
+color = [166, 166, 166]
 color_tol = 4
 min_count = 500
 [[step.assert]]

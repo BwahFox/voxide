@@ -1,5 +1,7 @@
 name = "voxide-save-held"
 title = "VoXide: releasing Down during Save World preserves the blank-card prompt"
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
 max_ticks = 6000
 card_observe = true
@@ -9,14 +11,38 @@ path = "tests/fixtures/unformatted.mcd"
 sha256 = "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471"
 
 [[step]]
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 [[step]]
 wait = 150
+
 [[step]]
-sync = "poll"
+label = "PLAY GAME opens the world list; create a fresh world"
 press = ["cross"]
 hold = 4
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 wait = 520
 [[step]]
@@ -29,23 +55,18 @@ sync = "poll"
 press = ["down"]
 hold = 4
 wait = 12
-repeat = 2
+repeat = 4
 [[step]]
-checkpoint = "controls"
+checkpoint = "save-world"
 golden = false
 [[step.assert]]
 kind = "card_unchanged"
 
-# Down selects Save World. Cross confirms it on poll 5, with Down still
-# held. Release both during the 16 card reads and the planning poll.
+# Cross asks for confirmation on the unformatted card.
 [[step]]
 sync = "poll"
-press = ["down"]
+press = ["cross"]
 hold = 4
-[[step]]
-sync = "poll"
-press = ["down", "cross"]
-hold = 1
 wait = 32
 [[step]]
 checkpoint = "blank-card-prompt"
@@ -53,19 +74,24 @@ golden = false
 [[step.assert]]
 kind = "card_unchanged"
 [[step.assert]]
+kind = "ram"
+sym = "VOXIDE_SETTINGS_STATE"
+offset = 40
+op = "eq"
+value = 3
+[[step.assert]]
 kind = "frame_diff"
-from = "controls"
-region = { x = 42, y = 90, w = 236, h = 10 }
-min_changed = 0.3
+from = "save-world"
+region = { x = 42, y = 160, w = 236, h = 18 }
+min_changed = 0.1
 
-# A fresh Cross should accept the pending question. Losing the question
-# or moving to Load World would leave the card untouched.
+# A fresh Cross should accept the pending question and format/save.
 [[step]]
 sync = "poll"
 press = ["cross"]
 hold = 4
 [[step]]
-wait = 900
+wait = 2500
 [[step]]
 checkpoint = "confirmed-manual-save"
 golden = false

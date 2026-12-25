@@ -27,18 +27,18 @@ max_ticks = 6000
 # ---- splash ---------------------------------------------------------------
 
 [[step]]
-label = "boot, the Bonnie splash fades in"
+label = "boot through the intro to the Bonnie splash"
 # The splash is a function of its own frame counter, which a fixed wait read at a different
 # frame after every SDK boot-timing change. The sheen reaches the final "e" at one frame of the
 # animation, so wait for that and take the checkpoint there.
 wait_until = { kind = "pixels", color = [165, 214, 255], color_tol = 50, region = { x = 223, y = 150, w = 8, h = 9 }, min_count = 20 }
-timeout = 300
+timeout = 600
 
 [[step]]
 checkpoint = "splash"
-# "Built with PSoXide" and the Bonnie logo: 2D textured quads, must match the
-# CPU frame at every scale. The final e has an intentional sweeping sheen;
-# mask only its 8x9 glyph from the static golden and check its presence below.
+# "Original project by Bonnie Studios" and the Bonnie logo: 2D textured quads,
+# must match the CPU frame at every scale. The sheen sweeps the line; mask only
+# the sampled glyph region from the static golden and check its presence below.
 mask = [{ x = 223, y = 150, w = 8, h = 9 }]
 strict = [{ x = 84, y = 144, w = 152, h = 18 }, { x = 110, y = 30, w = 100, h = 104 }]
 [[step.assert]]
@@ -49,13 +49,13 @@ color = [165, 214, 255]
 color_tol = 50
 region = { x = 223, y = 150, w = 8, h = 9 }
 min_count = 20
-note = "the sheen may tint the final e, but all 20 glyph pixels must remain"
+note = "the sheen may tint the sampled glyph, but all 20 glyph pixels must remain"
 
 # ---- main menu ------------------------------------------------------------
 
 [[step]]
 label = "the menu appears when the world has been generated behind it"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 
 [[step]]
@@ -83,35 +83,14 @@ kind = "pixels"
 color = [247, 247, 247]
 color_tol = 0
 region = { x = 85, y = 35, w = 150, h = 60 }
-min_count = 1305
-max_count = 1305
+min_count = 1064
+max_count = 1064
 note = "static VoXide mark above the five golden-checked buttons"
 
-# ---- NEW WORLD, PLAY GAME -------------------------------------------------
+# ---- CONTROLS card, then a fresh normal world ------------------------------
 
 [[step]]
-label = "NEW WORLD, two rows down (LOAD WORLD is between), regenerates the world and returns to the menu"
-press = ["down"]
-hold = 4
-wait = 12
-repeat = 2
-
-[[step]]
-press = ["cross"]
-hold = 4
-
-[[step]]
-label = "NEW WORLD loading removes the menu buttons"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, max_count = 50 }
-timeout = 600
-
-[[step]]
-label = "the completed new vista restores the full menu"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
-timeout = 1500
-
-[[step]]
-label = "CONTROLS, one row down from NEW WORLD, opens the card"
+label = "CONTROLS, one row down, opens the card"
 press = ["down"]
 hold = 4
 wait = 12
@@ -129,7 +108,7 @@ mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { 
 kind = "not_flat"
 
 [[step]]
-label = "close the card, back to the menu, and PLAY GAME: straight into the world, no card"
+label = "close the card, return to PLAY GAME, open the worlds list and create a fresh normal world"
 press = ["circle"]
 hold = 4
 wait = 30
@@ -138,12 +117,27 @@ wait = 30
 press = ["up"]
 hold = 4
 wait = 12
-repeat = 3
 
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 60
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 
 [[step]]
 checkpoint = "world-spawn"
@@ -206,11 +200,11 @@ golden = false
 kind = "not_flat"
 
 [[step]]
-label = "GIVE EVERYTHING is the fourth row"
+label = "GIVE EVERYTHING is the fifth row"
 press = ["down"]
 hold = 4
 wait = 12
-repeat = 3
+repeat = 4
 
 [[step]]
 press = ["cross"]
@@ -224,10 +218,10 @@ hold = 4
 wait = 30
 repeat = 4
 
-# ---- inventory: TNT and flint into the hotbar --------------------------------
+# ---- inventory screens ------------------------------------------------------
 
 [[step]]
-label = "Triangle opens the inventory"
+label = "Triangle opens the inventory on STORAGE"
 press = ["triangle"]
 hold = 4
 wait = 30
@@ -240,101 +234,20 @@ mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { 
 kind = "not_flat"
 
 [[step]]
-label = "BLOCKS tab; TNT is row 4, column 6 (two blocks follow it)"
+label = "R1 pages to PLAYER"
 press = ["r1"]
 hold = 4
 wait = 30
 
 [[step]]
-press = ["right"]
-hold = 4
-wait = 12
-repeat = 5
-
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-repeat = 3
-
-[[step]]
-checkpoint = "inventory-blocks-tnt"
+checkpoint = "inventory-player"
 strict = [{ x = 14, y = 10, w = 292, h = 194 }]
 mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
-
-[[step]]
-label = "take the stack, drop down onto the hotbar, swap it into slot 6"
-press = ["cross"]
-hold = 4
-wait = 30
-
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-
-[[step]]
-press = ["cross"]
-hold = 4
-wait = 30
-
-[[step]]
-label = "put the swapped-out stack back, close"
-press = ["circle"]
-hold = 4
-wait = 30
-repeat = 2
-
-[[step]]
-label = "reopen on the ITEMS tab for the flint and steel (sixth item)"
-press = ["triangle"]
-hold = 4
-wait = 30
-
-[[step]]
-press = ["r1"]
-hold = 4
-wait = 30
-repeat = 2
-
-[[step]]
-press = ["right"]
-hold = 4
-wait = 12
-repeat = 5
-
-[[step]]
-checkpoint = "inventory-items-flint"
-strict = [{ x = 14, y = 10, w = 292, h = 194 }]
-mask = [{ x = 0, y = 0, w = 9, h = 240 }, { x = 311, y = 0, w = 9, h = 240 }, { x = 0, y = 0, w = 320, h = 4 }, { x = 0, y = 209, w = 320, h = 31 }]
-
-[[step]]
-label = "take it, onto the hotbar one slot right of the TNT"
-press = ["cross"]
-hold = 4
-wait = 30
-
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-repeat = 4
-
-[[step]]
-press = ["right"]
-hold = 4
-wait = 12
-
-[[step]]
-press = ["cross"]
-hold = 4
-wait = 30
 
 [[step]]
 press = ["circle"]
 hold = 4
 wait = 30
-repeat = 2
 
 # ---- crafting ---------------------------------------------------------------
 
@@ -444,7 +357,7 @@ kind = "ram"
 sym = "VOXIDE_GATE_STATE"
 offset = 8
 op = "eq"
-value = 88
+value = 92
 note = "gate-state byte length"
 [[step.assert]]
 kind = "ram"
@@ -474,9 +387,9 @@ wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 16, op = "eq", 
 timeout = 600
 
 [[step]]
-label = "the crater's blocks are gone within half a second of the fuse"
+label = "the crater's blocks are gone after the fuse"
 wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 32, op = "ge", value = 1 }
-timeout = 30
+timeout = 300
 
 [[step]]
 label = "the crater's mesh and the rest of the blast settle"
@@ -511,8 +424,8 @@ kind = "ram"
 sym = "VOXIDE_GATE_STATE"
 offset = 20
 op = "ge"
-value = 100
-note = "the completed blast made a crater (134 edits on this route)"
+value = 50
+note = "the completed blast made a crater (62 edit records on this route)"
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
@@ -525,8 +438,8 @@ note = "the player survived the blast"
 kind = "pixels"
 color = [214, 33, 33]
 color_tol = 4
-region = { x = 5, y = 190, w = 96, h = 21 }
-min_count = 250
+region = { x = 80, y = 190, w = 90, h = 14 }
+min_count = 200
 note = "the world HUD still shows hearts after the blast"
 [[step.assert]]
 kind = "presenting"

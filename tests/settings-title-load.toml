@@ -1,8 +1,8 @@
-# Boot with a blank card (LOAD WORLD dim), play, place a block, SAVE AND QUIT TO TITLE,
-# and the row is live: LOAD WORLD on the title loads the save over the fresh title world.
-# VOXIDE_GATE_STATE offset 20 is the block-edit count.
+# Boot with a formatted blank card, create a flat world, place a block, SAVE AND
+# QUIT TO TITLE, then load the saved world back from PLAY GAME's world list on the
+# title. VOXIDE_GATE_STATE offset 20 is the block-edit count.
 name = "voxide-settings-title-load"
-title = "VoXide: title LOAD WORLD brings the saved world back"
+title = "VoXide: title PLAY GAME brings the saved world back"
 disc = ["build/gate/voxide.cue"]
 symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
@@ -23,15 +23,45 @@ value = 3
 [[step]]
 wait = 120
 [[step]]
-label = "PLAY GAME: straight into the world, no card"
+label = "PLAY GAME opens the world list; create a fresh flat world"
 press = ["cross"]
 hold = 4
-wait = 150
+wait = 80
 [[step]]
-label = "look down at the ground and place a block, so the world differs from a fresh one"
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
+[[step]]
+label = "turn away from the spawn animals, look down and place a block"
+sync = "poll"
+rstick = [255, 128]
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 80) >= 2048" }
+timeout = 600
+wait = 10
+[[step]]
+sync = "poll"
 rstick = [128, 255]
-hold = 40
-wait = 20
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 84) <= -650" }
+timeout = 600
+wait = 10
 [[step]]
 press = ["l2"]
 hold = 4
@@ -66,23 +96,8 @@ sym = "VOXIDE_SETTINGS_STATE"
 offset = 36
 op = "zero"
 [[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
-hold = 4
-wait = 12
-[[step]]
-press = ["down"]
+label = "Up wraps from BACK TO GAME to SAVE AND QUIT TO TITLE"
+press = ["up"]
 hold = 4
 wait = 12
 [[step.assert]]
@@ -90,11 +105,10 @@ kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 16
 op = "eq"
-value = 5
+value = 7
 [[step]]
 checkpoint = "quit-selected"
 golden = false
-strict = [{ x = 32, y = 103, w = 256, h = 19 }, { x = 32, y = 164, w = 256, h = 14 }]
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
@@ -116,7 +130,7 @@ op = "eq"
 value = 4
 [[step]]
 wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
-timeout = 2500
+timeout = 5000
 [[step]]
 wait = 60
 [[step]]
@@ -143,31 +157,19 @@ offset = 80
 op = "eq"
 value = 1
 [[step]]
-press = ["down"]
+label = "PLAY GAME opens the worlds list with the saved world selected"
+press = ["cross"]
 hold = 4
-wait = 12
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 16
-op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 80
-op = "eq"
-value = 1
+wait = 80
+[[step]]
+checkpoint = "title-load-enabled"
+golden = false
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
 offset = 12
 op = "eq"
 value = 1
-[[step]]
-checkpoint = "title-load-enabled"
-golden = false
-strict = [{ x = 102, y = 130, w = 116, h = 15 }]
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
@@ -175,10 +177,14 @@ offset = 80
 op = "eq"
 value = 1
 [[step]]
-label = "LOAD WORLD on the title"
+label = "load the saved world"
 press = ["cross"]
 hold = 4
-wait = 300
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
+timeout = 3000
+[[step]]
+wait = 60
 [[step]]
 checkpoint = "title-loaded-world"
 golden = false

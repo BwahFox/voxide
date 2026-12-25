@@ -27,10 +27,29 @@ wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "e
 timeout = 3000
 
 [[step]]
-label = "PLAY GAME goes directly to the world"
+label = "PLAY GAME opens the world list; create a fresh normal world"
 press = ["cross"]
-hold_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 0 }
-timeout = 1500
+hold = 4
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+
+[[step]]
+press = ["cross"]
+hold = 4
+
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 0 }
+timeout = 2500
 
 [[step]]
 label = "the world clock runs"

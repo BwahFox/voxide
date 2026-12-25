@@ -57,7 +57,7 @@ pub fn end_setup() {
 }
 
 /// Fold the probes into the gate state words (the snapshot calls it).
-pub fn publish(words: &mut [u32; 22]) {
+pub fn publish(words: &mut [u32; 23]) {
     unsafe {
         words[5] = PROBE[0];
         words[6] = PROBE[1];

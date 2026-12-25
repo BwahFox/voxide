@@ -27,11 +27,34 @@ offset = 12
 value = 1
 
 # PLAY GAME is the first row; Cross enters the world (context 0).
+
+[[step]]
+label = "PLAY GAME opens the world list; create a fresh world"
+press = ["cross"]
+hold = 4
+wait = 80
 [[step]]
 press = ["cross"]
-hold_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 0 }
-timeout = 1500
-
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 label = "the world clock runs"
 wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 12, op = "ge", value = 30 }

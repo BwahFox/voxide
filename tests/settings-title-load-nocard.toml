@@ -1,8 +1,8 @@
-# LOAD WORLD on the title with no card: the row is dim, says why when chosen, X does
-# nothing but stay, and PLAY GAME still starts a world. VOXIDE_SETTINGS_STATE offset 80
-# is the row's state (1 a save, 2 no card, 3 no save), offset 16 the cursor.
+# PLAY GAME on the title with no memory card still opens the worlds list, where a
+# fresh world can be created; backing out of the list leaves the title untouched.
+# VOXIDE_SETTINGS_STATE offset 80 is the title's card probe (2 no card).
 name = "voxide-settings-title-load-nocard"
-title = "VoXide: title LOAD WORLD with no memory card"
+title = "VoXide: title PLAY GAME with no memory card"
 disc = ["build/gate/voxide.cue"]
 symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
@@ -21,13 +21,18 @@ value = 2
 [[step]]
 wait = 120
 [[step]]
-press = ["down"]
+label = "PLAY GAME opens the worlds list with no card; Circle returns to the title"
+press = ["cross"]
 hold = 4
-wait = 12
+wait = 80
+[[step]]
+press = ["circle"]
+hold = 4
+wait = 30
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
-offset = 16
+offset = 12
 op = "eq"
 value = 1
 [[step.assert]]
@@ -36,91 +41,36 @@ sym = "VOXIDE_SETTINGS_STATE"
 offset = 80
 op = "eq"
 value = 2
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 12
-op = "eq"
-value = 1
 [[step]]
 checkpoint = "title-load-no-card"
 golden = false
-strict = [{ x = 102, y = 130, w = 116, h = 15 }, { x = 24, y = 226, w = 272, h = 14 }]
-[[step.assert]]
-kind = "pixels"
-region = { x = 114, y = 226, w = 206, h = 10 }
-color = [255, 255, 206]
-color_tol = 0
-min_count = 526
-max_count = 526
-note = "The title must render the matching unavailable-world reason in the footer."
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 12
-op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 80
-op = "eq"
-value = 2
+[[step]]
+label = "PLAY GAME again; create a fresh flat world"
+press = ["cross"]
+hold = 4
+wait = 80
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 30
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 12
-op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 16
-op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 80
-op = "eq"
-value = 2
+wait = 80
 [[step]]
-press = ["start"]
-hold = 4
-wait = 30
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 12
-op = "eq"
-value = 1
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 16
-op = "eq"
-value = 1
-[[step]]
-press = ["up"]
+press = ["down"]
 hold = 4
 wait = 12
-[[step.assert]]
-kind = "ram"
-sym = "VOXIDE_SETTINGS_STATE"
-offset = 16
-op = "zero"
+repeat = 3
 [[step]]
-label = "PLAY GAME still starts a world"
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
 press = ["cross"]
 hold = 4
-wait = 20
-[[step]]
-wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
-timeout = 2500
+wait = 800
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"

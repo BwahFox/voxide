@@ -18,16 +18,16 @@ offset = 28
 op = "eq"
 value = 60
 
-# PLAY -> CREDIT -> SETTINGS by wrapping upward twice: the OPTIONS page. STICK
+# PLAY -> SETTINGS: two rows down. STICK
 # SETTINGS is two rows down; MOVE DEADZONE is three below its first row.
 [[step]]
 wait = 120
 [[step]]
-press = ["up"]
+press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["up"]
+press = ["down"]
 hold = 4
 wait = 12
 [[step]]
@@ -113,7 +113,7 @@ op = "eq"
 value = 1
 
 # The CONTROLS row opens the card and O closes it, writing nothing; PLAY GAME
-# then goes straight into the world, with no card of its own.
+# opens the world list and a fresh flat world loads with no card of its own.
 [[step]]
 press = ["up"]
 hold = 4
@@ -153,17 +153,32 @@ press = ["up"]
 hold = 4
 wait = 12
 [[step]]
-press = ["up"]
+label = "PLAY GAME opens the world list; create a fresh flat world"
+press = ["cross"]
 hold = 4
-wait = 12
-[[step]]
-press = ["up"]
-hold = 4
-wait = 12
+wait = 80
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 60
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_SETTINGS_STATE"
@@ -315,6 +330,9 @@ card = { action = "snapshot" }
 [[step]]
 card = { action = "reboot" }
 [[step]]
+wait_until = { kind = "pixels", color = [166, 166, 166], color_tol = 4, region = { x = 101, y = 109, w = 118, h = 8 }, min_count = 500 }
+timeout = 1800
+[[step]]
 wait = 60
 [[step]]
 wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
@@ -335,11 +353,11 @@ card = { action = "snapshot" }
 
 # The title settings card has its own explicit Save action.
 [[step]]
-press = ["up"]
+press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["up"]
+press = ["down"]
 hold = 4
 wait = 12
 [[step]]
@@ -427,6 +445,9 @@ value = 1
 card = { action = "snapshot" }
 [[step]]
 card = { action = "reboot" }
+[[step]]
+wait_until = { kind = "pixels", color = [166, 166, 166], color_tol = 4, region = { x = 101, y = 109, w = 118, h = 8 }, min_count = 500 }
+timeout = 1800
 [[step]]
 wait = 60
 [[step]]

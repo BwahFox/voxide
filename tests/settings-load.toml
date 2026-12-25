@@ -3,7 +3,7 @@ title = "VoXide: explicit settings save cold loads without automatic writes"
 disc = ["build/gate/voxide.cue"]
 symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
-max_ticks = 1800
+max_ticks = 4000
 [card_fixture]
 path = "tests/fixtures/manual-saved.mcd"
 sha256 = "4829f732add6f5be6ff419549666a6764657ff75f613f7ef5355da567f2b015a"
@@ -23,10 +23,34 @@ op = "eq"
 value = 22
 [[step.assert]]
 kind = "card_unchanged"
+
+[[step]]
+label = "PLAY GAME opens the world list; create a fresh world"
+press = ["cross"]
+hold = 4
+wait = 80
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 60
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 checkpoint = "loaded-world-no-write"
 golden = false

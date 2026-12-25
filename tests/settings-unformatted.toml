@@ -7,7 +7,7 @@ disc = ["build/gate/voxide.cue"]
 symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
 memcard = "fresh"
-max_ticks = 4000
+max_ticks = 5000
 [card_fixture]
 path = "tests/fixtures/unformatted.mcd"
 sha256 = "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471"
@@ -25,18 +25,8 @@ op = "eq"
 value = 60
 [[step]]
 wait = 150
-[[step]]
-press = ["up"]
-hold = 4
-wait = 12
-[[step]]
-press = ["up"]
-hold = 4
-wait = 12
-[[step]]
-press = ["cross"]
-hold = 4
-wait = 12
+# Title SETTINGS is two rows down; STICK SETTINGS is two rows down on OPTIONS;
+# MOVE DEADZONE is three rows down on STICK SETTINGS.
 [[step]]
 press = ["down"]
 hold = 4
@@ -58,11 +48,16 @@ press = ["down"]
 hold = 4
 wait = 12
 [[step]]
-press = ["down"]
+press = ["cross"]
 hold = 4
 wait = 12
 [[step]]
-press = ["right"]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["left"]
 hold = 4
 wait = 12
 [[step]]
@@ -86,6 +81,14 @@ sym = "VOXIDE_SETTINGS_STATE"
 offset = 20
 op = "eq"
 value = 1
+[[step.assert]]
+kind = "ram"
+sym = "VOXIDE_SETTINGS_STATE"
+offset = 28
+op = "eq"
+value = 58
+# Re-open the still-highlighted SETTINGS row: OPTIONS remembered STICK SETTINGS;
+# two rows down is SAVE SETTINGS.
 [[step]]
 press = ["cross"]
 hold = 4
@@ -200,6 +203,9 @@ op = "zero"
 card = { action = "snapshot" }
 [[step]]
 card = { action = "reboot" }
+[[step]]
+wait_until = { kind = "pixels", color = [166, 166, 166], color_tol = 4, region = { x = 101, y = 109, w = 118, h = 8 }, min_count = 500 }
+timeout = 1800
 [[step]]
 wait = 60
 [[step]]

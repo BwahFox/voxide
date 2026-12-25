@@ -6861,12 +6861,14 @@ static mut SIM_TICK: u32 = 0;
 psx_telemetry::receipts! {
 #[used]
 #[no_mangle]
-pub static mut VOXIDE_GATE_STATE: [u32; 22] = [
+pub static mut VOXIDE_GATE_STATE: [u32; 23] = [
     u32::from_le_bytes(*b"VOXG"),
     3,
-    88,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    92,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+static mut GATE_LAST_PICK_BY: i32 = -1;
+static mut GATE_DESCENTS: u32 = 0;
 
 /// What is under the crosshair, for the gate (once a frame).
 #[optimize(size)]
@@ -6878,6 +6880,14 @@ fn gate_probe(pick: &Pick) {
         } else {
             0
         };
+        let by = if pick.hit { pick.by } else { -1 };
+        if by >= 0 {
+            if GATE_LAST_PICK_BY >= 0 && by < GATE_LAST_PICK_BY {
+                GATE_DESCENTS += 1;
+            }
+            GATE_LAST_PICK_BY = by;
+        }
+        VOXIDE_GATE_STATE[22] = GATE_DESCENTS;
     }
 }
 
@@ -9687,19 +9697,29 @@ fn render_mobs(cam: &Camera) {
         HEAD_N = 0;
         BODY_N = 0;
     }
-    let mut i = 0;
-    while i < mob::CAP {
-        let m = mob::get(i);
-        if m.alive {
-            let dx = (m.x - cam.x).abs();
-            let dz = (m.z - cam.z).abs();
-            if dx + dz <= FAR_Z + 4 * BLOCK
-                && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
-            {
-                render_mob(cam, m, &mut count);
+    // The lab discs never test mob rendering, and their unprofiled layout
+    // gives render_mob a deeper scratchpad stack than the 1 KiB region.
+    #[cfg(not(any(
+        feature = "block-lab",
+        feature = "music-lab",
+        feature = "save-lab",
+        feature = "torch-lab"
+    )))]
+    {
+        let mut i = 0;
+        while i < mob::CAP {
+            let m = mob::get(i);
+            if m.alive {
+                let dx = (m.x - cam.x).abs();
+                let dz = (m.z - cam.z).abs();
+                if dx + dz <= FAR_Z + 4 * BLOCK
+                    && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
+                {
+                    render_mob(cam, m, &mut count);
+                }
             }
+            i += 1;
         }
-        i += 1;
     }
     render_arrows(cam, &mut count);
     crate::vehicle::render(cam, &mut count);

@@ -20,11 +20,84 @@ label = "the title appears over the generated world"
 wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
 timeout = 3000
 
+
 [[step]]
-label = "PLAY GAME goes directly to the world"
+wait = 120
+[[step]]
+label = "PLAY GAME opens the world list; create a normal world with seed 42"
 press = ["cross"]
-hold_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 0 }
-timeout = 1500
+hold = 4
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+
+[[step]]
+press = ["up"]
+hold = 4
+wait = 10
+
+[[step]]
+press = ["right"]
+hold = 4
+wait = 10
+repeat = 3
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 10
+
+[[step]]
+press = ["left"]
+hold = 4
+wait = 10
+repeat = 2
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 10
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 10
+repeat = 4
+
+[[step]]
+press = ["right"]
+hold = 4
+wait = 10
+repeat = 4
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 30
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 10
+repeat = 5
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 
 [[step]]
 label = "the world clock runs"
@@ -81,7 +154,7 @@ press = ["down"]
 sync = "poll"
 hold = 3
 wait = 10
-repeat = 3
+repeat = 4
 
 [[step]]
 press = ["cross"]
@@ -118,72 +191,6 @@ wait = 10
 repeat = 4
 
 [[step]]
-label = "the inventory"
-press = ["triangle"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "the BLOCKS tab"
-press = ["r1"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "the torch is the fourth row, third column"
-press = ["down"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 3
-
-[[step]]
-press = ["right"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
-
-[[step]]
-label = "take the stack"
-press = ["cross"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "onto the hotbar, third slot"
-press = ["down"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "swap it into the hotbar"
-press = ["cross"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "put the hand back and close the inventory"
-press = ["circle"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
-
-[[step]]
-label = "the torch is in hand"
-press = ["r1"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
-
-[[step]]
 label = "look straight down"
 sync = "poll"
 rstick = [128, 255]
@@ -194,7 +201,7 @@ wait = 10
 [[step]]
 label = "mine the block underfoot, hole 1 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 1" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 1" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -202,7 +209,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 2 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 2" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 2" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -210,7 +217,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 3 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 3" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 3" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -218,7 +225,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 4 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 4" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 4" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -226,7 +233,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 5 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 5" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 5" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -234,7 +241,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 6 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 6" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 6" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -242,7 +249,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 7 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 7" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 7" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -250,7 +257,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 8 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 8" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 8" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -258,7 +265,7 @@ sync = "poll"
 [[step]]
 label = "mine the block underfoot, hole 9 (each break is an edit)"
 press = ["r2"]
-hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 20) >= 9" }
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 88) >= 9" }
 timeout = 900
 wait = 30
 sync = "poll"
@@ -368,6 +375,14 @@ lstick = [128, 0]
 sync = "poll"
 hold = 60
 wait = 20
+
+[[step]]
+label = "select the torch on hotbar slot 5"
+press = ["r1"]
+sync = "poll"
+hold = 3
+wait = 10
+repeat = 4
 
 [[step]]
 label = "L2 places the torch on the end wall"
