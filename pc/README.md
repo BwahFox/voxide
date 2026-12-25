@@ -98,7 +98,8 @@ L1/R1, triggers = L2/R2, D-pad and both sticks map to the DualShock controls.
 Window and display options:
 
 - **F2 in-game PC settings menu**: a host-rendered overlay (pauses the game
-  while open) with three pages:
+  while open; centred 320x240 logical layout scaled to the actual window
+  drawable) with three pages:
   - **VIDEO**: **renderer** (PC GPU = default modern OpenGL renderer;
     PS1 = faithful 320x240 software rasterizer), resolution (PS1 renderer
     only: 1x 320x240 .. 4x 1280x960; widescreen adds 106 native columns),
@@ -119,8 +120,21 @@ Window and display options:
   `$XDG_CONFIG_HOME/voxide-pc/settings.conf` (default
   `~/.config/voxide-pc/settings.conf`).
 - The window auto-fits at an integer scale by default; `--scale N` (1..16, or
-  `auto`) and `--fullscreen`/`--windowed` are launch options. F11-style
-  display settings also live in the in-game OPTIONS tree (the PS1 UI).
+  `auto`), `--window WxH` (explicit initial window/framebuffer size, e.g.
+  `--window 5120x1440`) and `--fullscreen`/`--windowed` are launch options.
+  F11-style display settings also live in the in-game OPTIONS tree (the PS1
+  UI).
+- **Memory card**: card frames are served from a 128 KiB in-memory image and
+  frame writes go straight to the card file as 128-byte updates (no whole-card
+  temp-file rewrite per frame). On PC the shared `psx-mc` save/copy/format job
+  drains its queued frames immediately instead of one card frame per 60 Hz
+  VBlank, so saves, copies and card formatting finish without the console
+  flash-settle waits while keeping the same PS1 card filesystem and exact
+  preflight checks.
+- **Demo recordings**: the PC mouse UI is disabled during VXDM recording and
+  playback so the pad-only input stream matches PlayStation playback exactly;
+  a demo recorded on PC (including inventory/chest/furnace screens) plays back
+  on PS1 and vice versa. Use the normal controls or a gamepad while recording.
 - **PC GPU renderer (default)**: `--renderer pc` (also `--pc-renderer`) draws
   the game through OpenGL 3.3 in a framebuffer that follows the window's
   drawable size, so a 5120x1440 window renders at 5120x1440 (not a fixed 320x240
@@ -311,8 +325,8 @@ possible too.
 
 ```
 voxide-pc [--card PATH] [play]
-voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
-          [--renderer pc|ps1] [--texture-filter] [--fps N] [--widescreen]
+voxide-pc [--card PATH] [--scale N|auto] [--window WxH] [--fullscreen|--windowed]
+          [--skip-intro] [--renderer pc|ps1] [--texture-filter] [--fps N] [--widescreen]
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
           [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
           [--mouse-sensitivity PCT] [--res N]

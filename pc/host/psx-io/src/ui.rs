@@ -51,3 +51,9 @@ pub fn pgxp_record_world(
     let y = f64::from(cy) - f64::from(proj_h) * f64::from(cam_y) / z;
     voxide_pgxp::record(ix, iy, x, y, z);
 }
+
+/// PC-only memory-card acceleration hook: lets the shared save job drain its
+/// frame transactions immediately instead of one card frame per vblank.
+pub fn fast_card() -> bool {
+    voxide_host::fast_card()
+}

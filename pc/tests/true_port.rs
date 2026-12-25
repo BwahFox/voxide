@@ -265,7 +265,7 @@ fn widescreen_renders_a_true_wide_framebuffer() {
             "--shot",
             shot.to_str().unwrap(),
             "--frames",
-            "20",
+            "40",
             "--speed",
             "4",
         ])

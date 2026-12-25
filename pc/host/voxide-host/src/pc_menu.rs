@@ -465,12 +465,14 @@ fn fill_rect(
     rh: i16,
     color: u32,
 ) {
-    let x = x.saturating_add(ox);
-    let y = y.saturating_add(oy);
-    let x0 = (x.max(0) as usize) * sx;
-    let y0 = (y.max(0) as usize) * sy;
-    let x1 = ((x + rw).max(0) as usize * sx).min(w);
-    let y1 = ((y + rh).max(0) as usize * sy).min(h);
+    // `ox`/`oy` are physical-pixel offsets of the centred 320x240 logical
+    // layout inside the framebuffer.
+    let sx_i = sx as i32;
+    let sy_i = sy as i32;
+    let x0 = (i32::from(x) * sx_i + i32::from(ox)).clamp(0, w as i32) as usize;
+    let y0 = (i32::from(y) * sy_i + i32::from(oy)).clamp(0, h as i32) as usize;
+    let x1 = ((i32::from(x) + i32::from(rw)) * sx_i + i32::from(ox)).clamp(0, w as i32) as usize;
+    let y1 = ((i32::from(y) + i32::from(rh)) * sy_i + i32::from(oy)).clamp(0, h as i32) as usize;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -893,6 +895,21 @@ mod tests {
         // (physical x=20) stays dimmed background, not menu panel.
         assert_ne!(wide[240 * 852 + 400], 0);
         assert_eq!(wide[240 * 852 + 20], 0);
+    }
+
+    #[test]
+    fn overlay_offsets_are_physical_pixels_not_scaled_again() {
+        let mut buf = vec![0u32; 1920 * 1080];
+        let cfg = Config::default();
+        let mut menu = PcMenu::new();
+        menu.open_menu();
+        // The panel border starts at physical ox + 8*sx = 320+32.
+        fill_rect(&mut buf, 1920, 1080, 4, 4, 320, 60, 8, 4, 304, 232, 0x00ff_ffff);
+        assert_eq!(buf[(60 + 4 * 4 + 5) * 1920 + (320 + 8 * 4 + 5)], 0x00ff_ffff);
+        // Old double-offset code would paint far past the centred panel's
+        // right edge (x=1568 here); this pixel stays untouched.
+        assert_eq!(buf[(60 + 4 * 4 + 5) * 1920 + 1700], 0);
+        let _ = (cfg, menu);
     }
 
     #[test]

@@ -9,7 +9,7 @@ pub fn usage(prog: &str) {
         "{prog} - native port of the PS1 game
 
 USAGE:
-  {prog} [--card PATH] [--skip-intro] [--scale N|auto] [--res N] [--texture-filter]
+  {prog} [--card PATH] [--skip-intro] [--scale N|auto] [--window WxH] [--res N] [--texture-filter]
         [--renderer pc|ps1] [--geometry-correction|--no-geometry-correction]
         [--fullscreen|--windowed] [play]
   {prog} --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
@@ -34,6 +34,17 @@ USAGE:
 
 fn parse_res(s: &str) -> Option<u8> {
     s.trim().parse::<u8>().ok().map(|v| v.clamp(1, 4))
+}
+
+fn parse_window_size(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.split_once('x').or_else(|| s.split_once('X'))?;
+    let w: u32 = w.trim().parse().ok()?;
+    let h: u32 = h.trim().parse().ok()?;
+    if w >= 64 && h >= 64 && w <= 16384 && h <= 16384 {
+        Some((w, h))
+    } else {
+        None
+    }
 }
 
 fn parse_scale(s: &str) -> Option<u8> {
@@ -152,6 +163,24 @@ pub fn run_cli(args: &[String], prog: &str) {
                 }
             }
             a if a.starts_with("--scale=") => cfg.scale = parse_scale(&a[8..]),
+            "--window" | "--window-size" => {
+                i += 1;
+                if i < args.len() {
+                    if let Some((w, hh)) = parse_window_size(&args[i]) {
+                        cfg.window_size = Some((w, hh));
+                    }
+                }
+            }
+            a if a.starts_with("--window=") => {
+                if let Some((w, hh)) = parse_window_size(&a[9..]) {
+                    cfg.window_size = Some((w, hh));
+                }
+            }
+            a if a.starts_with("--window-size=") => {
+                if let Some((w, hh)) = parse_window_size(&a[14..]) {
+                    cfg.window_size = Some((w, hh));
+                }
+            }
             "--res" | "--resolution" | "--render-scale" => {
                 i += 1;
                 if i < args.len() {

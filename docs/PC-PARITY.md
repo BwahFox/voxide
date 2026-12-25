@@ -241,7 +241,7 @@ addressing layer.
 | GPU DMA linked lists | `psx-io` linked-list walker over low-address OT/packet chains |
 | SPU registers/RAM/ADPCM | `psx-io::host_spu` register file + RAM + ADPCM decode; SDL2_mixer |
 | CD-ROM / ISO / XA | virtual disc of repo assets + synthesized WORLD.PAK; timeline XA player + decoded WAV music |
-| SIO0 pad / memory card | `psx-io` byte-level DualShock + 128 KiB card model over `voxide-host` card file |
+| SIO0 pad / memory card | `psx-io` byte-level DualShock + 128 KiB card model over `voxide-host` card file; PC direct 128-byte frame writes and immediate card-job drain |
 | VBlank / root counters / Presenter | `voxide-host` Instant clock + `psx-rt` synchronous Presenter |
 | `psx_mc` hardware card | real `psx_mc::HardwareCard` over host SIO0 card model |
 | `psx_pack` pack scanning | real `psx_pack::cd::find_entry`/loaders over host `SectorReader` |
@@ -261,7 +261,7 @@ addressing layer.
 | Rendering | PS1 GPU commands | PC GPU renderer (default, window-res OpenGL) or PS1 software rasterizer | `voxide-ps1-gpu::pc`, `voxide-host::gl_gpu`, `voxide-ps1-gpu` | shared game/shader code + save/demo compat; PS1 graphics an option |
 | Audio/music/jukebox | SPU + CD-XA | decoded ADPCM voices + decoded XA WAVs | `psx-io::host_spu`, `voxide-host::xa` | no audio-CD drive |
 | Boot intro | Purring Cat | Purring Cat (same PS1 code/assets) | `game/src/intro.rs`, `assets/intro` | `--skip-intro` host option |
-| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start for tests |
+| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start; PC mouse UI disabled during record/playback for cross-platform takes |
 | Input | DualShock 1 | keyboard/mouse/gamepad/scripted tape | `voxide-host` -> `psx-io` SIO0 | game sees `psx_pad::PadState` |
 | Map editor/CLI | n/a | PC extras | `pc/src/bin/map_editor.rs`, `pc/src/main.rs` | separate host tool; shares save format |
 

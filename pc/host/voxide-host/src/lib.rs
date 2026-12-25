@@ -17,7 +17,7 @@ pub mod xa;
 use std::collections::HashMap;
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -152,6 +152,9 @@ pub struct Config {
     /// Optional TCP address (host:port) for the structured agent I/O server.
     pub agent_listen: Option<String>,
     pub scale: Option<u8>,
+    /// Optional explicit window/framebuffer size (used at startup and for
+    /// deterministic headless PC captures at a chosen aspect).
+    pub window_size: Option<(u32, u32)>,
     pub fullscreen: bool,
     pub skip_intro: bool,
     pub input_script: Option<PathBuf>,
@@ -185,6 +188,7 @@ impl Default for Config {
             bindings: DEFAULT_BINDINGS,
             agent_listen: None,
             scale: None,
+            window_size: None,
             fullscreen: false,
             skip_intro: false,
             input_script: None,
@@ -613,7 +617,13 @@ fn build_disc(assets: Option<&Path>) -> Disc {
 struct CardState {
     path: PathBuf,
     data: Box<[u8; 131072]>,
+    /// Set only when an incremental frame write could not reach the card
+    /// file and the whole image still needs the fallback save.
     dirty: bool,
+    /// Open handle for direct 128-byte frame writes. The game card is a flat
+    /// 128 KiB image, so changing one frame is a seek + 128-byte write rather
+    /// than rewriting/renaming the whole image on every card frame.
+    file: Option<fs::File>,
 }
 
 impl CardState {
@@ -624,12 +634,70 @@ impl CardState {
                 data.copy_from_slice(&bytes);
             }
         }
+        let file = fs::metadata(&path)
+            .ok()
+            .filter(|m| m.len() == 131072)
+            .and_then(|_| fs::OpenOptions::new().read(true).write(true).open(&path).ok());
         Self {
             path,
             data,
             dirty: false,
+            file,
         }
     }
+
+    fn ensure_file(&mut self) -> bool {
+        if self.file.is_some() {
+            return true;
+        }
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let needs_init = fs::metadata(&self.path)
+            .map(|m| m.len() != 131072)
+            .unwrap_or(true);
+        if !needs_init {
+            if let Ok(f) = fs::OpenOptions::new().read(true).write(true).open(&self.path) {
+                self.file = Some(f);
+                return true;
+            }
+        }
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&self.path)
+        {
+            if f.write_all(self.data.as_slice()).is_ok() {
+                self.file = Some(f);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn write_frame(&mut self, frame: u16, bytes: &[u8; 128]) -> bool {
+        if frame >= 1024 {
+            return false;
+        }
+        let at = frame as usize * 128;
+        self.data[at..at + 128].copy_from_slice(bytes);
+        if self.ensure_file() {
+            if let Some(f) = self.file.as_mut() {
+                if f.seek(SeekFrom::Start(at as u64)).is_ok() && f.write_all(bytes).is_ok() {
+                    self.dirty = false;
+                    return true;
+                }
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Fallback whole-image save (used only if incremental writes failed).
     fn save(&mut self) {
         if !self.dirty {
             return;
@@ -643,6 +711,7 @@ impl CardState {
         if fs::write(&tmp, self.data.as_slice()).is_ok() {
             let _ = fs::rename(&tmp, &self.path);
             self.dirty = false;
+            self.file = None;
         }
     }
 }
@@ -824,12 +893,16 @@ pub fn init(mut cfg: Config) {
         .map(parse_tape)
         .unwrap_or_default();
     let scale = Sdl::scale_value(cfg.scale.unwrap_or(3), 320, 240);
+    let (init_w, init_h, init_scale) = match cfg.window_size {
+        Some((w, hh)) if w > 0 && hh > 0 => (w as usize, hh as usize, 1usize),
+        _ => (320usize, 240usize, scale),
+    };
     let mut sdl: Option<Sdl> = None;
     let mut hidden_sdl: Option<Sdl> = None;
     let mut pc_gl: Option<crate::gl_gpu::PcGl> = None;
     if !cfg.headless {
         let mut made_gl = false;
-        match Sdl::new_gl("VoXide Deluxe - PC Port", 320, 240, scale, false) {
+        match Sdl::new_gl("VoXide Deluxe - PC Port", init_w, init_h, init_scale, false) {
             Ok(mut s) => match crate::gl_gpu::PcGl::new() {
                 Ok(gl) => {
                     if cfg.render_mode == RenderMode::Ps1 && cfg.widescreen {
@@ -1009,6 +1082,11 @@ pub fn pc_renderer() -> bool {
 /// drawable size (so resizing the window resizes the framebuffer). Headless:
 /// native size * resolution multiplier for deterministic captures.
 fn pc_output_size(h: &Host) -> (usize, usize) {
+    if let Some((w, hh)) = h.cfg.window_size {
+        if w > 0 && hh > 0 {
+            return (w as usize, hh as usize);
+        }
+    }
     if let Some(sdl) = h.sdl.as_ref() {
         let (w, hh) = sdl.drawable_size();
         if w > 0 && hh > 0 {
@@ -1049,7 +1127,7 @@ pub fn game_width() -> u16 {
         return 320;
     };
     if h.cfg.render_mode == RenderMode::Pc {
-        if h.sdl.is_some() {
+        if h.sdl.is_some() || h.cfg.window_size.is_some() {
             let (ow, oh) = pc_output_size(h);
             if ow > 0 && oh > 0 {
                 return pc_native_width(ow as u64, oh as u64);
@@ -2389,18 +2467,18 @@ pub fn card_read_frame(frame: u16, out: &mut [u8; 128]) -> bool {
 }
 
 pub fn card_write_frame(frame: u16, data: &[u8; 128]) -> bool {
-    let h = host();
-    if frame >= 1024 {
-        return false;
-    }
-    let at = frame as usize * 128;
-    h.card.data[at..at + 128].copy_from_slice(data);
-    h.card.dirty = true;
-    true
+    host().card.write_frame(frame, data)
 }
 
-pub fn card_commit() {
-    host().card.save();
+/// Each card frame commit already wrote its 128-byte frame straight to the
+/// card image; there is no whole-card rewrite to do here.
+pub fn card_commit() {}
+
+/// PC memory-card acceleration: the shared save/load job can drain a whole
+/// card transaction in one guest frame instead of one card frame per VBlank
+/// (the PS1 keeps its authentic paced animation and flash settle waits).
+pub fn fast_card() -> bool {
+    true
 }
 
 pub fn save_and_exit(code: i32) -> ! {
@@ -2514,6 +2592,36 @@ pub fn set_music_audio_volume(pct: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_state_writes_frames_incrementally_and_reopens_them() {
+        let dir = std::env::temp_dir().join(format!(
+            "voxide-card-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("card.mcd");
+        let mut card = CardState::open(path.clone());
+        let mut frame = [0u8; 128];
+        frame[0] = 0xa5;
+        frame[127] = 0x5a;
+        assert!(card.write_frame(3, &frame));
+        assert!(!card.dirty);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 131072);
+        assert_eq!(bytes[3 * 128], 0xa5);
+        assert_eq!(bytes[3 * 128 + 127], 0x5a);
+        // Another frame write must not disturb the previous frame.
+        frame[0] = 0x3c;
+        assert!(card.write_frame(9, &frame));
+        let reopened = CardState::open(path);
+        assert_eq!(reopened.data[3 * 128], 0xa5);
+        assert_eq!(reopened.data[9 * 128], 0x3c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pc_framebuffer_width_follows_window_aspect() {
