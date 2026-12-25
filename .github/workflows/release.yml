@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install PC port build dependencies
+        if: ${{ hashFiles('pc/Cargo.toml') != '' }}
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-mixer-dev zip
 
       - name: Build PS1 disc
@@ -35,6 +36,7 @@ jobs:
           make release
 
       - name: Build PC port and map editor
+        if: ${{ hashFiles('pc/Cargo.toml') != '' }}
         run: |
           make pc
           make pc-map-editor
@@ -48,9 +50,14 @@ jobs:
           # PS1 package: clean build, no local system area; intro audio and layouts are tracked.
           (cd release && zip -9 "../dist-release/VoXide-${tag}-PS1.zip" voxide.bin voxide.cue README.txt)
           cp LICENSE "dist-release/PS1-LICENSE.txt"
-          # PC package: native port + map editor.
-          (cd pc/target/release && zip -9 "../../../dist-release/VoXide-${tag}-PC-linux-x86_64.zip" voxide-pc voxide-map-editor)
-          cp pc/README.md "dist-release/PC-README.md"
+          # PC package is built only on branches that carry pc/; the PS1-only release
+          # branch ships the PS1 zip while PC parity remains deferred on pc-port.
+          if [ -f pc/Cargo.toml ]; then
+            (cd pc/target/release && zip -9 "../../../dist-release/VoXide-${tag}-PC-linux-x86_64.zip" voxide-pc voxide-map-editor)
+            cp pc/README.md "dist-release/PC-README.md"
+          else
+            echo "PC port deferred (no pc/ on this branch); packaging PS1 release only"
+          fi
           cp assets/pack/CREDITS.md "dist-release/CREDITS.md"
           (cd dist-release && sha256sum * > SHA256SUMS)
           ls -lh dist-release

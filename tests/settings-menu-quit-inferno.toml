@@ -16,12 +16,34 @@ timeout = 1800
 kind = "card_unchanged"
 [[step]]
 wait = 120
+
 [[step]]
-label = "PLAY GAME: straight into the world, no card"
+label = "PLAY GAME opens the world list; create a fresh world"
 press = ["cross"]
 hold = 4
-wait = 150
-# GAME MENU > OPTIONS... > GAMEPLAY... > CHEATS... > TO INFERNO (the ninth row)
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 press = ["start"]
 hold = 4
@@ -64,6 +86,14 @@ sym = "VOXIDE_SETTINGS_STATE"
 offset = 36
 op = "eq"
 value = 6
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
 [[step]]
 press = ["down"]
 hold = 4
@@ -145,6 +175,14 @@ press = ["down"]
 hold = 4
 wait = 12
 [[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+[[step]]
 press = ["cross"]
 hold = 4
 wait = 2
@@ -168,7 +206,33 @@ value = 1
 [[step]]
 press = ["cross"]
 hold = 4
-wait = 60
+wait = 80
+[[step]]
+press = ["up"]
+hold = 4
+wait = 12
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
 timeout = 3000

@@ -1,0 +1,67 @@
+# Title ATTRACT MODE loads and plays a CD demo from DEMO1..8.VXD; real pad input
+# cancels back to the title. Playback must never write the card.
+name = "voxide-demo-attract"
+title = "VoXide: title ATTRACT MODE plays a CD demo and cancels to title"
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
+pad = "dualshock"
+memcard = "fresh"
+max_ticks = 6000
+
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 1800
+[[step.assert]]
+kind = "card_unchanged"
+[[step]]
+wait = 120
+
+# ATTRACT MODE is the fifth title row; Cross requests a demo from the CD pool.
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 4
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+label = "the CD demo loads and enters gameplay"
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "zero" }
+timeout = 3000
+[[step]]
+wait = 120
+[[step]]
+checkpoint = "demo-playing"
+golden = false
+[[step.assert]]
+kind = "ram"
+sym = "VOXIDE_SETTINGS_STATE"
+offset = 12
+op = "zero"
+[[step.assert]]
+kind = "card_unchanged"
+
+# A real pad press cancels playback and returns to the title without saving.
+[[step]]
+label = "Cross cancels the demo"
+press = ["cross"]
+hold = 4
+wait = 30
+[[step]]
+wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
+timeout = 3000
+[[step]]
+wait = 60
+[[step]]
+checkpoint = "back-at-title"
+golden = false
+[[step.assert]]
+kind = "ram"
+sym = "VOXIDE_SETTINGS_STATE"
+offset = 12
+op = "eq"
+value = 1
+[[step.assert]]
+kind = "card_unchanged"

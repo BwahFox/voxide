@@ -470,6 +470,8 @@ pub fn hit_on(
 
 /// Draw every primed block: a red body with a white band, or solid white on
 /// the flash (Java flashes white for 5 game ticks in every 10).
+#[inline(never)]
+#[optimize(size)]
 pub fn render(cam: &Camera, count: &mut usize) {
     let mut i = 0;
     while i < MAX_TNT {

@@ -2,7 +2,7 @@
 
 use psx_mc::{Card, RamCard};
 use voxide_tools::edits::Edits;
-use voxide_tools::save::{inspect_card, vacuum_card};
+use voxide_tools::save::{inspect_card, validate_payload, vacuum_card};
 
 const WORLD: &str = "BESLES-00000VOXIDE01";
 const OFF_INV: usize = 52;
@@ -29,6 +29,19 @@ fn payload_with_edits(edits: &[u8], records: usize, regions: u8, table: [u8; 6])
     p.extend_from_slice(edits);
     p.push(0); // empty sign section (v23 has signs)
     p
+}
+
+fn payload_with_edits_v25(edits: &[u8], records: usize) -> Vec<u8> {
+    let mut p = payload_with_edits(edits, records, 0, [0; 6]);
+    p[4..6].copy_from_slice(&25u16.to_le_bytes());
+    p[COUNTS] = 1; // one chest
+    // One chest: 8-byte position/dimension prefix + 27 four-byte slot records.
+    let mut with_chest = Vec::with_capacity(p.len() + 116);
+    with_chest.extend_from_slice(&p[..HDR]);
+    with_chest.extend_from_slice(&[1, 0, 2, 0, 3, 0, 0, 0]);
+    with_chest.extend_from_slice(&[0u8; 108]);
+    with_chest.extend_from_slice(&p[HDR..]);
+    with_chest
 }
 
 fn frag_edits() -> (Box<Edits>, Vec<u8>, usize) {
@@ -197,4 +210,52 @@ fn vacuum_handles_split_world_region_files() {
     back.for_each(|_, _, _, _, _| bc += 1);
     e.for_each(|_, _, _, _, _| ec += 1);
     assert_eq!(bc, ec);
+}
+
+#[test]
+fn inspector_and_vacuum_handle_v25_slot_saves() {
+    let (_e, edits, records) = frag_edits();
+    let payload = payload_with_edits_v25(&edits, records);
+    assert_eq!(
+        validate_payload(&payload).unwrap().0,
+        25,
+        "v25 payload must validate"
+    );
+    let image = card_with(&[(WORLD, payload.clone())]);
+    let reports = inspect_card(&image, None).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].version, 25);
+    let st = reports[0].edits.as_ref().unwrap();
+    assert_eq!(st.version, 25);
+    assert_eq!(st.records, records);
+    assert_eq!(st.by_kind[5], 1);
+    let (out, vrep) = vacuum_card(&image, None).unwrap();
+    assert_eq!(vrep.len(), 1);
+    assert!(!vrep[0].kept_stored);
+    assert!(vrep[0].after_records < vrep[0].before_records);
+    let new_payload = read_payload(&out, WORLD);
+    assert_eq!(&new_payload[..6], &payload[..6]);
+    assert_eq!(&new_payload[HDR..HDR + 116], &payload[HDR..HDR + 116]);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 25);
+    let reports2 = inspect_card(&out, None).unwrap();
+    let st2 = reports2[0].edits.as_ref().unwrap();
+    assert_eq!(st2.version, 25);
+    assert_eq!(st2.records, vrep[0].after_records);
+}
+
+#[test]
+fn inspector_and_vacuum_handle_v26_sloped_rail_saves() {
+    let (_e, edits, records) = frag_edits();
+    let mut payload = payload_with_edits_v25(&edits, records);
+    payload[4..6].copy_from_slice(&26u16.to_le_bytes());
+    assert_eq!(validate_payload(&payload).unwrap().0, 26);
+    let image = card_with(&[(WORLD, payload)]);
+    let reports = inspect_card(&image, None).unwrap();
+    let st = reports[0].edits.as_ref().unwrap();
+    assert_eq!(st.version, 26);
+    assert_eq!(st.records, records);
+    let (out, vrep) = vacuum_card(&image, None).unwrap();
+    assert_eq!(vrep.len(), 1);
+    let new_payload = read_payload(&out, WORLD);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 26);
 }

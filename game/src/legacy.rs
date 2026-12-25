@@ -453,6 +453,7 @@ fn listed(item: u8) -> bool {
     false
 }
 
+#[optimize(size)]
 fn tab_list(tab: usize, all: bool, out: &mut [u8; BLOCK_KINDS]) -> usize {
     let table = crate::layout::tab_table(tab);
     let mut n = 0;

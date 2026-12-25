@@ -23,12 +23,36 @@ label = "the title appears over the generated world"
 wait_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 1 }
 timeout = 3000
 
-[[step]]
-label = "PLAY GAME goes directly to the world"
-press = ["cross"]
-hold_until = { kind = "ram", sym = "VOXIDE_SETTINGS_STATE", offset = 12, op = "eq", value = 0 }
-timeout = 1500
 
+[[step]]
+wait = 120
+[[step]]
+label = "PLAY GAME opens the world list; create a fresh world"
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 label = "the world clock runs"
 wait_until = { kind = "ram", sym = "VOXIDE_GATE_STATE", offset = 12, op = "ge", value = 120 }
@@ -84,7 +108,7 @@ press = ["down"]
 sync = "poll"
 hold = 3
 wait = 10
-repeat = 3
+repeat = 4
 
 [[step]]
 press = ["cross"]
@@ -121,70 +145,20 @@ wait = 10
 repeat = 4
 
 [[step]]
-label = "the inventory"
-press = ["triangle"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "the BLOCKS tab"
+label = "select the torch on hotbar slot 5"
 press = ["r1"]
 sync = "poll"
 hold = 3
 wait = 10
+repeat = 4
 
 [[step]]
-label = "the torch is the fourth row, third column"
-press = ["down"]
+label = "turn away from the spawn animals"
 sync = "poll"
-hold = 3
+rstick = [255, 128]
+hold_until = { kind = "expr", expr = "i32(VOXIDE_GATE_STATE + 80) >= 2048" }
+timeout = 600
 wait = 10
-repeat = 3
-
-[[step]]
-press = ["right"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
-
-[[step]]
-label = "take the stack"
-press = ["cross"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "onto the hotbar, third slot"
-press = ["down"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "swap it into the hotbar"
-press = ["cross"]
-sync = "poll"
-hold = 3
-wait = 10
-
-[[step]]
-label = "put the hand back and close the inventory"
-press = ["circle"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
-
-[[step]]
-label = "the torch is in hand"
-press = ["r1"]
-sync = "poll"
-hold = 3
-wait = 10
-repeat = 2
 
 [[step]]
 label = "look down at the ground ahead"

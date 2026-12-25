@@ -7,6 +7,8 @@
 
 use psx_font::FontAtlas;
 
+use crate::{button, ButtonState};
+
 /// What pressing the highlighted key does. Toggles (Shift/Sym) return `None`.
 pub enum Action {
     None,
@@ -58,7 +60,7 @@ const ROWS: usize = 5;
 const X0: i16 = 8;
 const UW: i16 = 30;
 const KH: i16 = 18;
-const HINT_BAND: i16 = 14;
+const HINT_BAND: i16 = 22;
 const BOTTOM_MARGIN: i16 = 14;
 const PANEL_HEIGHT: i16 = HINT_BAND + ROWS as i16 * KH + BOTTOM_MARGIN;
 const PANEL_TOP: i16 = 240 - PANEL_HEIGHT;
@@ -177,12 +179,44 @@ impl Keyboard {
         }
     }
 
+    /// Controller shortcuts for the on-screen keyboard: L3 toggles shift, R3
+    /// switches the symbol page, Square backspaces, Triangle inserts a space
+    /// and Start commits. Returns None when no shortcut was pressed.
+    #[optimize(size)]
+    pub fn shortcut(&mut self, pad: ButtonState, prev: ButtonState) -> Option<Action> {
+        if pad.pressed_since(prev, button::L3) {
+            self.shift = !self.shift;
+            return Some(Action::None);
+        }
+        if pad.pressed_since(prev, button::R3) {
+            self.sym = !self.sym;
+            return Some(Action::None);
+        }
+        if pad.pressed_since(prev, button::SQUARE) {
+            return Some(Action::Backspace);
+        }
+        if pad.pressed_since(prev, button::TRIANGLE) {
+            return Some(Action::Insert(b' '));
+        }
+        if pad.pressed_since(prev, button::START) {
+            return Some(Action::Commit);
+        }
+        None
+    }
+
     /// Draw the panel, keys, and `hint` line, scaled for UI safe area.
     #[inline(never)]
     #[optimize(size)]
     pub fn draw(&self, font: &FontAtlas, hint: &str) {
         crate::rect_now(0, PANEL_TOP, 320, PANEL_HEIGHT, PANEL.0, PANEL.1, PANEL.2);
         crate::text_now(font, 6, PANEL_TOP + 2, hint, DIM);
+        crate::text_now(
+            font,
+            6,
+            PANEL_TOP + 11,
+            "L3:SHIFT R3:SYM /\\:SPACE START:OK",
+            DIM,
+        );
         let mut r = 0usize;
         while r < ROWS {
             let cols = self.row_len(r);

@@ -41,6 +41,8 @@ mod fixture;
 mod flame;
 mod grid;
 mod hand;
+#[cfg(feature = "hwtest")]
+mod hwtest;
 mod inv;
 mod inventory;
 mod jukebox;
@@ -88,6 +90,7 @@ mod telemetry;
 mod tex;
 mod texdata;
 mod tnt;
+mod vehicle;
 #[cfg(feature = "tool-lab")]
 mod toollab;
 #[cfg(feature = "tune-lab")]
@@ -267,6 +270,9 @@ const SAPLING: u8 = 42; // placeable on soil; grows into a tree (renewable wood)
 const RAW_MEAT: u8 = 43; // item: dropped by passive mobs; furnace-cooks; hold L2 to eat
 const COOKED_MEAT: u8 = 44; // item: best food; smelted from raw meat; hold L2 to eat
 const RAW_FISH: u8 = 122; // item: caught with the fishing rod; eaten with L2
+const BOAT: u8 = 123; // item: place on water, ride and break
+const MINECART: u8 = 124; // item: place on rails and ride
+const RAIL: u8 = 125; // placeable block: minecart track
 const GUNPOWDER: u8 = 45; // item: dropped by slain sappers; crafts TNT
 const DOOR_C: u8 = 46; // placeable door; the cell carries its half, facing and swing (bstate.rs)
 /// The one-block open door of saves from before doors were doors: an id nothing
@@ -727,7 +733,8 @@ fn armor_recipe_slot(out: u8) -> Option<usize> {
 const BLOCK_KINDS: usize = 128;
 
 const _: () = assert!(
-    inventory::TOOL_ITEM_BASE as usize >= bstate::EXT0 as usize + bstate::EXT_USED
+    inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
+        <= bstate::RAIL_EXT_FIRST as usize
 );
 const _: () = assert!(
     inventory::TOOL_ITEM_BASE as usize + inventory::TOOL_ITEM_COUNT as usize
@@ -913,7 +920,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 67] = [
+const PLACEABLE: [u8; 68] = [
     GRASS,
     DIRT,
     STONE,
@@ -981,6 +988,7 @@ const PLACEABLE: [u8; 67] = [
     GREEN_WOOL,
     RED_WOOL,
     BLACK_WOOL,
+    RAIL,
 ];
 
 // Spawn column, in world block coords.
@@ -2859,6 +2867,7 @@ fn can_craft(i: usize) -> bool {
 
 /// Consume a recipe's inputs and grant its output (item to INV, or tool upgrade).
 #[inline(never)]
+#[optimize(size)]
 fn craft(i: usize, player: &mut Player) {
     if !can_craft(i) {
         return;
@@ -2932,6 +2941,11 @@ fn main() {
     // After the intro, not before: it reads the disc twice, which would shift
     // the splash's timing, and the splash is checked at a fixed tick.
     music::init();
+    #[cfg(feature = "hwtest")]
+    {
+        hwtest::run(&mut fb, &font);
+        return;
+    }
 
     unsafe {
         let mut z = 1usize;
@@ -3487,6 +3501,11 @@ fn main() {
                                 real_prev = previous;
                                 menu_held = menu_tree::latch_buttons(previous);
                             }
+                            // The stop/save modal can block for seconds; do not
+                            // turn that elapsed time into a sim catch-up burst.
+                            prev_vbl = interrupts::vblank_count();
+                            game_clock.realign(prev_vbl.wrapping_add(1));
+                            game_clock.end_frame();
                         }
                         menus::Out::Save => {
                             if demo_run::recording()
@@ -3657,6 +3676,11 @@ fn main() {
                     previous = poll_pad().buttons;
                     real_prev = previous;
                     menu_held = menu_tree::latch_buttons(previous);
+                    // Saving/discarding a full take blocks through the loading
+                    // screen; don't catch up the elapsed save time afterwards.
+                    prev_vbl = interrupts::vblank_count();
+                    game_clock.realign(prev_vbl.wrapping_add(1));
+                    game_clock.end_frame();
                     continue;
                 }
             }
@@ -3781,7 +3805,7 @@ fn main() {
             } else {
                 // Java's crosshair ray passes through water and lava; only the
                 // empty bucket (and here the rod's cast) aims at a fluid.
-                let p = trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD), false);
+                let p = trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD | BOAT), false);
                 let t = mob::ray_pick(
                     cam.x,
                     cam.y,
@@ -3828,7 +3852,7 @@ fn main() {
                     // The fixture aims at portal sheet itself (stepping out of one,
                     // opening one underfoot), which the crosshair passes through.
                     let fixture_pick = if target.is_none() {
-                        trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD), true)
+                        trace_pick(&cam, matches!(player.selected, BUCKET | FISHING_ROD | BOAT), true)
                     } else {
                         pick
                     };
@@ -3888,6 +3912,68 @@ fn main() {
                 let mut used = false;
                 if use_pressed {
                     used = mob_interact(target, player.selected);
+                }
+                // Vehicles: use dismounts / boards; boat and minecart items
+                // place a new one on water or on a rail.
+                if !used && use_pressed && vehicle::riding() >= 0 {
+                    vehicle::dismount(&mut player);
+                    sfx::blip();
+                    used = true;
+                }
+                if !used && use_pressed && vehicle::riding() < 0 {
+                    let veh = vehicle::ray_pick(
+                        cam.x,
+                        cam.y,
+                        cam.z,
+                        (cam.sy * cam.cp) >> 12,
+                        cam.sp,
+                        (cam.cy * cam.cp) >> 12,
+                        PICK_RANGE,
+                    )
+                    .or_else(|| {
+                        if pick.hit {
+                            vehicle::near_pick(&pick, world::dimension())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(vi) = veh {
+                        vehicle::mount(vi, &mut player);
+                        sfx::blip();
+                        used = true;
+                    }
+                }
+                if !used && use_pressed && vehicle::riding() < 0 && pick.hit {
+                    if player.selected == BOAT {
+                        let mut at = None;
+                        if is_water(get_block_i32(pick.bx, pick.by, pick.bz)) {
+                            at = Some((pick.bx, pick.by, pick.bz));
+                        } else if is_water(get_block_i32(pick.px, pick.py, pick.pz)) {
+                            at = Some((pick.px, pick.py, pick.pz));
+                        }
+                        if let Some((bx, by, bz)) = at {
+                            if let Some(vi) = vehicle::spawn_boat_at(bx, by, bz, player.yaw) {
+                                if inv_take(BOAT) {
+                                    sfx::splash();
+                                    used = true;
+                                } else {
+                                    let _ = vehicle::break_vehicle(vi);
+                                }
+                            }
+                        }
+                    } else if player.selected == MINECART
+                        && bstate::is_rail(get_block_i32(pick.bx, pick.by, pick.bz))
+                    {
+                        if let Some(vi) = vehicle::spawn_cart_at(pick.bx, pick.by, pick.bz, player.yaw)
+                        {
+                            if inv_take(MINECART) {
+                                sfx::place();
+                                used = true;
+                            } else {
+                                let _ = vehicle::break_vehicle(vi);
+                            }
+                        }
+                    }
                 }
                 if !used && use_pressed && pick.hit && !player.sneaking {
                     let tb = get_block_i32(pick.bx, pick.by, pick.bz);
@@ -4016,6 +4102,32 @@ fn main() {
                 // swing restarts Java's attack cooldown, which scales the damage
                 // (melee_damage).
                 let swung = pad.pressed_since(previous, button::R2);
+                let mut vehicle_hit = false;
+                if swung && vehicle::riding() < 0 {
+                    let veh = vehicle::ray_pick(
+                        cam.x,
+                        cam.y,
+                        cam.z,
+                        (cam.sy * cam.cp) >> 12,
+                        cam.sp,
+                        (cam.cy * cam.cp) >> 12,
+                        PICK_RANGE,
+                    )
+                    .or_else(|| {
+                        if pick.hit {
+                            vehicle::near_pick(&pick, world::dimension())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(vi) = veh {
+                        if let Some((item, vx, vy, vz)) = vehicle::break_vehicle(vi) {
+                            give_drop(vx, vy, vz, item, frame);
+                            sfx::break_block();
+                            vehicle_hit = true;
+                        }
+                    }
+                }
                 let dmg = melee_damage(&player); // on the charge before this swing
                                                  // Only a swing at a mob restarts the cooldown. Java also restarts
                                                  // it on a swing that finds nothing, but a press on a block beyond
@@ -4036,7 +4148,7 @@ fn main() {
                 }
 
                 // Mine: hold R2 to break the targeted block over time (by hardness).
-                if pick.hit && pad.is_held(button::R2) {
+                if pick.hit && pad.is_held(button::R2) && !vehicle_hit {
                     let tb = get_block_i32(pick.bx, pick.by, pick.bz);
                     let hard = block_hardness100(tb);
                     if hard >= 0 && pick.by != 0 && edit_blocked(pick.bx, pick.by, pick.bz) {
@@ -4559,10 +4671,11 @@ fn main() {
             let (_world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
-            unsafe { FullStack::run(|| render_plants(&cam)) };
+            unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
+            plant_adaptive_update(unsafe { PLANT_CROSS_N });
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
-            unsafe { FullStack::run(|| render_mobs(&cam, SIM_TICK)) };
+            unsafe { FullStack::run(|| render_mobs(&cam)) };
             telemetry::stage_end(ST_R_MOBS);
             // Spend streaming work only from the headroom left by the current world
             // pass. Heavy terrain gets no extra work this frame; moderate terrain
@@ -4693,6 +4806,7 @@ fn reset_session() {
         LIVE_STICK_CENTER = [128; 4];
         LIVE_STICK_CENTER_VALID = false;
     }
+    crate::vehicle::reset_session();
     demo_run::reset_session();
     save::set_world(newworld::DEFAULT_REGIONS);
     mode::reset();
@@ -4721,6 +4835,7 @@ fn reset_session() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_runtime_state() {
+    plant_adaptive_reset();
     legacy::reset();
     unsafe {
         WORLD_RAND = 0x2545_F491;
@@ -5261,6 +5376,7 @@ fn ui_brightness() {
     }
 }
 
+#[optimize(size)]
 fn load_shared_settings() {
     if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };
@@ -5619,6 +5735,7 @@ fn reset_game_state() {
     sleep::cancel();
     bow::reset();
     unsafe {
+        crate::vehicle::reset();
         STOCK.clear();
         STOCK.set_selected(0);
         let starter = [
@@ -5846,7 +5963,7 @@ static mut SAVING_SCREEN: bool = false;
 /// the pause menu until `save::pump` reports the outcome.
 #[optimize(size)]
 #[inline(never)]
-fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
+pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     if !unsafe { SAVING_SCREEN } {
         settle_gpu();
         loading::set_kind(loading::Kind::Save);
@@ -5863,6 +5980,12 @@ fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     draw_brightness_now();
     gpu::draw_sync();
     fb.swap();
+}
+
+/// Leave the memory-card screen after a world copy finishes.
+#[optimize(size)]
+pub(crate) fn clear_saving_screen() {
+    unsafe { SAVING_SCREEN = false };
 }
 
 /// Draw the front-end mark from flat pixel runs instead of textured quads.
@@ -6758,12 +6881,14 @@ static mut SIM_TICK: u32 = 0;
 psx_telemetry::receipts! {
 #[used]
 #[no_mangle]
-pub static mut VOXIDE_GATE_STATE: [u32; 22] = [
+pub static mut VOXIDE_GATE_STATE: [u32; 23] = [
     u32::from_le_bytes(*b"VOXG"),
     3,
-    88,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    92,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+static mut GATE_LAST_PICK_BY: i32 = -1;
+static mut GATE_DESCENTS: u32 = 0;
 
 /// What is under the crosshair, for the gate (once a frame).
 #[optimize(size)]
@@ -6775,6 +6900,14 @@ fn gate_probe(pick: &Pick) {
         } else {
             0
         };
+        let by = if pick.hit { pick.by } else { -1 };
+        if by >= 0 {
+            if GATE_LAST_PICK_BY >= 0 && by < GATE_LAST_PICK_BY {
+                GATE_DESCENTS += 1;
+            }
+            GATE_LAST_PICK_BY = by;
+        }
+        VOXIDE_GATE_STATE[22] = GATE_DESCENTS;
     }
 }
 
@@ -7535,6 +7668,19 @@ fn update_player(
     };
     let sneaking = sneak_held && !player.fly;
     player.sneaking = sneaking;
+    // Sneaking (Circle) leaves a boat or minecart, as in Java.
+    if crate::vehicle::riding() >= 0 && pad.pressed_since(previous, button::CIRCLE) {
+        crate::vehicle::dismount(player);
+        sfx::blip();
+    }
+    // Boats and minecarts: tick every vehicle each sim tick; a ridden one
+    // carries the player and skips normal walking/gravity.
+    crate::vehicle::tick(player, forward, strafe);
+    if crate::vehicle::riding() >= 0 {
+        player.sprint_latch = false;
+        player.sprinting = false;
+        return;
+    }
     // Sprint (Bedrock): press L3, or push the stick forward twice inside the
     // double-tap window. The latch drops the moment forward input stops, so a
     // sprint is one gesture and then just steering -- no held button fighting
@@ -8619,13 +8765,13 @@ fn mob_body_textured(_kind: u8) -> bool {
 }
 
 // Textured mob-head front faces (one per live mob; matches mob cap).
-static mut HEAD_QUADS: [[QuadTexturedMaterial; 8]; RENDER_ARENAS] =
-    [[EMPTY_QUAD; 8], [EMPTY_QUAD; 8]];
+static mut HEAD_QUADS: [[QuadTexturedMaterial; 16]; RENDER_ARENAS] =
+    [[EMPTY_QUAD; 16], [EMPTY_QUAD; 16]];
 static mut HEAD_N: usize = 0;
 
 // Textured mob-body faces (up to 4 visible faces x 8 mobs).
-static mut BODY_QUADS: [[QuadTexturedMaterial; 32]; RENDER_ARENAS] =
-    [[EMPTY_QUAD; 32], [EMPTY_QUAD; 32]];
+static mut BODY_QUADS: [[QuadTexturedMaterial; 24]; RENDER_ARENAS] =
+    [[EMPTY_QUAD; 24], [EMPTY_QUAD; 24]];
 static mut BODY_N: usize = 0;
 
 /// Textured box for a mob BODY: every visible face wears the shared T_HIDE
@@ -8633,6 +8779,7 @@ static mut BODY_N: usize = 0;
 /// palette's skin ramp), so bodies read as kind-coloured hide -- one tile,
 /// zero extra CLUTs.
 #[allow(clippy::too_many_arguments)]
+#[optimize(size)]
 fn emit_body_box(
     cam: &Camera,
     x0: i32,
@@ -8656,7 +8803,7 @@ fn emit_body_box(
             4 => cam.z > z1 - 8,
             _ => cam.z < z0 + 8,
         };
-        if facing && unsafe { BODY_N } < 32 {
+        if facing && unsafe { BODY_N } < 24 {
             let verts = match dir {
                 0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
                 1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
@@ -8703,9 +8850,16 @@ fn emit_body_box(
 
 /// emit_box, except the +Z (front) face wears the mob's FACE tile -- the face
 /// is what makes a Minecraft mob read as itself. Other five faces stay flat.
+/// Pack a 16x16 face-tile UV crop into one argument (keeps the render stack small).
+const fn uv4(u0: u8, v0: u8, u1: u8, v1: u8) -> u32 {
+    u0 as u32 | (v0 as u32) << 8 | (u1 as u32) << 16 | (v1 as u32) << 24
+}
+
 /// Head box with the textured face on an arbitrary side. `dir` is a face index
 /// (0 +X, 1 -X, 4 +Z, 5 -Z); the remaining five sides draw flat.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
 fn emit_head_box_dir(
     cam: &Camera,
     x0: i32,
@@ -8717,8 +8871,11 @@ fn emit_head_box_dir(
     base: (u8, u8, u8),
     tile: u8,
     dir: usize,
+    uv: u32,
     count: &mut usize,
 ) {
+    let (u0, v0) = (uv as u8, (uv >> 8) as u8);
+    let (u1, v1) = ((uv >> 16) as u8, (uv >> 24) as u8);
     // Only bother with the sticker when that side actually faces the camera.
     let facing = match dir {
         0 => cam.x > x1 - 8,
@@ -8726,7 +8883,7 @@ fn emit_head_box_dir(
         4 => cam.z > z1 - 8,
         _ => cam.z < z0 + 8,
     };
-    if facing && unsafe { HEAD_N } < 8 {
+    if facing && unsafe { HEAD_N } < 16 {
         let verts = match dir {
             0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
             1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
@@ -8750,7 +8907,7 @@ fn emit_head_box_dir(
                         (p[2].x, p[2].y),
                         (p[3].x, p[3].y),
                     ],
-                    [(0, 0), (16, 0), (0, 16), (16, 16)],
+                    [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
                     mat,
                 );
                 unsafe {
@@ -8801,6 +8958,7 @@ fn gait(walk: u8, amp: i32, antiphase: bool) -> i32 {
 /// CLUT space.
 const MOB_SHADOWS: bool = true; // A/B knob; false removes the shadow packets
 
+#[optimize(size)]
 fn render_mob_shadow(cam: &Camera, m: mob::MobView, hw: i32) {
     if !MOB_SHADOWS || mob::is_flyer(m.kind) {
         return;
@@ -8837,8 +8995,254 @@ fn render_mob_shadow(cam: &Camera, m: mob::MobView, hw: i32) {
     );
 }
 
+#[inline]
+fn facing_point(x: i32, z: i32, fx: i32, fz: i32, fwd: i32, side: i32) -> (i32, i32) {
+    (x + fx * fwd - fz * side, z + fz * fwd + fx * side)
+}
+
+/// Half extents along world X and Z of a box whose half extents are `hf`
+/// along the facing axis and `hs` across it. Facing is axis-aligned.
+#[inline]
+fn facing_span(fx: i32, fz: i32, hf: i32, hs: i32) -> (i32, i32) {
+    let ax = fx.abs();
+    let az = fz.abs();
+    (ax * hf + az * hs, az * hf + ax * hs)
+}
+
+#[inline]
+fn mob_accent(c: (u8, u8, u8), base: (u8, u8, u8), flash: bool) -> (u8, u8, u8) {
+    if flash {
+        base
+    } else {
+        c
+    }
+}
+
+/// One species-specific detail box, in 1/1024 units of the mob's half-width
+/// (`fwd`/`side`/`hf`/`hs`) and height (`y0`/`y1`). A nonzero `pct` shades
+/// the mob's base hide by that percentage; bit 7 marks a hide-textured part
+/// (the snout); otherwise `rgb` is an accent that falls back to the hit flash.
+#[derive(Copy, Clone)]
+struct MobPart {
+    fwd: i16,
+    side: i16,
+    hf: i16,
+    hs: i16,
+    y0: i16,
+    y1: i16,
+    rgb: (u8, u8, u8),
+    pct: u8,
+}
+
+/// Build a `MobPart` from readable thousandths of the mob's width/height.
+const fn mp_scale(v: i16) -> i16 {
+    (v as i32 * 1024 / 1000) as i16
+}
+
+const fn mp(
+    fwd: i16,
+    side: i16,
+    hf: i16,
+    hs: i16,
+    y0: i16,
+    y1: i16,
+    rgb: (u8, u8, u8),
+    pct: u8,
+) -> MobPart {
+    MobPart {
+        fwd: mp_scale(fwd),
+        side: mp_scale(side),
+        hf: mp_scale(hf),
+        hs: mp_scale(hs),
+        y0: mp_scale(y0),
+        y1: mp_scale(y1),
+        rgb,
+        pct,
+    }
+}
+
+const QUAD_SNOUT: MobPart = mp(3000, 0, 315, 315, 630, 770, (0, 0, 0), 0x80);
+const QUAD_PIG: [MobPart; 0] = [];
+const QUAD_COW: [MobPart; 2] = [
+    mp(2250, -581, 150, 131, 910, 1030, (224, 214, 190), 0),
+    mp(2250, 581, 150, 131, 910, 1030, (224, 214, 190), 0),
+];
+const QUAD_SHEEP: [MobPart; 1] = [
+    mp(0, 0, 1425, 950, 980, 1070, (236, 236, 230), 0),
+];
+const QUAD_WOLF: [MobPart; 4] = [
+    QUAD_SNOUT,
+    mp(2250, -413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(2250, 413, 187, 169, 1000, 1140, (0, 0, 0), 68),
+    mp(-1950, 0, 280, 280, 750, 1000, (0, 0, 0), 68),
+];
+const CHICKEN_PARTS: [MobPart; 4] = [
+    mp(0, -1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(0, 1175, 750, 175, 450, 650, (0, 0, 0), 86),
+    mp(1970, 0, 133, 133, 600, 780, (230, 180, 40), 0),
+    mp(1570, 0, 60, 60, 500, 620, (200, 40, 40), 0),
+];
+
+/// One flat-shaded box positioned in mob-facing coordinates: `fwd` forward of
+/// the mob's center, `side` across it, with half extents `hf`/`hs`. Lets every
+/// species model work in all four axis-aligned facings without rotations.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_box(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    emit_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, base, count);
+}
+
+/// A species body box in facing coordinates, textured with the kind's hide
+/// palette and falling back to flat `base` on hit/charge/fuse flashes.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_body(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    face: u8,
+    flash: bool,
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    if flash {
+        emit_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, base, count);
+    } else {
+        emit_body_box(cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz, face, count);
+    }
+}
+
+/// A kind's textured face box in facing coordinates.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_facing_head(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    fwd: i32,
+    side: i32,
+    hf: i32,
+    hs: i32,
+    y0: i32,
+    y1: i32,
+    base: (u8, u8, u8),
+    face: u8,
+    fdir: usize,
+    m: mob::MobView,
+    count: &mut usize,
+) {
+    let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+    let (hx, hz) = facing_span(fx, fz, hf, hs);
+    emit_face_box(
+        cam,
+        px - hx,
+        y0,
+        pz - hz,
+        px + hx,
+        y1,
+        pz + hz,
+        base,
+        face,
+        fdir,
+        m,
+        count,
+    );
+}
+
+/// Emit a table of species-detail boxes in one shared loop. `y_shift` moves
+/// the whole set (a sitting wolf's lower head/ears/tail).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_mob_parts(
+    cam: &Camera,
+    x: i32,
+    z: i32,
+    fx: i32,
+    fz: i32,
+    hw: i32,
+    h: i32,
+    y_shift: i32,
+    parts: &[MobPart],
+    base: (u8, u8, u8),
+    face: u8,
+    fdir: usize,
+    uv: u32,
+    flash: bool,
+    count: &mut usize,
+) {
+    let mut i = 0;
+    while i < parts.len() {
+        let p = parts[i];
+        let fwd = (p.fwd as i32 * hw + 512) >> 10;
+        let side = (p.side as i32 * hw + 512) >> 10;
+        let hf = (p.hf as i32 * hw + 512) >> 10;
+        let hs = (p.hs as i32 * hw + 512) >> 10;
+        let y0 = y_shift + ((p.y0 as i32 * h + 512) >> 10);
+        let y1 = y_shift + ((p.y1 as i32 * h + 512) >> 10);
+        if p.pct & 0x80 != 0 {
+            // The snout face shows the muzzle part of the species' face tile;
+            // its other sides are flat base colour like a head.
+            let (px, pz) = facing_point(x, z, fx, fz, fwd, side);
+            let (hx, hz) = facing_span(fx, fz, hf, hs);
+            emit_head_box_dir(
+                cam, px - hx, y0, pz - hz, px + hx, y1, pz + hz,
+                base, face, fdir, uv, count,
+            );
+        } else {
+            let col = if p.pct != 0 {
+                psx_math::color::scale_rgb(base, p.pct as i32, 100)
+            } else {
+                mob_accent(p.rgb, base, flash)
+            };
+            emit_facing_box(
+                cam, x, z, fx, fz, fwd, side, hf, hs, y0, y1, col, count,
+            );
+        }
+        i += 1;
+    }
+}
+
+#[inline(never)]
+#[optimize(size)]
 fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
-    let (hw, h) = mob::dims(m.kind);
+    let (mut hw, mut h) = mob::dims(m.kind);
+    if m.kind == mob::SAPPER && m.swell != 0 {
+        let g = (m.swell as i32 * hw) >> 10;
+        hw += g;
+        h += g * 2;
+    }
     if m.kind == mob::DRAGON {
         render_dragon(cam, m, hw, h, count);
         return;
@@ -8859,12 +9263,13 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
         mob_color(m.kind)
     };
     let legc = psx_math::color::scale_rgb(base, 72, 100);
+    let flash = m.priming || m.hurt || m.charged;
+    // Sapper, chicken, spider, flyers and quadrupeds have their own silhouettes
+    // below; these remain the upright humanoid template.
     let biped = m.kind == mob::ZOMBIE
         || m.kind == mob::SKELETON
-        || m.kind == mob::SAPPER
         || m.kind == mob::WRAITH
         || m.kind == mob::VILLAGER
-        || m.kind == mob::EMBER
         || m.kind == mob::CHARRED_SK;
     let (x, y, z) = (m.x, m.y, m.z);
     let face = mob_face_tile(m.kind);
@@ -8982,83 +9387,232 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
             m,
             count,
         );
+    } else if m.kind == mob::SAPPER {
+        // Creeper silhouette: four short corner legs, a tall trunk and a big
+        // head rather than the two-legged humanoid template. Its fuse swells
+        // the body and head up to 1.5x just before detonation.
+        let leg_h = h / 4;
+        let lw = hw / 3;
+        let f = hw - lw;
+        if legs {
+            let s1 = gait(m.walk, hw / 3, false);
+            let s2 = gait(m.walk, hw / 3, true);
+            let mut k = 0;
+            while k < 4 {
+                let front = if k < 2 { 1 } else { -1 };
+                let right = if k & 1 == 0 { 1 } else { -1 };
+                let sw2 = if (front > 0) == (right > 0) { s1 } else { s2 };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    front * f + sw2, right * f,
+                    lw, lw,
+                    y, y + leg_h,
+                    legc, count,
+                );
+                k += 1;
+            }
+        }
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 2 / 3;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hw, hw,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let hh = hw * 3 / 4;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            0, 0, hh, hh,
+            body_y1, y + h,
+            base, face, fdir, m, count,
+        );
+    } else if m.kind == mob::CHICKEN {
+        // Two legs, small body, side wings, beak and a red wattle.
+        let leg_h = h * 7 / 20;
+        let lw = hw / 4;
+        let leg_col = mob_accent((226, 190, 50), base, flash);
+        if legs {
+            let s = gait(m.walk, hw / 4, false);
+            let side = hw * 2 / 5;
+            let mut k = -1;
+            while k <= 1 {
+                let sw = if k < 0 { s } else { -s };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    sw, k * side, lw, lw,
+                    y, y + leg_h,
+                    leg_col, count,
+                );
+                k += 2;
+            }
+        }
+        let body_y0 = if legs { y + leg_h } else { y };
+        let body_y1 = y + h * 3 / 4;
+        let hf = hw + hw / 4;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hf, hw,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let hh = hw * 2 / 5;
+        let hy0 = body_y1 - h / 4;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hf + hh * 4 / 5, 0, hh, hh,
+            hy0, hy0 + h * 2 / 5,
+            base, face, fdir, m, count,
+        );
+        emit_mob_parts(
+            cam, x, z, fx, fz, hw, h, y,
+            &CHICKEN_PARTS, base, face, fdir, uv4(0, 0, 16, 16), flash, count,
+        );
+    } else if m.kind == mob::SPIDER {
+        // Two body segments and eight splayed legs.
+        let body_col = mob_accent((44, 36, 42), base, flash);
+        let leg_col = mob_accent((30, 26, 30), base, flash);
+        emit_facing_box(
+            cam, x, z, fx, fz,
+            -hw * 9 / 20, 0, hw * 13 / 20, hw * 11 / 20,
+            y + h / 6, y + h * 5 / 12,
+            body_col, count,
+        );
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hw * 2 / 5, 0, hw * 2 / 5, hw * 2 / 5,
+            y + h / 7, y + h / 3,
+            base, face, fdir, m, count,
+        );
+        if legs {
+            let mut k = 0;
+            while k < 4 {
+                let along = (k as i32 * 2 - 3) * hw / 6;
+                let reach = hw * 19 / 20 + if k == 1 || k == 2 { hw / 4 } else { 0 };
+                let inner = hw * 2 / 5;
+                let side_c = inner + reach / 2;
+                let half = reach / 2;
+                let mut s = -1;
+                while s <= 1 {
+                    emit_facing_box(
+                        cam, x, z, fx, fz,
+                        along, s * side_c, hw / 10, half,
+                        y + h / 8, y + h / 3,
+                        leg_col, count,
+                    );
+                    s += 2;
+                }
+                k += 1;
+            }
+        }
+    } else if mob::is_flyer(m.kind) {
+        // Hovering flyers bob and spread wings; the Wailer is much wider.
+        let bob = gait(m.walk, h / 12, false);
+        let body_y0 = y + h / 4 + bob;
+        let body_y1 = y + h * 3 / 4 + bob;
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, hw * 9 / 10, hw * 7 / 10,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        let wing = psx_math::color::scale_rgb(base, 78, 100);
+        let flare = if m.kind == mob::WAILER { 21 } else { 17 };
+        let inner = hw * 6 / 10;
+        let outer = hw * flare / 10;
+        let side_c = (inner + outer) / 2;
+        let half = (outer - inner) / 2;
+        let wing_y0 = y + h * 42 / 100 + bob;
+        let wing_y1 = y + h * 60 / 100 + bob;
+        let mut s = -1;
+        while s <= 1 {
+            emit_facing_box(
+                cam, x, z, fx, fz,
+                0, s * side_c, hw * 55 / 100, half,
+                wing_y0, wing_y1,
+                wing, count,
+            );
+            s += 2;
+        }
+        let hh = hw * 9 / 20;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            hw, 0, hh, hh,
+            y + h * 40 / 100 + bob,
+            y + h * 86 / 100 + bob,
+            base, face, fdir, m, count,
+        );
     } else {
+        // Quadruped (pig, cow, sheep, wolf): long low body, four trotting legs,
+        // head on the facing side, plus a species detail pass (snout, ears/tail,
+        // horns, wool cap, pig nose).
         let leg_h = h * 2 / 5;
         let lw = hw / 3;
-        let sx = hw - lw;
-        // Animal bodies are LONG and low in Java -- a pig is 16 deep against 10
-        // wide. Ours was a cube, which is most of why every quadruped read as a
-        // coloured box rather than an animal. Stretch along the facing axis.
-        let (long_x, long_z) = (hw + fx.abs() * hw / 2, hw + fz.abs() * hw / 2);
+        let body_hf = hw + hw / 2;
+        let body_hs = hw;
         let sitting = m.sit;
         if legs && !sitting {
-            // Diagonal pairs, as Java trots them.
             let s1 = gait(m.walk, hw / 2, false);
             let s2 = gait(m.walk, hw / 2, true);
-            let leg = |cx: i32, cz: i32, sw: i32, c: &mut usize| {
-                let (ax, az) = (fx * sw, fz * sw);
-                emit_box(
-                    cam,
-                    cx - lw + ax,
-                    y,
-                    cz - lw + az,
-                    cx + lw + ax,
-                    y + leg_h,
-                    cz + lw + az,
-                    legc,
-                    c,
+            let f = body_hf - lw;
+            let sd = hw - lw;
+            let mut k = 0;
+            while k < 4 {
+                let front = if k < 2 { 1 } else { -1 };
+                let right = if k & 1 == 0 { 1 } else { -1 };
+                let sw = if (front > 0) == (right > 0) { s1 } else { s2 };
+                emit_facing_box(
+                    cam, x, z, fx, fz,
+                    front * f + sw, right * sd,
+                    lw, lw,
+                    y, y + leg_h,
+                    legc, count,
                 );
-            };
-            leg(x - sx, z - long_z + lw, s1, count);
-            leg(x + sx, z - long_z + lw, s2, count);
-            leg(x - sx, z + long_z - lw, s2, count);
-            leg(x + sx, z + long_z - lw, s1, count);
+                k += 1;
+            }
         }
         let body_y0 = if legs && !sitting { y + leg_h } else { y };
-        // Head no longer as tall as the whole body, and placed on the FACING
-        // side rather than hard-coded to +Z. A sitting wolf is a low loaf.
         let body_y1 = if sitting { y + h * 3 / 4 } else { y + h };
-        if m.hurt || !mob_body_textured(m.kind) {
-            emit_box(
-                cam,
-                x - long_x,
-                body_y0,
-                z - long_z,
-                x + long_x,
-                body_y1,
-                z + long_z,
-                base,
-                count,
-            );
-        } else {
-            emit_body_box(
-                cam,
-                x - long_x,
-                body_y0,
-                z - long_z,
-                x + long_x,
-                body_y1,
-                z + long_z,
-                face,
-                count,
+        emit_facing_body(
+            cam, x, z, fx, fz,
+            0, 0, body_hf, body_hs,
+            body_y0, body_y1,
+            base, face, flash, count,
+        );
+        if sitting {
+            // A sitting wolf's tail lies flat behind its loaf body.
+            emit_facing_box(
+                cam, x, z, fx, fz,
+                -(body_hf + hw * 3 / 5), 0, hw * 3 / 10, hw * 3 / 10,
+                y, y + hw * 2 / 5,
+                base, count,
             );
         }
         let hh = hw * 3 / 4;
         let hy0 = body_y1 - h * 2 / 5;
-        let (hx, hz) = (fx * (long_x + hh), fz * (long_z + hh));
-        emit_face_box(
-            cam,
-            x + hx - hh,
-            hy0,
-            z + hz - hh,
-            x + hx + hh,
-            hy0 + h * 2 / 5,
-            z + hz + hh,
-            base,
-            face,
-            fdir,
-            m,
-            count,
+        let hy1 = hy0 + h * 2 / 5;
+        let head_fwd = body_hf + hh;
+        emit_facing_head(
+            cam, x, z, fx, fz,
+            head_fwd, 0, hh, hh,
+            hy0, hy1,
+            base, face, fdir, m, count,
+        );
+        let parts: &[MobPart] = match m.kind {
+            mob::COW => &QUAD_COW,
+            mob::SHEEP => &QUAD_SHEEP,
+            mob::WOLF => &QUAD_WOLF,
+            _ => &QUAD_PIG,
+        };
+        let uv = match m.kind {
+            mob::COW => uv4(3, 9, 13, 16),
+            mob::WOLF => uv4(5, 9, 11, 15),
+            _ => uv4(4, 8, 12, 14),
+        };
+        emit_mob_parts(
+            cam, x, z, fx, fz, hw, h,
+            y - if sitting { h / 4 } else { 0 },
+            parts, base, face, fdir, uv, flash, count,
         );
     }
 }
@@ -9066,6 +9620,7 @@ fn render_mob(cam: &Camera, m: mob::MobView, count: &mut usize) {
 /// Head box whose textured face goes on the side the mob is FACING, instead of
 /// always on +Z. Walking behind a pig used to show an anonymous pink box.
 #[allow(clippy::too_many_arguments)]
+#[optimize(size)]
 fn emit_face_box(
     cam: &Camera,
     x0: i32,
@@ -9084,12 +9639,13 @@ fn emit_face_box(
         emit_box(cam, x0, y0, z0, x1, y1, z1, base, count);
         return;
     }
-    emit_head_box_dir(cam, x0, y0, z0, x1, y1, z1, base, tile, dir, count);
+    emit_head_box_dir(cam, x0, y0, z0, x1, y1, z1, base, tile, dir, uv4(0, 0, 16, 16), count);
 }
 
 /// An arrow in flight: a shaft along its velocity with a grey head, a thin
 /// strip on the screen between where its tail and its tip project.
 #[inline(never)]
+#[optimize(size)]
 fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut usize) {
     let (vx, vy, vz) = (v.0 >> 8, v.1 >> 8, v.2 >> 8);
     let len = psx_math::int32::isqrt_i32(vx * vx + vy * vy + vz * vz).max(1);
@@ -9151,7 +9707,8 @@ fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut
 
 /// Render all live mobs as cuboid models into the OT./// Render all live mobs as cuboid models into the OT.
 #[inline(never)]
-fn render_mobs(cam: &Camera, tick: u32) {
+#[optimize(size)]
+fn render_mobs(cam: &Camera) {
     let mut count = 0usize;
     // The world pass leaves the GTE translation on its last CHUNK's origin;
     // mob/particle/pick projection is camera-relative and needs TR = 0.
@@ -9160,21 +9717,39 @@ fn render_mobs(cam: &Camera, tick: u32) {
         HEAD_N = 0;
         BODY_N = 0;
     }
-    let mut i = 0;
-    while i < mob::CAP {
-        let m = mob::get(i);
-        if m.alive {
-            let dx = (m.x - cam.x).abs();
-            let dz = (m.z - cam.z).abs();
-            if dx + dz <= FAR_Z + 4 * BLOCK
-                && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
-            {
-                render_mob(cam, m, &mut count);
+    // The lab discs never test mob rendering, and their unprofiled layout
+    // gives render_mob a deeper scratchpad stack than the 1 KiB region.
+    #[cfg(not(any(
+        feature = "block-lab",
+        feature = "music-lab",
+        feature = "save-lab",
+        feature = "torch-lab"
+    )))]
+    {
+        let mut i = 0;
+        while i < mob::CAP {
+            let m = mob::get(i);
+            if m.alive {
+                let dx = (m.x - cam.x).abs();
+                let dz = (m.z - cam.z).abs();
+                if dx + dz <= FAR_Z + 4 * BLOCK
+                    && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
+                {
+                    render_mob(cam, m, &mut count);
+                }
             }
+            i += 1;
         }
-        i += 1;
     }
-    // Arrows as small dark boxes.
+    render_arrows(cam, &mut count);
+    crate::vehicle::render(cam, &mut count);
+    tnt::render(cam, &mut count);
+}
+
+/// Arrows as small dark boxes.
+#[inline(never)]
+#[optimize(size)]
+fn render_arrows(cam: &Camera, count: &mut usize) {
     let mut j = 0;
     while j < mob::arrow_cap() {
         let (alive, ax, ay, az) = mob::arrow_view(j);
@@ -9182,13 +9757,11 @@ fn render_mobs(cam: &Camera, tick: u32) {
             let dx = (ax - cam.x).abs();
             let dz = (az - cam.z).abs();
             if dx + dz <= FAR_Z + 4 * BLOCK {
-                emit_arrow(cam, (ax, ay, az), mob::arrow_vel(j), &mut count);
+                emit_arrow(cam, (ax, ay, az), mob::arrow_vel(j), count);
             }
         }
         j += 1;
     }
-    render_drops(cam, tick, &mut count);
-    tnt::render(cam, &mut count);
 }
 
 // ---- Cross-sprite plants: wheat + saplings as X-billboards ----
@@ -9199,11 +9772,69 @@ const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
 const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
 /// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 192 for cross plants, enough for a full dense crop field in view.
+/// 192 for cross plants.
 const SHAPE_RESERVE: usize = 64;
+/// Cross-sprite plants get their own 192-quad budget; the other 64 stay
+/// available for shaped blocks and drops even when they were emitted first.
+const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
+/// Adaptive cross-sprite distance: when the cross-plant quads get near their
+/// budget (shaped blocks and drops do not count), shrink the far plant radius
+/// quickly; only grow it back after staying well under the budget for a while,
+/// so distance changes do not flicker while walking through a dense field. The
+/// scale is a Q8 factor of the linear far radius (256 = full PLANT_SPRITE_FAR).
+const PLANT_SCALE_MAX: u16 = 256;
+const PLANT_SCALE_MIN: u16 = 64;
+const PLANT_HIGH_WATER: usize = 188; // ~98% of the 192 cross-plant budget
+const PLANT_LOW_WATER: usize = 120; // ~62% -- a wide hysteresis band
+const PLANT_RELAX_FRAMES: u16 = 60; // grow one step only after ~2 s below low
+static mut PLANT_SCALE: u16 = PLANT_SCALE_MAX;
+static mut PLANT_RELAX: u16 = 0;
+static mut PLANT_CROSS_N: usize = 0;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
 static mut PLANT_N: usize = 0;
+
+#[inline(always)]
+fn plant_scaled_far(base_far: i32, scale_q8: u16) -> i32 {
+    (base_far * scale_q8 as i32) >> 8
+}
+
+/// Update the adaptive cross-plant distance after a frame. Kept out of line so
+/// the hot plant-render frame keeps its old scratchpad stack and code size.
+#[inline(never)]
+#[optimize(size)]
+fn plant_adaptive_update(used: usize) {
+    unsafe {
+        if used >= PLANT_HIGH_WATER {
+            PLANT_RELAX = 0;
+            let next = (PLANT_SCALE as i32 * 7 / 8).max(PLANT_SCALE_MIN as i32);
+            PLANT_SCALE = next as u16;
+        } else if used < PLANT_LOW_WATER {
+            if PLANT_SCALE < PLANT_SCALE_MAX {
+                if PLANT_RELAX >= PLANT_RELAX_FRAMES {
+                    PLANT_SCALE = (PLANT_SCALE + 16).min(PLANT_SCALE_MAX);
+                    PLANT_RELAX = 0;
+                } else {
+                    PLANT_RELAX += 1;
+                }
+            } else {
+                PLANT_RELAX = 0;
+            }
+        } else {
+            PLANT_RELAX = 0;
+        }
+        world::PLANT_SPRITE_FAR_LIMIT = plant_scaled_far(PLANT_SPRITE_FAR, PLANT_SCALE);
+    }
+}
+
+fn plant_adaptive_reset() {
+    unsafe {
+        PLANT_SCALE = PLANT_SCALE_MAX;
+        PLANT_RELAX = 0;
+        PLANT_CROSS_N = 0;
+        world::PLANT_SPRITE_FAR_LIMIT = PLANT_SPRITE_FAR;
+    }
+}
 
 fn plant_tile(blk: u8) -> u8 {
     match blk {
@@ -9225,14 +9856,16 @@ fn plant_tile(blk: u8) -> u8 {
 /// pass (so it resets TR = 0) and before OT.submit, so terrain occludes plants.
 #[inline(never)]
 #[optimize(speed)]
-fn render_plants(cam: &Camera) {
+fn render_plants(cam: &Camera, tick: u32) {
     if !CROSS_PLANTS {
         return;
     }
     scene::load_translation(Vec3I32::new(0, 0, 0)); // camera-relative, like mobs
     unsafe { PLANT_N = 0 };
+    render_drops(cam, tick);
     let bt = unsafe { BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
+    let mut cross_n = 0usize;
     world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
         let cdx = wx + BLOCK / 2 - cam.x;
         let cdz = wz + BLOCK / 2 - cam.z;
@@ -9274,7 +9907,7 @@ fn render_plants(cam: &Camera) {
         // shaving the already-tiny distant half of each cross.
         let near_enough = plant_d2 < PLANT_SINGLE_D2;
         let ncross = if near_enough { 2 } else { 1 };
-        if unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS - SHAPE_RESERVE {
+        if cross_n + 2 > CROSS_PLANT_QUADS || unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS {
             return;
         }
         // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
@@ -9343,10 +9976,12 @@ fn render_plants(cam: &Camera) {
                     );
                     PLANT_N = n + 1;
                 }
+                cross_n += 1;
             }
             c += 1;
         }
     });
+    unsafe { PLANT_CROSS_N = cross_n };
 }
 
 /// Where the sheet's two faces sit across the frame's cell, in world units.
@@ -9502,6 +10137,7 @@ fn sheet_at(x: i32, y: i32, z: i32, blk: u8) -> bool {
 ///
 /// Out of line, like `sheet_at`, to keep emit_portal small.
 #[inline(never)]
+#[optimize(size)]
 fn portal_piece(
     cam: &Camera,
     along_x: bool,
@@ -10073,6 +10709,7 @@ pub(crate) fn spawn_stack_drop(
 
 /// Spawn a whole stack as a dropped item entity in front of the player. Used
 /// by inventory/container screens when CIRCLE is pressed with a carried stack.
+#[optimize(size)]
 pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, seed: u32) -> bool {
     let sy = sincos::sin_q12(player.yaw) as i32;
     let cy = sincos::cos_q12(player.yaw) as i32;
@@ -10093,6 +10730,7 @@ pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, see
 
 /// Drop overflow from a full player inventory on the ground at the player's
 /// current position (split into normal max-size stacks).
+#[optimize(size)]
 pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
     let item = normalize_item(item);
     if item == AIR || !inventory::is_valid_item(item) || n == 0 {
@@ -10313,7 +10951,7 @@ fn tick_drops(player: &Player) {
                     let left = inv_give_drop(item, n, dur);
                     if left == 0 {
                         DROP_FLY[i] = DROP_FLY_FRAMES;
-                        sfx::blip();
+                        sfx::pickup();
                     } else {
                         DROP_N[i] = left;
                     }
@@ -10324,21 +10962,95 @@ fn tick_drops(player: &Player) {
     }
 }
 
-/// Drops as small boxes in the world pass, the same way arrows are drawn, so
-/// they sort against terrain instead of floating over it. Vanilla bobs them;
-/// a 4-step triangle wave off the frame counter is enough to read as alive.
-fn render_drops(cam: &Camera, tick: u32, count: &mut usize) {
+/// Draw one dropped stack as a camera-facing item sprite in the shared plant
+/// quad pool (drops render before plants, so they can never be starved by a
+/// meadow). Icons carry the same tile, wool CLUT and tool/armour tint as the
+/// inventory, lit by the current sky colour.
+#[inline(never)]
+#[optimize(size)]
+fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i: usize) {
+    let (cdx, cdz) = (x - cam.x, z - cam.z);
+    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+        return;
+    }
+    let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
+    let bob = if phase < 4 { phase } else { 7 - phase };
+    let yb = y + bob;
+    let half = 8i32;
+    let spin = sincos::cos_q12(((tick.wrapping_mul(45).wrapping_add(i as u32 * 700)) & 0x0FFF) as u16);
+    if spin > -128 && spin < 128 {
+        return;
+    }
+    let hx = (half * spin) >> 12;
+    let rx = (cam.cy * hx) >> 12;
+    let rz = (-cam.sy * hx) >> 12;
+    let verts = [
+        (x - rx, yb + half * 2, z - rz),
+        (x + rx, yb + half * 2, z + rz),
+        (x - rx, yb, z - rz),
+        (x + rx, yb, z + rz),
+    ];
+    let Some(p) = project_quad_gte(cam, &verts) else {
+        return;
+    };
+    let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
+    if depth <= NEAR_Z || depth >= FAR_Z || quad_exploded(&p) {
+        return;
+    }
+    let mat_id = icon_material(item);
+    let tile = tex::material_tile(mat_id);
+    let (tux, tuy) = tex::tile_uv(tile);
+    let light = face_tint(2);
+    let mut tint = light;
+    let colour = if let Some((_, tier)) = inventory::tool_item_info(item) {
+        Some(tool_tint(tier))
+    } else {
+        armor_piece(item).map(|(t, _)| armor_tint(t))
+    };
+    if let Some(c) = colour {
+        let m = |base: u8, l: u8| (base as u16 * l as u16 / 128).min(255) as u8;
+        tint = (m(c.0, light.0), m(c.1, light.1), m(c.2, light.2));
+    }
+    let mat = {
+        let bt = unsafe { BLOCK_TEX };
+        TextureMaterial::opaque(bt.clut[mat_id as usize], bt.tpage, tint)
+            .with_texture_window(TextureWindow::power_of_two_tile(tux, tuy, 16, 16))
+    };
+    let packet = QuadTexturedMaterial::with_material(
+        [
+            (p[0].x, p[0].y),
+            (p[1].x, p[1].y),
+            (p[2].x, p[2].y),
+            (p[3].x, p[3].y),
+        ],
+        [(0, 0), (16, 0), (0, 16), (16, 16)],
+        mat,
+    );
+    unsafe {
+        let n = PLANT_N;
+        PLANT_QUADS[RENDER_ARENA][n] = packet;
+        OT[RENDER_ARENA].insert(
+            depth_slot(depth),
+            &mut PLANT_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
+            QuadTexturedMaterial::WORDS,
+        );
+        PLANT_N = n + 1;
+    }
+}
+
+/// Dropped item sprites, sorted into the world with the plants they share
+/// their quad pool with. Vanilla bobs them; a 4-step triangle wave off the
+/// frame counter is enough to read as alive.
+#[inline(never)]
+#[optimize(size)]
+fn render_drops(cam: &Camera, tick: u32) {
     let mut i = 0usize;
     while i < MAX_DROPS {
         let item = unsafe { DROP_ITEM[i] };
         if item != AIR {
             let (x, y, z) = unsafe { (DROP_X[i] >> 2, DROP_Y[i] >> 2, DROP_Z[i] >> 2) };
             if (x - cam.x).abs() + (z - cam.z).abs() <= FAR_Z + 4 * BLOCK {
-                let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
-                let bob = if phase < 4 { phase } else { 7 - phase };
-                let yb = y + bob;
-                let c = block_particle_color(item);
-                emit_box(cam, x - 6, yb, z - 6, x + 6, yb + 12, z + 6, c, count);
+                emit_drop_sprite(cam, item, x, y, z, tick, i);
             }
         }
         i += 1;
@@ -12705,7 +13417,7 @@ fn trace_pick(cam: &Camera, fluids: bool, portals: bool) -> Pick {
             // panel or a torch lets the ray go on to what is behind.
             let mut dist = t_in >> T_FRAC;
             let mut hit = true;
-            if is_small_block(b) {
+            if is_small_block(b) && kind_of(b) != RAIL {
                 match shape::ray_hit(b, cell[0], cell[1], cell[2], pos, dir, PICK_RANGE) {
                     Some(t) => dist = t,
                     None => hit = false,
@@ -12784,6 +13496,8 @@ fn draw_break_overlay(cam: &Camera, pick: Pick, progress: u32, den: u32) {
 /// One face of the destroy-stage overlay, lifted a unit off the surface so it
 /// does not z-fight the block.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
 fn draw_break_face(
     cam: &Camera,
     dir: usize,
@@ -12981,6 +13695,9 @@ fn icon_tile(item: u8) -> u8 {
         COOKED_MEAT => tex::T_I_STEAK,
         BREAD => tex::T_I_BREAD,
         RAW_FISH => tex::T_I_RAW_MEAT,
+        BOAT => tex::T_I_BOAT,
+        MINECART => tex::T_I_MINECART,
+        RAIL => tex::T_I_RAIL,
         SEEDS => tex::T_I_SEEDS,
         BOW => tex::T_I_BOW,
         BUCKET => tex::T_I_BUCKET,
@@ -13989,6 +14706,7 @@ fn draw_rain(tick: u32, cam: &Camera, rain: i32) {
 /// about a quarter of its speed and swaying side to side, as Java's snow
 /// falls slower and wanders.
 #[inline(never)]
+#[optimize(size)]
 fn draw_snow(tick: u32, cam: &Camera, rain: i32) {
     let lean = (cam.sy * 3) >> 12;
     let n = (190 * rain / 255).clamp(0, 190) as u32;
@@ -14169,6 +14887,8 @@ fn pick_block_action(block: u8, player: &mut Player) {
 /// "use" button doesn't also place a block through it). Java interacts with
 /// the targeted entity only; this used to take any wolf or villager within
 /// three blocks, behind you included, before the chest or bed you aimed at.
+#[inline(never)]
+#[optimize(size)]
 fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
@@ -14226,6 +14946,7 @@ static mut HUD_NAME_LAST: u8 = 0xFF;
 /// silhouette is the only thing that makes it read as a dragon rather than a
 /// large cow.
 #[inline(never)]
+#[optimize(size)]
 fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usize) {
     let (x, y, z) = (m.x, m.y, m.z);
     let body = (34, 26, 44);
@@ -14277,14 +14998,17 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
         dark,
         count,
     );
-    // Wings, swept out to the sides.
+    // Wings, swept out to the sides and beating with the gait phase.
+    let flap = gait(m.walk, h / 8, false);
+    let wy0 = y + h / 2 + flap;
+    let wy1 = y + h * 2 / 3 + flap;
     emit_box(
         cam,
         x - hw * 2,
-        y + h / 2,
+        wy0,
         z - hw / 2,
         x - hw / 2,
-        y + h * 2 / 3,
+        wy1,
         z + hw / 2,
         wing,
         count,
@@ -14292,10 +15016,10 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
     emit_box(
         cam,
         x + hw / 2,
-        y + h / 2,
+        wy0,
         z - hw / 2,
         x + hw * 2,
-        y + h * 2 / 3,
+        wy1,
         z + hw / 2,
         wing,
         count,
@@ -14328,6 +15052,7 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
 /// Boss bar across the top, Java-style, whenever the dragon is alive. It is the
 /// only feedback that a 200 hp fight is going anywhere.
 #[inline(never)]
+#[optimize(size)]
 fn draw_boss_bar(font: &FontAtlas) {
     let (hp, max) = match mob::dragon_status() {
         Some(v) => v,
@@ -14553,7 +15278,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
-        LADDER | CACTUS | CINDERSTONE => 40,
+        LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
         ENCHANT | OBSIDIAN => 120_000,
         WIRE | TORCH | RSTORCH | TNT | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
@@ -14949,7 +15674,9 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         LAVA_BUCKET => tex::T_LAVA,
         PLANK => tex::T_PLANK,       // horizontal boards
         WOOL | ORANGE_WOOL..=BLACK_WOOL => tex::T_WOOL, // wool tile; color comes from CLUT
-        LADDER => tex::T_LADDER,     // rails + rungs
+        LADDER | RAIL => tex::T_LADDER, // rails + rungs
+        BOAT => tex::T_PLANK,
+        MINECART => tex::T_IRON,
         COBBLE => tex::T_COBBLE,     // mortar-grid cobblestone
         ENCHANT => tex::T_DIAMOND,   // mystical blue (reuses the diamond tile)
         FLOWER_R => tex::T_FLOWER_R, // cross-sprite tiles (only reached if selected)
@@ -15358,6 +16085,9 @@ fn block_name(block: u8) -> &'static str {
         RAW_MEAT => "RAW MEAT",
         COOKED_MEAT => "STEAK",
         RAW_FISH => "RAW FISH",
+        BOAT => "BOAT",
+        MINECART => "CART",
+        RAIL => "RAIL",
         GUNPOWDER => "POWDER",
         DOOR_C => "DOOR",
         RSTORCH => "RSTORCH",
@@ -15482,7 +16212,7 @@ fn inv_give(item: u8, n: u16) {
     while left > 0 {
         let take = if left > max { max } else { left } as u8;
         let stack = inventory::ItemStack::new(item, take);
-        let rem = unsafe { STOCK.add_stack(stack) };
+        let rem = unsafe { STOCK.add_stack_with_offhand(stack) };
         let placed = take as u16 - rem.count as u16;
         left -= placed;
         if !rem.is_empty() || placed == 0 {
@@ -15517,7 +16247,7 @@ fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
         } else {
             inventory::ItemStack::new(item, take)
         };
-        let rem = unsafe { STOCK.add_stack(st) };
+        let rem = unsafe { STOCK.add_stack_with_offhand(st) };
         let placed = take as u16 - rem.count as u16;
         left -= placed;
         if placed == 0 || !rem.is_empty() {
@@ -15714,6 +16444,7 @@ fn furn_find(x: i32, y: i32, z: i32) -> Option<usize> {
     furn_find_in(x, y, z, world::dimension())
 }
 
+#[optimize(size)]
 fn furn_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
     let mut i = 0;
     while i < MAX_FURNACES {
@@ -15728,6 +16459,7 @@ fn furn_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
     None
 }
 
+#[optimize(size)]
 fn furn_register(x: i32, y: i32, z: i32) {
     furn_register_in(x, y, z, world::dimension());
 }
@@ -15759,6 +16491,7 @@ fn furn_register_in(x: i32, y: i32, z: i32, d: u8) {
 }
 
 /// Remove a furnace, spilling its slots back into the player inventory.
+#[optimize(size)]
 fn furn_remove(x: i32, y: i32, z: i32) {
     if let Some(i) = furn_find(x, y, z) {
         unsafe {
@@ -15841,7 +16574,7 @@ fn block_hardness100(block: u8) -> i32 {
         | TALL_GRASS | FIRE | SUGAR_CANE | TNT | EMBER_CAP => 0,
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
-        LADDER | CACTUS | CINDERSTONE => 40,
+        LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         LEVER => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,

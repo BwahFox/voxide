@@ -1,9 +1,10 @@
 # Demo system — recording and attract playback (PS1)
 
-Status: implemented in 0.9.0 on `exp/demo-system-0.9.0`. The format, guards,
-card writes, pruning, CD attract path and host builder below are live; VOXS v24
-and the memory-card layout are unchanged and no new large static buffer is
-used.
+Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.0 attract pack
+refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1 (DEMO7 Greenvale
+remains the v24/layout 0 legacy recording). The format, guards, card writes,
+pruning, CD attract path and host builder below are live; no new large static
+buffer is used.
 
 Implementation notes (0.9.0):
 
@@ -64,9 +65,10 @@ Implementation notes (0.9.0):
   (`0..99`, old demos byte 0 = historical 0.9.0 tables). `game/src/layoutfile.rs`
   defines fixed 2672-byte `LAYOUT<n>.DAT` files holding the creative inventory
   tabs and item order (+ tab tiles/names), furnace list, and crafting recipe
-  definitions/order/tabs/labels; `assets/layouts/LAYOUT0.txt` is the source
-  for `LAYOUT0.DAT` (packed by `make pack`), and `convert-layout` + `make
-  layout-check` generate/verify them. `game/src/layout.rs` compiles the current
+  definitions/order/tabs/labels; `assets/layouts/LAYOUT<n>.txt` is the source
+  for `LAYOUT<n>.DAT` (packed by `make pack`), and `convert-layout` + `make
+  layout-check` generate/verify them. Revision 0 stays frozen for old demos;
+  revision 1 is the current tables with boats, minecarts and rails. `game/src/layout.rs` compiles the current
   revision into the image for normal gameplay and new recordings; on playback
   it requires the game disc and loads only the demo's named revision from
   `LAYOUT<n>.DAT` into the idle `save::JOB` scratch (no extra large buffer),
@@ -81,14 +83,15 @@ Implementation notes (0.9.0):
   that timer for its remaining duration, and raising the volume while it is
   pending starts a real title piece. World volume-0 scheduling still uses the
   normal game delay immediately.
-- The release build uses `opt-level = 2`; the shipping PGO link has 13,992 B
-  free RAM (see `LIMITS.md`).
+- The release build uses `opt-level = 2`; the shipping PGO link has 17,416 B
+  free RAM and 7,336 B boot-overlay headroom in 1.0.0 (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
   `reset_runtime_state` (main.rs) plus the module resets give recording start
   and playback one cold state: world/weather/fire/mob/TNT RNG seeds, weather
   lightning sub-step and rain probe, particle/drop/XP/tutorial/crafting/menu
-  transients, blast run counters and redstone/bow state are reset identically.
+  transients, blast run counters, redstone/bow state and the adaptive plant
+  draw-distance scale/relax timer are reset identically.
   During recording and playback `slack` uses a fixed deterministic work budget
   per frame instead of wall-clock spare time (so TNT detonation, blasts and
   fire advance on the same frame in both passes), and chunk streaming uses a
@@ -393,7 +396,7 @@ The input header checksum covers the final compact header + input + sim + audio
 Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
 the event stream, reserved bytes 37..39) is not read by the game; use
 `demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
-v2. The converter uses deadzone 60 for both sticks, the game defaults (v23/v24 demo snapshots also replay through `legacy.rs` with the old count inventory and inventory-screen rules);
+v2. The converter uses deadzone 60 for both sticks, the game defaults (v24 demo snapshots still replay through `legacy.rs` with the old count inventory and inventory-screen rules; v26 reads v25/v24 snapshots, so older v23 snapshots need a build that reads v23);
 `--move-dz`/`--look-dz` override them for a recording made with other settings,
 and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
 converted replay matches the v1 recording's integer gameplay input exactly.

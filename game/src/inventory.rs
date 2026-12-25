@@ -27,7 +27,7 @@ pub const CHEST_SLOTS: usize = 27;
 pub const LEGACY_KINDS: usize = 128;
 
 /// First free item id above the current block-state palette (`EXT0 128 +
-/// EXT_USED 89 = 217`). Keep this in sync with `bstate`; `main.rs` has a
+/// old ext ids ended at 216; 1.1 rail states are 233..237`). Keep this in sync with `bstate`; `main.rs` has a
 /// compile-time check.
 pub const TOOL_ITEM_BASE: u8 = 217;
 pub const TOOL_ITEM_COUNT: u8 = 16;
@@ -50,6 +50,8 @@ pub const ARMOR_DUR: [[u16; 4]; 2] = [[165, 240, 225, 195], [363, 528, 495, 429]
 
 const BOW: u8 = 30;
 const FISHING_ROD: u8 = 39;
+const BOAT: u8 = 123;
+const MINECART: u8 = 124;
 const FLINT_STEEL: u8 = 76;
 const POTION_AWKARD: u8 = 79;
 const POTION_FIRE: u8 = 83;
@@ -123,7 +125,12 @@ pub const fn item_max_stack(item: u8) -> u8 {
     if item == AIR || !is_valid_item(item) {
         return 0;
     }
-    if is_tool_item(item) || is_armor_item(item) || item_is_durable(item) {
+    if is_tool_item(item)
+        || is_armor_item(item)
+        || item_is_durable(item)
+        || item == BOAT
+        || item == MINECART
+    {
         return 1;
     }
     if item >= POTION_AWKARD && item <= POTION_FIRE {
@@ -844,6 +851,23 @@ impl SlotInventory {
         add_stack_to_slots(&mut self.slots, stack)
     }
 
+    /// Like [`add_stack`](Self::add_stack), but first tops up an existing
+    /// matching non-empty off-hand stack if it has room. An empty off-hand is
+    /// left alone, so pickups never fill it automatically.
+    pub fn add_stack_with_offhand(&mut self, mut stack: ItemStack) -> ItemStack {
+        if stack.is_empty() {
+            return ItemStack::EMPTY;
+        }
+        if self.offhand.matches(&stack) && self.offhand.count < self.offhand.max_stack() {
+            let left = self.offhand.add_count(stack.count as u16) as u8;
+            stack.count = left;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        self.add_stack(stack)
+    }
+
     /// Number of `item` across the 36 main/hotbar slots (not armor/off-hand).
     pub fn count_item(&self, item: u8) -> u16 {
         count_item_in_slots(&self.slots, item)
@@ -1005,6 +1029,25 @@ mod tests {
         assert_eq!(inv.offhand.count, 12);
         inv.armor[0] = ItemStack::new(ARMOR0, 1);
         assert_eq!(inv.armor[0].durability, ARMOR_DUR[0][0]);
+    }
+
+    #[test]
+    fn pickups_top_up_a_matching_offhand_stack_only() {
+        let mut inv = SlotInventory::new();
+        inv.offhand = ItemStack::new(5, 58);
+        let left = inv.add_stack_with_offhand(ItemStack::new(5, 10));
+        assert!(left.is_empty());
+        assert_eq!(inv.offhand.count, 64);
+        assert_eq!(inv.count_item(5), 4, "overflow goes to main storage");
+        // A full offhand falls through to normal storage.
+        let left = inv.add_stack_with_offhand(ItemStack::new(5, 3));
+        assert!(left.is_empty());
+        assert_eq!(inv.count_item(5), 7);
+        // An empty offhand is not filled by pickups.
+        let mut empty = SlotInventory::new();
+        assert!(empty.add_stack_with_offhand(ItemStack::new(5, 8)).is_empty());
+        assert!(empty.offhand.is_empty());
+        assert_eq!(empty.count_item(5), 8);
     }
 
     #[test]

@@ -138,6 +138,7 @@ pub fn reload<F: FnMut(usize, usize)>(dim: u8, extra: i32, bx: i32, bz: i32, mut
 
 /// Reset every chunk/pool/stream static so `init` can regenerate a fresh world
 /// with `extra` mixed into the seed (the "NEW WORLD" path).
+#[optimize(size)]
 pub fn prepare_new_world(extra: i32) {
     fluid_reset();
     unsafe {
@@ -2740,6 +2741,7 @@ fn blast_res_table() {
 /// a column run walk each (529 of them in all, the ones inside the blast's
 /// reach: no ray goes farther, so the rest are never read).
 #[inline(never)]
+#[optimize(size)]
 fn blast_snapshot(job: &BlastJob, count: usize) {
     unsafe {
         let r = crate::blast::REACH_CELLS;
@@ -4243,6 +4245,7 @@ fn init_block_class() {
 /// along the normal can be seen through (the same 64-bit AND the per-plane
 /// test did). Sets Y_ANY and the key.
 #[inline(never)]
+#[optimize(size)]
 fn build_y_cols(dir: usize) {
     unsafe {
         // In place: a 2 KB temporary would not fit the scratchpad stack.
@@ -4816,6 +4819,7 @@ fn rebuild_plane_bounds() {
 /// five other directions get empty ranges, and every face is skylit with no
 /// ambient occlusion. The result is a plain face list: the renderer draws it
 /// exactly as it draws a near chunk's top faces.
+#[optimize(size)]
 fn mesh_lod_tops() -> usize {
     const CELLS: usize = CWU / 2;
     let mut cell_h = [0u8; CELLS * CELLS];
@@ -6651,12 +6655,17 @@ fn chunk_faces(
     (face_work, n)
 }
 
+/// Current adaptive far radius for cross-sprite plants (main updates it when
+/// the shared quad pool nears the cross-plant budget). Built shapes ignore it.
+pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
+
 /// Iterate visible cross-sprite plants near the camera, calling
 /// `emit(block, world_x, world_y, world_z)` at each cell's min corner. Plants
 /// are tiny on screen, so only chunks whose centre is within PLANT_FAR are
 /// considered; the caller (render_plants) builds the X-billboard and depth-sorts
 /// it into the OT. Reuses the per-chunk plant list recorded at mesh time.
-pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, sprite_far: i32, mut emit: F) {
+pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, mut emit: F) {
+    let sprite_far = unsafe { PLANT_SPRITE_FAR_LIMIT };
     // Built shapes (slabs, fences) have to survive as far as the terrain does;
     // cross sprites do not, and main drops those per block past PLANT_SPRITE_FAR.
     const PLANT_FAR: i32 = 20 * BLOCK;

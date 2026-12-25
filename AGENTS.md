@@ -49,7 +49,7 @@ changes, then read the document that owns the area you are changing.
    - Shared changes go on `main` first, then `main` is merged into `pc-port`.
      PC-only changes (`pc/...`) are committed on `pc-port` only. Never merge
      PC-only code into `main`.
-   - Remotes: `origin` = `BwahFox/voxide`, `server` =
+   - Remotes: `origin` = `BwahFox/voxide-deluxe`, `server` =
      `user@192.168.2.36:/home/user/git/voxide.git`, `upstream` =
      `EBonura/voxide` (read-only sync source; do not push there).
    - When on `main`, the working tree can show `?? pc/`; leave it alone and do

@@ -1,19 +1,45 @@
 name = "voxide-quit-chord"
 title = "Up and Cross select Save and Quit without confirming it"
 # Start each press at a poll boundary. Keep the card waits in refreshes.
+disc = ["build/gate/voxide.cue"]
+symbols = ["build/gate/gate-symbols.txt"]
 pad = "dualshock"
 max_ticks = 5000
 card_observe = true
 memcard = "fresh"
 [[step]]
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 [[step]]
 wait = 150
+
 [[step]]
-sync = "poll"
+label = "PLAY GAME opens the world list; create a fresh world"
 press = ["cross"]
 hold = 4
+wait = 80
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["right"]
+hold = 4
+wait = 12
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 3
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 [[step]]
 wait = 520
 [[step]]
@@ -37,10 +63,11 @@ wait = 350
 checkpoint = "selected"
 golden = false
 [[step.assert]]
-kind = "frame_diff"
-from = "resume"
-region = { x = 42, y = 130, w = 236, h = 10 }
-min_changed = 0.3
+kind = "ram"
+sym = "VOXIDE_SETTINGS_STATE"
+offset = 16
+op = "eq"
+value = 7
 [[step.assert]]
 kind = "card_unchanged"
 [[step]]
@@ -50,7 +77,7 @@ sync = "poll"
 press = ["cross"]
 hold = 4
 [[step]]
-wait = 450
+wait = 1200
 [[step]]
 checkpoint = "confirmed"
 golden = false

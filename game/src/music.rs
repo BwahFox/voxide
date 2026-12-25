@@ -300,6 +300,7 @@ pub fn cd_demo_extent(i: usize) -> Option<(u32, u32)> {
 /// once at boot after `sfx::init` (which resets the SPU) and before the first
 /// `tick`.
 #[inline(never)]
+#[optimize(size)]
 pub fn init() {
     let x = m();
     x.files = find_song_files();
@@ -865,6 +866,7 @@ pub fn pick_due() -> bool {
 
 /// Pick a piece (for the title screen or a world) and start it.
 #[inline(never)]
+#[optimize(size)]
 pub fn start(title: bool) {
     let now = interrupts::vblank_count();
     let x = m();

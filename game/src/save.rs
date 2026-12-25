@@ -26,11 +26,12 @@ use psx_mc::{
     queue_frames, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step, FORMAT_FRAMES,
 };
 
-/// Payload magic. A new layout bumps
-/// VERSION and teaches `layout` where its sections moved; every older version
-/// still loads.
+/// Payload magic. A new layout bumps VERSION and teaches `layout` where its
+/// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
+/// plus the previous two: v26 reads v25 and v24. v26 keeps the v25 layout and
+/// adds the sloped-rail block states.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 25;
+const VERSION: u16 = 26;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -177,8 +178,11 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // payload top nibble of 0xF marks start/direction/length; boxes stay as v22).
 // Version 24 adds diagonal ribbon records in the same 6-byte world record (a
 // payload top nibble of 0x1, length 2..128, direction in one of the 8 two-axis
-// diagonals, and thickness 2..16 in payload bits 7..10). Older versions
-// 1..23 (except 14/15) still load.
+// diagonals, and thickness 2..16 in payload bits 7..10).
+// Version 25 stores the slot inventory and 27-slot chests.
+// Version 26 keeps the v25 layout and adds the sloped-rail block-state palette
+// ids (233..238). The reader keeps the current format plus the previous two:
+// v26 reads v25 and v24; older saves go through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -579,6 +583,64 @@ pub fn delete_world(slot: u8) -> bool {
     c.delete(world_name_str(&name)).is_ok()
 }
 
+/// Statics for a copy in progress, sharing the save job and its staged writer.
+static mut JOB_COPY: bool = false;
+static mut COPY_DONE: bool = false;
+
+/// Start copying a saved world into the first free slot. Returns None when
+/// the card job has started, otherwise the message for the refusal. The source
+/// save is only read, never modified. Split-region experimental worlds are
+/// refused because their region files share global names.
+#[inline(never)]
+#[optimize(size)]
+pub fn copy_world(slot: u8) -> Option<&'static str> {
+    if crate::demo_run::playing() || busy() {
+        return Some("COPY FAILED");
+    }
+    let src = world_name(slot);
+    let buf = unsafe { &mut BUF[..] };
+    let len = match card().read(world_name_str(&src), buf) {
+        Ok(len) if len <= MAX_PAYLOAD => len,
+        Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
+        _ => return Some("COPY FAILED"),
+    };
+    if !payload_valid(&buf[..len]) {
+        return Some("COPY FAILED");
+    }
+    if len >= OFF_REGION + REGION_BYTES && buf[OFF_REGION] > 1 {
+        return Some("SPLIT WORLD");
+    }
+    unsafe {
+        PAYLOAD = len;
+        JOB_COPY = true;
+        COPY_DONE = false;
+        WRONG_CARD = false;
+        WRITING = false;
+        FORMAT_OK = false;
+        JOB.begin();
+    }
+    None
+}
+
+/// One frame of a copy in progress. Some("") when it copied, Some(message)
+/// when it failed, None while still running.
+#[optimize(size)]
+pub fn copy_poll() -> Option<&'static str> {
+    let out = pump();
+    unsafe {
+        if COPY_DONE {
+            COPY_DONE = false;
+            return Some("");
+        }
+        match out {
+            None => None,
+            Some(Outcome::Full) => Some("MEMORY CARD FULL"),
+            Some(Outcome::NoCard) | Some(Outcome::Removed) => Some("NO MEMORY CARD IN SLOT 1"),
+            Some(_) => Some("COPY FAILED"),
+        }
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn space(settings_file: &str) -> Space {
@@ -626,14 +688,15 @@ const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
 };
 
 /// Where a supported layout version keeps its sections. v23 and v24 share
-/// the same packed header; v25 changes only the inventory/chest records.
+/// the same packed header; v25 introduces the slot inventory/chest records
+/// and v26 keeps that layout with the sloped-rail palette states.
 #[derive(Copy, Clone)]
 struct Layout {
     counts: usize,
     hdr: usize,
     /// Where x,y,z end in a container record (8 since v4).
     pos: usize,
-    /// v25 real slot inventory and 27-slot chests.
+    /// v25/v26 real slot inventory and 27-slot chests.
     slots: bool,
 }
 
@@ -854,7 +917,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     put_i32(buf, OFF_EXTRA + 4, p.food_items);
     put_i32(buf, OFF_EXTRA + 8, p.saturation);
     put_i32(buf, OFF_EXTRA + 12, p.exhaustion);
-    // v25 carries durability on the slot stacks; the legacy durability block
+    // v25/v26 carry durability on the slot stacks; the legacy durability block
     // stays reserved as zeroes so the later header offsets do not move.
     let mut k = 0;
     while k < 4 {
@@ -901,7 +964,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
         OFF_WEATHER + 16,
         unsafe { SAVE_SEQ }.wrapping_add(1) as i32,
     );
-    // The v25 equipment lives in the slot section; keep the old equip block
+    // The v25/v26 equipment lives in the slot section; keep the old equip block
     // reserved/zeroed.
     buf[OFF_EQUIP..OFF_EQUIP + EQUIP_BYTES].fill(0);
 
@@ -967,6 +1030,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
         off += 2;
     }
     off += crate::sign::save(&mut buf[off..]);
+    off += crate::vehicle::save(&mut buf[off..]);
 
     off
 }
@@ -999,10 +1063,22 @@ pub(crate) fn demo_snapshot_scratch() -> &'static mut [u8] {
     }
 }
 
+/// Zero the whole card job in place. Assigning `JOB = CardJob::new()` made
+/// LLVM build the ~45 KB value on the 32 KB PS1 stack first (crashing after
+/// cancelling the record-demo prompt); write the all-zero idle job directly.
+#[inline(never)]
+#[optimize(size)]
+fn clear_job() {
+    unsafe {
+        let p = core::ptr::addr_of_mut!(JOB) as *mut u8;
+        core::ptr::write_bytes(p, 0, core::mem::size_of::<CardJob<JOB_FRAMES>>());
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_demo_scratch() {
-    unsafe { JOB = CardJob::new() };
+    clear_job();
 }
 
 #[inline(never)]
@@ -1099,7 +1175,7 @@ pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
         WRONG_CARD = false;
         WRITING = false;
         FORMAT_OK = false;
-        JOB = CardJob::new();
+        clear_job();
         JOB.begin();
     }
     true
@@ -1230,6 +1306,8 @@ fn fail(o: Outcome) -> Option<Outcome> {
         JOB.abort();
         WRITING = false;
         JOB_DEMO = false;
+        JOB_COPY = false;
+        COPY_DONE = false;
         DEMO_SLOT = 0xFF;
         // A partial demo file is never left behind on a card that is still
         // answering; the demos menu also ignores/cleans invalid leftovers.
@@ -1265,6 +1343,11 @@ pub fn pump() -> Option<Outcome> {
         Ok(Step::Done) => unsafe {
             WRITING = false;
             FORMAT_OK = false;
+            if JOB_COPY {
+                JOB_COPY = false;
+                COPY_DONE = true;
+                return None;
+            }
             if JOB_DEMO {
                 JOB_DEMO = false;
                 DEMO_SAVED_SLOT = DEMO_SLOT;
@@ -1326,7 +1409,8 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if unsafe { JOB_DEMO } {
         return plan_demo(card);
     }
-    crate::settings_menu::prepare_card(card, unsafe { FORMAT_OK })?;
+    let copy = unsafe { JOB_COPY };
+    crate::settings_menu::prepare_card(card, if copy { false } else { unsafe { FORMAT_OK } })?;
     let mut list = [EMPTY_ENTRY; psx_mc::DATA_BLOCKS];
     let n = card.list(&mut list)?;
     let mut used = 0;
@@ -1336,9 +1420,9 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     let (regions, table, next, owned) = unsafe { (REGIONS, TABLE, NEXT, OWNED) };
     let region = file_of(crate::world::dimension());
     let main = unsafe { &BUF[..PAYLOAD] };
-    let part = unsafe { &BUF[PAYLOAD..PAYLOAD + REGION_LEN] };
+    let part: &[u8] = if copy { &[] } else { unsafe { &BUF[PAYLOAD..PAYLOAD + REGION_LEN] } };
     // Saving a world onto a card that lacks its other regions would lose them.
-    if owned && regions > 1 {
+    if !copy && owned && regions > 1 {
         for r in 0..FILES {
             let rewritten = r == region && !part.is_empty();
             if !rewritten
@@ -1350,7 +1434,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             }
         }
     }
-    let cur = unsafe { CUR_SLOT };
+    let cur = if copy { None } else { unsafe { CUR_SLOT } };
     let target = match cur {
         Some(slot) => {
             if owned && !listed_name(&list, n, slot) {
@@ -1456,7 +1540,7 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn readable_seq(len: usize) -> Option<u32> {
     let buf = unsafe { &BUF[..len] };
-    if len < 6 || buf[..4] != MAGIC || !(23..=VERSION).contains(&get_u16(buf, 4)) {
+    if len < 6 || buf[..4] != MAGIC || !(24..=VERSION).contains(&get_u16(buf, 4)) {
         return None;
     }
     let l = layout(get_u16(buf, 4));
@@ -1476,7 +1560,7 @@ pub(crate) fn payload_valid(buf: &[u8]) -> bool {
         return false;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return false;
     }
     let l = layout(ver);
@@ -1498,7 +1582,7 @@ pub(crate) fn prune_payload_in_place(
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -1521,7 +1605,8 @@ pub(crate) fn prune_payload_in_place(
     if sign_off > len || sign_off + sign_len > len {
         return None;
     }
-    let len = sign_off + sign_len;
+    let tail_off = sign_off + sign_len;
+    let tail_len = (len - tail_off).min(1 + 6 * 16);
     let pr = crate::edits::Edits::prune_packed_in_place(
         &mut buf[edit_off..edit_off + edit_len],
         keep,
@@ -1530,8 +1615,12 @@ pub(crate) fn prune_payload_in_place(
     if new_sign_off != sign_off && sign_len != 0 {
         buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
     }
+    let new_tail = new_sign_off + sign_len;
+    if tail_len > 0 && new_tail != tail_off {
+        buf.copy_within(tail_off..tail_off + tail_len, new_tail);
+    }
     put_u16(buf, l.counts + 2, pr.records as u16);
-    Some(new_sign_off + sign_len)
+    Some(new_tail + tail_len)
 }
 
 /// Parse a VOXS payload slice into the session's player/item/container/edit
@@ -1545,7 +1634,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -1725,8 +1814,8 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
     out
 }
 
-/// Version 25: decode real slot stacks, then temporarily flatten them into the
-/// old runtime model while gameplay/UI are migrated. Once the runtime uses
+/// Version 25/26: decode real slot stacks, then temporarily flatten them into
+/// the old runtime model while gameplay/UI are migrated. Once the runtime uses
 /// SlotInventory directly this downgrade disappears.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
@@ -1943,7 +2032,8 @@ fn read_contents(buf: &[u8], l: Layout) {
         EDITS.clear();
         // Checked whole above, so this fills the store or something is badly wrong.
         if let Some(n) = EDITS.read_packed_direct(&buf[off..], bstate::migrate) {
-            crate::sign::load(&buf[off + n..]);
+            let sign_len = crate::sign::load(&buf[off + n..]);
+            crate::vehicle::load(&buf[off + n + sign_len..]);
             EDITS.compact_blocks();
         } else {
             EDITS.clear();

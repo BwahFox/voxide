@@ -23,6 +23,7 @@ pub const PISTON_HEAD: u8 = 104;
 pub const RSTORCH: u8 = 102;
 pub const LEVER: u8 = 103;
 pub const SIGN: u8 = 106;
+pub const RAIL: u8 = 125;
 pub const STONE: u8 = 3;
 pub const GLASS: u8 = 14;
 pub const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
@@ -38,6 +39,7 @@ pub mod tex {
     pub const T_BED_SIDE: u8 = 117;
     pub const T_TORCH: u8 = 120;
     pub const T_RSTORCH: u8 = 121;
+    pub const T_LADDER: u8 = 22;
     pub const T_LADDER_W: u8 = 123;
     pub const T_SIGN: u8 = 127;
 }
@@ -113,6 +115,40 @@ fn run(n: &mut Net, g: &Grid, ticks: usize) -> Vec<Effect> {
 
 fn settle(n: &mut Net, g: &Grid) -> Vec<Effect> {
     run(n, g, 4)
+}
+
+
+#[test]
+fn rail_shapes_are_flat_or_stepped_slopes() {
+    use shape::MAX_PARTS;
+    let mut out = [shape::EMPTY; MAX_PARTS];
+    for s in 0..bstate::RAIL_STATES {
+        let n = shape::parts(bstate::rail(s), &mut out);
+        if s < 3 {
+            assert_eq!(n, 3, "flat rail {s}");
+            for p in &out[..n] {
+                assert!(p.b[4] <= 2, "flat rail stays low: {:?}", p.b);
+            }
+        } else {
+            assert_eq!(n, 5, "sloped rail {s}");
+            assert!(out[..n].iter().any(|p| p.b[4] >= 12), "slope rises: {s}");
+            let d = s - 3;
+            let high: Vec<_> = out[..n]
+                .iter()
+                .filter(|p| p.b[4] >= 8)
+                .map(|p| p.b)
+                .collect();
+            assert!(!high.is_empty());
+            for b in high {
+                match d {
+                    0 => assert_eq!(b[5], 16, "+Z slope high end"),
+                    1 => assert_eq!(b[3], 16, "+X slope high end"),
+                    2 => assert_eq!(b[2], 0, "-Z slope high end"),
+                    _ => assert_eq!(b[0], 0, "-X slope high end"),
+                }
+            }
+        }
+    }
 }
 
 #[test]

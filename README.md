@@ -45,7 +45,7 @@ picks the tool that suits the block you are aiming at. Doors, beds, levers,
 redstone dust and torches, pistons and ladders are real shaped blocks (a door
 is two blocks that face and swing, a bed is a foot and a head, dust carries
 power 15 blocks and fades), and a block can carry state. Structures, falling
-sand, boats, rails and hoppers are not in yet.
+sand and hoppers are not in yet; boats, minecarts and flat/sloped rails are included.
 
 Detailed terrain draws 20 blocks ahead (the outermost ring as coarse two-block
 tops), projected on the GTE, using 2D greedy meshing over cached per-chunk face
@@ -106,9 +106,15 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
 - When a chunk is generated again, any saved edit that matches the generated
   terrain is dropped automatically, so undoing a change back to the natural
   block does not leave an edit behind once the chunk reloads.
+- Dropped items render as bobbing camera-facing icon sprites and are collected with a soft pop, with full stacks merging into matching slots and overflow staying on the ground.
 - **SAVE AND QUIT TO TITLE** saves the world and returns to the title screen.
   PLAY GAME there opens the worlds list; LOAD WORLD there brings a saved world
-  back without leaving the title screen.
+  back through PLAY GAME's worlds list.
+- Press **Select** on a saved world in the WORLDS list to copy it into the
+  first free world slot as a backup. The source save is only read; the copy
+  shows the memory-card progress screen and reports `COPIED` or the reason it
+  could not finish (including `MEMORY CARD FULL` before any write). Split-region
+  experimental worlds cannot be copied because their region files share names.
 - **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
   list them, play one with Cross or delete it with Square. Recorded demos use
   one hidden card file each (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`).
@@ -123,8 +129,8 @@ December SDK revision plus the in-place memory-card write fix needed for
 space-constrained saves.
 
 ```bash
-git clone https://github.com/BwahFox/voxide.git
-cd voxide
+git clone https://github.com/BwahFox/voxide-deluxe.git
+cd voxide-deluxe
 make disc
 ```
 
@@ -207,7 +213,20 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   (bread, raw/cooked meat, raw fish), hold L2 to eat it; food is never eaten
   automatically. With the bow in hand L2 is held to draw and let go to shoot.
   A bone on a wild wolf tames it; L2 on a tamed wolf with a non-food item
-  toggles sit/follow (meat still heals)
+  toggles sit/follow (meat still heals). Use a boat item (5 planks) on water
+  to place a boat, L2 near a boat or minecart to ride it and L2 again to step
+  off; while riding, the left stick steers (boats turn with the camera and
+  reach 1.5x sprinting speed; minecarts follow connected rails, climb slopes
+  and roll downhill under gravity up to 1.5x their normal top speed). R2
+  breaks a boat or minecart back into its item. Rails craft from 6 iron ingots
+  + 1 stick (16 rails) and minecarts from 5 iron ingots; place a minecart on a
+  rail and drive it along the track. A rail placed beside a rail one block
+  higher (or placed on the step next to a lower rail) auto-shapes into a
+  sloped rail; removing the higher rail or a supporting block reshapes it
+  back. Old flat-only rail builds still load and drive as before. On the
+  on-screen keyboard (world names, seeds and signs), L3 toggles uppercase
+  shift, R3 switches the symbol page, Square backspaces, Triangle inserts a
+  space and Start confirms the field.
 - Select: drop one item from the held stack; hold briefly to drop the whole
   stack. The current chunk (`CHUNK cx,cz`, matching the RESET CHUNK list) is
   shown at the top centre of the screen
@@ -265,6 +284,8 @@ tool works at bare-hand pace, and only a pickaxe of the right tier yields ore.
 Old tools stay in your inventory instead of being replaced. The off-hand holds a
 real stack: L1+R1 swaps hands, an off-hand torch lights the area, and while
 holding a tool L2 places the off-hand block/torch without switching slots.
+Incoming items top up an existing matching non-empty off-hand stack before the
+hotbar/storage; an empty off-hand is not filled automatically.
 Death keeps your inventory, hotbar and off-hand; worn armor is taken off into
 the pack, and any piece that does not fit is dropped at the death spot. Any
 item that would enter a full pack (crafting output, picked-up ground item,
@@ -306,7 +327,9 @@ snapshot (64 of every creative catalogue item, marked by VOXS flag bit 5) only
 for the demo while creative placement/crafting still gives unlimited items;
 materialised snapshots use their real saved inventory, and normal creative play
 keeps virtual mode. Each demo header also carries a frozen UI-layout revision
-byte; the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
+byte; current games use revision 1 (boats, minecarts and rails added to the
+crafting/creative tables) while revision 0 stays frozen for older demos, and
+the game packs the revision tables (`LAYOUT0.DAT`, `LAYOUT1.DAT`, ...) on
 the game disc, reads only the revision a recording/demo names, and keeps old
 revisions so future changes to creative inventory/crafting layout never shift
 an existing demo's grid or recipe positions. While
@@ -441,6 +464,10 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.1.0**: sloped rails and minecarts. Rails now have flat NS/EW and four ascending slope states (`+Z/+X/-Z/-X`, palette ids 233..238 after the reserved tool-item range) and auto-shape into slopes from neighbouring rail heights when placed, broken or unsupported; rails with no height step orient along their line, and legacy state-0 rails keep their 1.0 four-way connections so existing saves still drive. Minecarts follow port-matched flat and sloped rails, climb with rider power, roll downhill under gravity up to 1.5x their normal top speed, carry momentum onto flat track, drop their item if a supporting rail pops, and still turn at corners. Saves bump to VOXS v26 (same layout as v25, adding the sloped-rail palette states) with a rolling window of v25/v24; 1.0 saves load unchanged and v23/older use `docs/SAVE-CONVERSION.md`. Host save tools accept v26. Cancelling the RECORD DEMO size prompt now resets the card-job scratch in place instead of building a ~45 KB `CardJob` temporary on the PS1 stack, fixing the freeze if you leave the menu without recording. The on-screen keyboard gains controller shortcuts: L3 toggles Shift, R3 switches symbols, Square backspaces, Triangle inserts a space and Start confirms, with the shortcuts shown on the panel. The PGO layout was refreshed and the shipping link leaves 15,464 B free RAM and 5,384 B boot-overlay headroom.
+
+**1.0.0**: the slot-inventory 1.0 release. VOXS v25 stores 36 real item stacks plus the 9-slot hotbar, 4 armor stacks and an off-hand stack (reading and migrating v24/v23), with per-stack tool/armor durability, held-tool mining/combat, 27-slot chests and the rebuilt STORAGE/PLAYER/container inventory screens. Adds boats, minecarts and rails (layout revision 1, dedicated vehicle icons, water steering and rail following, saved in the v25 tail), PS1 world copy/backup from WORLDS with preflight/recovery messages, textured bobbing/spinning dropped items with pickup pop, species-specific mob silhouettes with creeper swell and dragon wing animation, calibrated DualShock resting centres, manual food eating and `RAW_FISH` fishing, lighter meadow foliage with automatic foliage pop-off, adaptive dense-crop plant draw distance (shrink fast, grow back slowly with hysteresis), manual colored-wool dyeing recipes, and DEMO1..6/8 refreshed to v25/layout 1 (DEMO7 Greenvale remains the legacy v24/layout 0 recording). The PS1 shipping link leaves 17,416 B free RAM and 7,336 B boot-overlay headroom; all gate journeys and the refreshed goldens pass.
 
 **0.9.1**: PS1 demo/attract playback now calibrates each DualShock's resting stick centre when a demo starts and uses a 60-count stick-cancel deadzone, so a worn or off-centre pad at rest no longer exits playback while buttons and deliberate stick pushes still do; garbled pad polls are ignored for cancel and the calibration resets with the session. Receipt/gate builds keep the boot-only intro helpers compact enough for the boot overlay region. Shipping link: 14,376 B free RAM.
 

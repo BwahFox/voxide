@@ -184,8 +184,8 @@ fn take_bow(p: &mut Player) {
     unsafe {
         let mut i = 0;
         while i < HOTBAR_VIS {
-            if HOTBAR[i] == BOW {
-                HOTBAR_SEL = i;
+            if crate::STOCK.slots[i].item == BOW {
+                crate::STOCK.set_selected(i);
                 p.selected = BOW;
             }
             i += 1;

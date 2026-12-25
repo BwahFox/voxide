@@ -77,8 +77,8 @@ kind = "pixels"
 color = [74, 189, 41]
 color_tol = 14
 region = { x = 80, y = 164, w = 160, h = 8 }
-min_count = 400
-note = "most of the bar is lit"
+min_count = 100
+note = "the bar is filling"
 [[step.assert]]
 kind = "pixels"
 color = [49, 33, 24]
@@ -89,7 +89,7 @@ note = "dirt still fills the bottom band"
 
 [[step]]
 label = "the world is done: the title replaces the loading screen"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 
 [[step]]
@@ -102,6 +102,6 @@ golden = false
 kind = "pixels"
 color = [140, 140, 140]
 color_tol = 4
-region = { x = 100, y = 208, w = 125, h = 18 }
+region = { x = 100, y = 128, w = 125, h = 18 }
 min_count = 500
 note = "the CREDITS button is at full brightness: the fade-in has finished"

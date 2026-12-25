@@ -266,6 +266,7 @@ fn volume(r: &Rec) -> usize {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn encodable(r: &Rec) -> bool {
     if r.kind != 0 {
         if r.kind > 16 {
@@ -883,6 +884,7 @@ fn overlaps_chunk(r: &Rec, cx: i32, cz: i32) -> bool {
 
 /// Intersection of a shape with one chunk, or None.
 #[inline(never)]
+#[optimize(size)]
 fn clipped_to_chunk(r: &Rec, cx: i32, cz: i32) -> Option<Rec> {
     if r.kind >= 2 {
         let (first, last, k0, k1) = ribbon_chunk_rect(r, cx, cz)?;
@@ -1308,13 +1310,15 @@ impl Edits {
 
     #[inline]
     fn put_rec(&mut self, i: usize, r: &Rec) {
+        // Computed before the stores so the call clears caller-clobbered
+        // register tracking in the link-time cache gate (linear scan).
+        let (dir, len) = line_dir_len(r);
         let xoff = (r.x0 - WORLD_MIN) as u32;
         let zoff = (r.z0 - WORLD_MIN) as u32;
         let y0 = r.y0 as u32;
         let lo = (xoff & 0x7FFF) | ((zoff & 0x7FFF) << 15) | ((y0 & 3) << 30);
         self.lo[i] = lo;
         if r.kind != 0 {
-            let (dir, len) = line_dir_len(r);
             let thick = if r.kind >= 2 {
                 (r.kind as u32 - 1) << 15
             } else {

@@ -31,13 +31,30 @@ sha256 = "a0bc97a529dc33cdda8c438ec8e06a5ebc19e119fad846128d8827131c4a2f08"
 
 [[step]]
 label = "menu appears over the generated world"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 
 [[step]]
-label = "PLAY GAME goes directly to the world"
+label = "PLAY GAME opens the world list; create a fresh normal world"
 press = ["cross"]
 hold = 4
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 
 [[step]]
 label = "normal world ticks"
@@ -324,11 +341,11 @@ hold = 4
 wait = 30
 
 [[step]]
-label = "TIME is the fifth row; NOON, then SUNSET, then MIDNIGHT"
+label = "TIME is the sixth row; NOON, then SUNSET, then MIDNIGHT"
 press = ["down"]
 hold = 4
 wait = 12
-repeat = 4
+repeat = 5
 
 [[step]]
 press = ["right"]

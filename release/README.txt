@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v0.9.1
+VoXide Deluxe (PSX)  -  v1.1.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -6,9 +6,55 @@ top of the PSoXide SDK.
 
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
-non-copyrighted soundtrack from PCSLOGO2001.
+non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
+PC port is not included in this release and remains deferred.
 
-New in v0.9.1:
+New in v1.1.0 (sloped rails and VOXS v26):
+- Sloped rails: place a rail beside a higher rail (or on a step below one)
+  and it auto-shapes into a ramp; flat rails orient along straight runs and
+  corners stay four-way. Rails with heights render as stepped slopes, while
+  old 1.0 rails keep loading and driving unchanged.
+- Minecarts climb and descend sloped rails with gravity, carry downhill
+  momentum up to 1.5x their normal top speed, still corner and turn the
+  rider, and drop back as items when their supporting rail pops.
+- On-screen keyboard shortcuts: L3 toggles Shift, R3 switches symbols,
+  Square backspaces, Triangle inserts a space and Start confirms the field.
+- Fixed freeze after backing out of RECORD DEMO without recording (the
+  card-job scratch reset overflowed the PS1 stack); cancelling returns to the
+  pause menu and the world resumes normally.
+- VOXS v26: same layout as v25 with the new rail palette states (ids 233..238;
+  all old ids unchanged). Reads v25 and v24 saves; v23 and older convert via
+  docs/SAVE-CONVERSION.md. Host save tools accept v26.
+- PS1 shipping link leaves 15,464 B free RAM and 5,384 B boot-overlay
+  headroom; PGO layout refreshed.
+
+Includes the v1.0.0 release (1.0 / 0.10 slot inventory):
+- Slot inventory overhaul and VOXS v25: 36 real stacks plus the 9-slot hotbar,
+  4 armor stacks and a real off-hand stack; per-stack tool/armor durability,
+  held-item tools, 27-slot chests, rebuilt STORAGE/PLAYER/container screens,
+  and v24/v23 migration. Saves remain byte-compatible with the PC port.
+- Boats, minecarts and rails: crafting recipes and creative catalogue entries
+  in layout revision 1, dedicated inventory/hotbar icons, water steering with
+  drag and wake particles (boats reach 1.5x sprinting speed), connected-rail
+  minecart driving with automatic cornering, and a compact v25 vehicle tail
+  in saves.
+- World copy/backup from the WORLDS screen (Select), with free-space preflight,
+  source-save protection and MEMORY CARD FULL/COPY FAILED feedback.
+- PS1 feedback polish: species-specific mob models, creeper swell and
+  dragon wing animation, textured spinning/bobbing dropped items and pickup
+  pop, calibrated DualShock resting-stick centres, manual food eating, RAW_FISH
+  fishing, colored-wool dyeing recipes, lighter meadow foliage with foliage
+  pop-off, and improved title/menu/inventory/recipe screens.
+- Refreshed attract demos: DEMO1..6 and DEMO8 use VOXS v25/layout revision 1;
+  DEMO7 Greenvale remains the original v24/layout 0 recording for legacy
+  playback. All demo playback and recording still require the game disc.
+- Host tools save-inspect and save-vacuum understand v25 saves (chests and
+  vehicle tail); the PS1 shipping link leaves 17,416 B free RAM and 7,336 B
+  boot-overlay headroom, and the full no-hardware gate suite passes.
+- Also includes the v0.9.1 DualShock demo-cancel calibration and boot-intro
+  helper size work below.
+
+Includes the v0.9.1 release:
 - PS1 demo/attract playback calibrates the DualShock's resting stick centre
   at each demo start and uses a 60-count stick-cancel deadzone, so an
   off-centre or worn pad at rest no longer cancels demos; buttons and

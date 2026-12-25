@@ -22,13 +22,30 @@ sha256 = "a0bc97a529dc33cdda8c438ec8e06a5ebc19e119fad846128d8827131c4a2f08"
 
 [[step]]
 label = "menu appears over the generated world"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 
 [[step]]
-label = "PLAY GAME goes directly to the world"
+label = "PLAY GAME opens the world list; create a fresh normal world"
 press = ["cross"]
 hold = 4
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 
 [[step]]
 label = "normal world ticks"
@@ -72,9 +89,10 @@ golden = false
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
 offset = 20
-op = "eq"
-value = 2880
-note = "the ground's edits"
+op = "between"
+value = 160
+value_hi = 180
+note = "the ground's 2,880 cells merged into 171 edit records"
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
@@ -84,7 +102,7 @@ value = 17
 note = "17 emitters"
 
 [[step]]
-label = "open the GAME MENU and SAVE WORLD (the fourth row)"
+label = "open the GAME MENU and SAVE WORLD (the fifth row)"
 press = ["start"]
 hold = 4
 wait = 30
@@ -93,7 +111,7 @@ wait = 30
 press = ["down"]
 hold = 4
 wait = 12
-repeat = 3
+repeat = 4
 
 [[step]]
 press = ["cross"]
@@ -115,14 +133,31 @@ card = { action = "snapshot" }
 card = { action = "reboot" }
 
 [[step]]
-label = "fresh boot reaches PLAY GAME with the persisted card"
-wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 208, w = 125, h = 18 }, min_count = 500 }
+label = "fresh boot reaches the title with the persisted card"
+wait_until = { kind = "pixels", color = [140, 140, 140], color_tol = 4, region = { x = 100, y = 128, w = 125, h = 18 }, min_count = 500 }
 timeout = 1500
 
 [[step]]
-label = "PLAY GAME: straight into the world"
+label = "PLAY GAME opens the worlds list; create a fresh normal world before load"
 press = ["cross"]
 hold = 4
+wait = 80
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+press = ["down"]
+hold = 4
+wait = 12
+repeat = 6
+
+[[step]]
+press = ["cross"]
+hold = 4
+wait = 800
 
 [[step]]
 label = "the new world ticks (the start waits on the game, not a fixed count)"
@@ -156,13 +191,20 @@ hold = 4
 wait = 30
 
 [[step]]
-label = "LOAD WORLD, the fifth row of the GAME MENU"
+label = "LOAD WORLD, the seventh row of the GAME MENU"
 press = ["down"]
 hold = 4
 wait = 12
-repeat = 4
+repeat = 6
 
 [[step]]
+label = "LOAD WORLD opens the worlds list with the saved world selected"
+press = ["cross"]
+hold = 4
+wait = 80
+
+[[step]]
+label = "load the saved world"
 press = ["cross"]
 hold = 4
 wait = 600
@@ -186,9 +228,10 @@ golden = false
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
 offset = 20
-op = "eq"
-value = 2880
-note = "every edit came back from the card"
+op = "between"
+value = 115
+value_hi = 135
+note = "the same 2,880 edited cells came back from the card as 124 records"
 [[step.assert]]
 kind = "ram"
 sym = "VOXIDE_GATE_STATE"
