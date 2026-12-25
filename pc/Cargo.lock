@@ -86,7 +86,9 @@ version = "0.1.0"
 dependencies = [
  "psx-hw",
  "psx-math",
+ "voxide-agent",
  "voxide-host",
+ "voxide-pgxp",
  "voxide-ps1-gpu",
 ]
 
@@ -204,6 +206,10 @@ name = "psxed-format"
 version = "0.1.0"
 
 [[package]]
+name = "voxide-agent"
+version = "1.1.1"
+
+[[package]]
 name = "voxide-game"
 version = "1.1.1"
 dependencies = [
@@ -212,7 +218,6 @@ dependencies = [
  "psx-font",
  "psx-fx",
  "psx-gpu",
- "psx-gte",
  "psx-hw",
  "psx-io",
  "psx-math",
@@ -227,11 +232,16 @@ dependencies = [
  "psx-telemetry",
  "psx-tick",
  "psx-vram",
+ "voxide-agent",
+ "voxide-psx-gte",
 ]
 
 [[package]]
 name = "voxide-host"
 version = "1.1.1"
+dependencies = [
+ "voxide-agent",
+]
 
 [[package]]
 name = "voxide-native"
@@ -255,8 +265,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxide-pgxp"
+version = "1.1.1"
+
+[[package]]
 name = "voxide-ps1-gpu"
 version = "1.1.1"
 dependencies = [
  "psx-hw",
+ "voxide-pgxp",
+]
+
+[[package]]
+name = "voxide-psx-gte"
+version = "0.1.0"
+dependencies = [
+ "psx-gte-core",
+ "psx-hw",
+ "psx-math",
+ "voxide-pgxp",
 ]

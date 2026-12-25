@@ -106,6 +106,10 @@ extern "C" {
     fn SDL_GameControllerGetAttached(controller: *mut SdlGameController) -> c_int;
     fn SDL_GameControllerGetAxis(controller: *mut SdlGameController, axis: c_int) -> i16;
     fn SDL_GameControllerGetButton(controller: *mut SdlGameController, button: c_int) -> u8;
+    fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
+    fn SDL_GetWindowSize(window: *mut SdlWindow, w: *mut c_int, h: *mut c_int);
+    fn SDL_GetMouseState(x: *mut c_int, y: *mut c_int) -> u32;
+    fn SDL_ShowCursor(toggle: c_int) -> c_int;
 }
 
 // SDL_GameController axes/buttons (SDL2 values).
@@ -274,6 +278,8 @@ pub struct Sdl {
     pub texture: *mut SdlTexture,
     pub w: usize,
     pub h: usize,
+    tex_w: usize,
+    tex_h: usize,
     pub headless: bool,
     ctrl: *mut SdlGameController,
 }
@@ -357,6 +363,8 @@ impl Sdl {
                 texture,
                 w,
                 h,
+                tex_w: w,
+                tex_h: h,
                 headless: headless || window.is_null() || renderer.is_null(),
                 ctrl,
             })
@@ -429,16 +437,50 @@ impl Sdl {
         }
     }
 
+    pub fn set_scale_quality(quality: u8) {
+        let name = CString::new("SDL_RENDER_SCALE_QUALITY").unwrap();
+        let val = CString::new(if quality == 0 { "0" } else if quality == 1 { "1" } else { "2" }).unwrap();
+        unsafe { SDL_SetHint(name.as_ptr(), val.as_ptr()) };
+    }
+
     pub fn present(&mut self, pixels: &[u32]) {
-        if self.headless || self.renderer.is_null() || self.texture.is_null() {
+        let (w, h) = (self.w, self.h);
+        self.present_sized(pixels, w, h);
+    }
+
+    /// Present an arbitrary-sized streaming frame (the PC enhanced renderer
+    /// outputs e.g. 640x480 or 1280x960), recreating the texture when the
+    /// frame size changes.
+    pub fn present_sized(&mut self, pixels: &[u32], w: usize, h: usize) {
+        if self.headless || self.renderer.is_null() {
+            return;
+        }
+        if w == 0 || h == 0 {
             return;
         }
         unsafe {
+            if self.texture.is_null() || self.tex_w != w || self.tex_h != h {
+                if !self.texture.is_null() {
+                    SDL_DestroyTexture(self.texture);
+                }
+                self.texture = SDL_CreateTexture(
+                    self.renderer,
+                    SDL_PIXELFORMAT_ARGB8888,
+                    1, // SDL_TEXTUREACCESS_STREAMING
+                    w as c_int,
+                    h as c_int,
+                );
+                self.tex_w = w;
+                self.tex_h = h;
+                if self.texture.is_null() {
+                    return;
+                }
+            }
             SDL_UpdateTexture(
                 self.texture,
                 std::ptr::null(),
                 pixels.as_ptr() as *const c_void,
-                (self.w * 4) as c_int,
+                (w * 4) as c_int,
             );
             SDL_SetRenderDrawColor(self.renderer, 0, 0, 0, 255);
             SDL_RenderClear(self.renderer);
@@ -450,9 +492,9 @@ impl Sdl {
                 ow = self.w as c_int;
                 oh = self.h as c_int;
             }
-            // Preserve the 320x240 (4:3) logical aspect: pillarbox ultrawide
-            // and letterbox tall windows instead of stretching.
-            let (dx, dy, dw, dh) = fit_aspect_rect(ow, oh, self.w, self.h);
+            // Preserve the 4:3 logical aspect: pillarbox ultrawide and
+            // letterbox tall windows instead of stretching.
+            let (dx, dy, dw, dh) = fit_aspect_rect(ow, oh, w, h);
             let dst = Rect {
                 x: dx,
                 y: dy,
@@ -530,6 +572,22 @@ impl Sdl {
     }
     pub fn set_relative_mouse(&self, on: bool) {
         unsafe { SDL_SetRelativeMouseMode(on as i32) };
+    }
+    pub fn show_cursor(&self, on: bool) {
+        unsafe { SDL_ShowCursor(on as c_int) };
+    }
+    pub fn window_size(&self) -> (i32, i32) {
+        if self.window.is_null() {
+            return (0, 0);
+        }
+        let (mut w, mut h) = (0, 0);
+        unsafe { SDL_GetWindowSize(self.window, &mut w, &mut h) };
+        (w, h)
+    }
+    pub fn mouse_state(&self) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        unsafe { SDL_GetMouseState(&mut x, &mut y) };
+        (x, y)
     }
     pub fn mouse_delta(&self) -> (i32, i32) {
         let (mut x, mut y) = (0, 0);

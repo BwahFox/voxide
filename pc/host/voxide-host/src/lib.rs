@@ -9,6 +9,7 @@
 
 #[path = "../../../src/sdl.rs"]
 pub mod sdl;
+mod agent;
 pub mod xa;
 
 use std::collections::HashMap;
@@ -49,6 +50,16 @@ pub struct Config {
     pub speed: f64,
     /// Mouse look sensitivity multiplier (1.0 = default).
     pub mouse_sensitivity: f64,
+    /// PC-exclusive internal rendering resolution multiplier (1..=4).
+    pub res_scale: u8,
+    /// PGXP-style subpixel geometry + perspective-correct texturing.
+    pub geometry_correction: bool,
+    /// Bilinear texture filtering in the enhanced renderer.
+    pub texture_filter: bool,
+    /// Host software mouse cursor and menu hover/click bridge.
+    pub mouse_ui: bool,
+    /// Optional TCP address (host:port) for the structured agent I/O server.
+    pub agent_listen: Option<String>,
     pub scale: Option<u8>,
     pub fullscreen: bool,
     pub skip_intro: bool,
@@ -72,6 +83,11 @@ impl Default for Config {
             assets_dir: None,
             speed: 1.0,
             mouse_sensitivity: 1.0,
+            res_scale: 2,
+            geometry_correction: true,
+            texture_filter: false,
+            mouse_ui: true,
+            agent_listen: None,
             scale: None,
             fullscreen: false,
             skip_intro: false,
@@ -159,6 +175,17 @@ struct TapePoint {
     frame: u32,
     buttons: u16,
     sticks: Option<[u8; 4]>,
+}
+
+/// Scripted absolute mouse sample for headless UI tests and agent scripts.
+#[derive(Clone, Debug)]
+struct MousePoint {
+    frame: u32,
+    x: i16,
+    y: i16,
+    /// bit 0 = left down, bit 1 = right down
+    buttons: u8,
+    wheel: i32,
 }
 
 #[allow(dead_code)]
@@ -369,7 +396,33 @@ struct Host {
     mouse_buttons: u8,
     mouse_dx: f64,
     mouse_dy: f64,
+    ui_active: bool,
+    ui_win_pos: Option<(f32, f32)>,
+    ui_pos: Option<(f32, f32)>,
+    ui_prev_pos: Option<(i16, i16)>,
+    ui_moved: bool,
+    ui_left_clicks: u32,
+    ui_right_clicks: u32,
+    ui_wheel: i32,
+    ui_virtual_buttons: u8,
+    ui_virtual_wheel_pending: i32,
+    mouse_direct: bool,
+    agent: Option<agent::AgentServer>,
+    agent_ready: bool,
+    agent_clock: u32,
+    agent_run_frames: u32,
+    agent_pad: Option<PadInput>,
+    agent_pad_frames: u32,
+    agent_snapshot: voxide_agent::Snapshot,
+    agent_snapshot_seq: u32,
+    agent_names: Vec<String>,
+    agent_mouse_pos: Option<(i16, i16)>,
+    agent_mouse_buttons: u8,
+    agent_mouse_clicks_left: u32,
+    agent_mouse_clicks_right: u32,
+    agent_mouse_wheel: i32,
     tape: Vec<TapePoint>,
+    mouse_tape: Vec<MousePoint>,
     gamepad: PadRaw,
     pad: PadInput,
     present_count: u32,
@@ -388,29 +441,73 @@ fn host() -> &'static mut Host {
     unsafe { (*std::ptr::addr_of_mut!(HOST)).as_mut().expect("voxide_host::init not called") }
 }
 
-fn parse_tape(path: &Path) -> Vec<TapePoint> {
+fn parse_tape(path: &Path) -> (Vec<TapePoint>, Vec<MousePoint>) {
     let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
+    };
+    let parse_num = |s: &str| -> Option<i32> {
+        if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            i32::from_str_radix(h, 16).ok()
+        } else {
+            s.parse::<i32>().ok()
+        }
     };
     let mut out = Vec::new();
+    let mut mouse = Vec::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+        // Scripted mouse directives:
+        //   mouse <frame> <x> <y> [buttons_mask]
+        //   wheel <frame> <delta>
+        if parts[0].eq_ignore_ascii_case("mouse") && parts.len() >= 4 {
+            let (Some(frame), Some(x), Some(y)) = (
+                parts[1].parse::<u32>().ok(),
+                parse_num(parts[2]),
+                parse_num(parts[3]),
+            ) else {
+                continue;
+            };
+            let buttons = if parts.len() >= 5 {
+                parse_num(parts[4]).unwrap_or(0).clamp(0, 3) as u8
+            } else {
+                0
+            };
+            mouse.push(MousePoint {
+                frame,
+                x: x.clamp(0, 319) as i16,
+                y: y.clamp(0, 239) as i16,
+                buttons,
+                wheel: 0,
+            });
+            continue;
+        }
+        if parts[0].eq_ignore_ascii_case("wheel") && parts.len() >= 3 {
+            let (Some(frame), Some(delta)) =
+                (parts[1].parse::<u32>().ok(), parse_num(parts[2]))
+            else {
+                continue;
+            };
+            mouse.push(MousePoint {
+                frame,
+                x: 0,
+                y: 0,
+                buttons: 0,
+                wheel: delta,
+            });
+            continue;
+        }
         if parts.len() < 2 {
             continue;
         }
         let Ok(frame) = parts[0].parse::<u32>() else {
             continue;
-        };
-        let parse_num = |s: &str| -> Option<u32> {
-            if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                u32::from_str_radix(h, 16).ok()
-            } else {
-                s.parse::<u32>().ok()
-            }
         };
         let Some(buttons) = parse_num(parts[1]) else {
             continue;
@@ -427,19 +524,20 @@ fn parse_tape(path: &Path) -> Vec<TapePoint> {
         };
         out.push(TapePoint {
             frame,
-            buttons: buttons as u16,
+            buttons: buttons.clamp(0, 0xffff) as u16,
             sticks,
         });
     }
     out.sort_by_key(|p| p.frame);
-    out
+    mouse.sort_by_key(|p| p.frame);
+    (out, mouse)
 }
 
 pub fn init(cfg: Config) {
     let assets = cfg.assets_dir.clone().or_else(find_assets_dir);
     let disc = build_disc(assets.as_deref());
     let card = CardState::open(cfg.card_path.clone());
-    let tape = cfg
+    let (tape, mouse_tape) = cfg
         .input_script
         .as_deref()
         .map(parse_tape)
@@ -448,12 +546,16 @@ pub fn init(cfg: Config) {
         None
     } else {
         let scale = cfg.scale.unwrap_or(3).clamp(1, 16) as usize;
+        if cfg.res_scale > 1 {
+            Sdl::set_scale_quality(1);
+        }
         match Sdl::new_scaled("VoXide Deluxe - PC Port", 320, 240, false, scale) {
             Ok(mut s) => {
                 if cfg.fullscreen {
                     s.set_fullscreen(true);
                 }
                 s.set_relative_mouse(true);
+                s.show_cursor(false);
                 Some(s)
             }
             Err(e) => {
@@ -465,6 +567,19 @@ pub fn init(cfg: Config) {
     let mixer = if cfg.headless { None } else { Some(sdl::Mixer::new()) };
     let audio_dir = std::env::temp_dir().join(format!("voxide-pc-audio-{}", std::process::id()));
     let _ = fs::create_dir_all(&audio_dir);
+    let agent = match cfg.agent_listen.as_deref() {
+        Some(addr) => match agent::AgentServer::bind(addr) {
+            Ok(srv) => {
+                eprintln!("voxide-host: agent listening on {}", srv.local_addr());
+                Some(srv)
+            }
+            Err(e) => {
+                eprintln!("voxide-host: agent server disabled ({e})");
+                None
+            }
+        },
+        None => None,
+    };
     let host = Host {
         cfg,
         start: Instant::now(),
@@ -473,7 +588,33 @@ pub fn init(cfg: Config) {
         mouse_buttons: 0,
         mouse_dx: 0.0,
         mouse_dy: 0.0,
+        ui_active: false,
+        ui_win_pos: None,
+        ui_pos: None,
+        ui_prev_pos: None,
+        ui_moved: false,
+        ui_left_clicks: 0,
+        ui_right_clicks: 0,
+        ui_wheel: 0,
+        ui_virtual_buttons: 0,
+        ui_virtual_wheel_pending: 0,
+        mouse_direct: true,
+        agent,
+        agent_ready: false,
+        agent_clock: 0,
+        agent_run_frames: 0,
+        agent_pad: None,
+        agent_pad_frames: 0,
+        agent_snapshot: voxide_agent::Snapshot::new(),
+        agent_snapshot_seq: 0,
+        agent_names: vec!["?".to_string(); 128],
+        agent_mouse_pos: None,
+        agent_mouse_buttons: 0,
+        agent_mouse_clicks_left: 0,
+        agent_mouse_clicks_right: 0,
+        agent_mouse_wheel: 0,
         tape,
+        mouse_tape,
         gamepad: PadRaw::default(),
         pad: PadInput::default(),
         present_count: 0,
@@ -490,8 +631,25 @@ pub fn init(cfg: Config) {
     build_pad();
 }
 
+/// PC-exclusive enhancement configuration, read by the host GPU shim when it
+/// creates the renderer (and safe to call before `init`).
+pub fn enhance_config() -> (u32, bool, bool) {
+    let h = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() };
+    match h {
+        Some(h) => (
+            u32::from(h.cfg.res_scale.clamp(1, 4)),
+            h.cfg.geometry_correction,
+            h.cfg.texture_filter,
+        ),
+        None => (1, false, false),
+    }
+}
+
 pub fn vblank_count() -> u32 {
     let h = host();
+    if h.agent.is_some() {
+        return h.agent_clock;
+    }
     let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
     secs.max(0.0) as u32
 }
@@ -503,6 +661,10 @@ pub fn next_vblank_time(current: u32) -> Instant {
 }
 
 pub fn wait_next_vblank() {
+    if host().agent.is_some() {
+        wait_next_vblank_agent();
+        return;
+    }
     pump_events();
     let cur = vblank_count();
     let target = next_vblank_time(cur);
@@ -522,6 +684,158 @@ pub fn wait_next_vblank() {
     build_pad();
 }
 
+fn wait_next_vblank_agent() {
+    loop {
+        agent_pump_io();
+        let h = host();
+        if h.agent_ready && h.agent_run_frames == 0 {
+            agent_flush_state();
+            std::thread::sleep(Duration::from_micros(200));
+            continue;
+        }
+        if h.agent_ready && h.agent_run_frames != u32::MAX {
+            h.agent_run_frames = h.agent_run_frames.saturating_sub(1);
+        }
+        h.agent_clock = h.agent_clock.wrapping_add(1);
+        break;
+    }
+    pump_events();
+    build_pad();
+}
+
+fn agent_flush_state() {
+    let h = host();
+    let seq = h.agent_snapshot_seq;
+    let need = h
+        .agent
+        .as_ref()
+        .map(|srv| srv.has_client() && srv.last_sent_seq != seq)
+        .unwrap_or(false);
+    if !need {
+        return;
+    }
+    let json = {
+        let names = &h.agent_names;
+        let mouse = h.agent_mouse_pos.or_else(|| {
+            h.ui_pos.map(|(x, y)| (x.round() as i16, y.round() as i16))
+        });
+        agent::state_json(&h.agent_snapshot, names, mouse, h.agent_mouse_buttons)
+    };
+    if let Some(srv) = h.agent.as_mut() {
+        srv.send(&json);
+        srv.last_sent_seq = seq;
+    }
+}
+
+fn agent_pump_io() {
+    let h = host();
+    let (cmds, new_client) = {
+        let Some(srv) = h.agent.as_mut() else {
+            return;
+        };
+        let mut cmds = Vec::new();
+        let nc = srv.poll(&mut cmds);
+        (cmds, nc)
+    };
+    let mut force_send = false;
+    let send_now = new_client && h.agent_ready;
+    for cmd in cmds {
+        match cmd {
+            agent::AgentCommand::State => force_send = true,
+            agent::AgentCommand::Quit => cleanup_and_exit(0),
+            agent::AgentCommand::Step {
+                frames,
+                buttons,
+                lx,
+                ly,
+                rx,
+                ry,
+            } => {
+                h.agent_pad = Some(PadInput {
+                    buttons,
+                    lx,
+                    ly,
+                    rx,
+                    ry,
+                });
+                h.agent_pad_frames = frames;
+                h.agent_run_frames = frames;
+            }
+            agent::AgentCommand::Mouse {
+                x,
+                y,
+                buttons,
+                click_left,
+                click_right,
+                wheel,
+            } => {
+                if let (Some(x), Some(y)) = (x, y) {
+                    h.agent_mouse_pos = Some((x.clamp(0, 319), y.clamp(0, 239)));
+                } else if x.is_some() || y.is_some() {
+                    let (nx, ny) = h.agent_mouse_pos.unwrap_or((160, 120));
+                    h.agent_mouse_pos = Some((x.unwrap_or(nx).clamp(0, 319), y.unwrap_or(ny).clamp(0, 239)));
+                }
+                if let Some(b) = buttons {
+                    let b = b & 3;
+                    let pressed = b & !h.agent_mouse_buttons;
+                    if pressed & 1 != 0 {
+                        h.agent_mouse_clicks_left = h.agent_mouse_clicks_left.saturating_add(1);
+                    }
+                    if pressed & 2 != 0 {
+                        h.agent_mouse_clicks_right = h.agent_mouse_clicks_right.saturating_add(1);
+                    }
+                    h.agent_mouse_buttons = b;
+                }
+                if click_left {
+                    h.agent_mouse_clicks_left = h.agent_mouse_clicks_left.saturating_add(1);
+                }
+                if click_right {
+                    h.agent_mouse_clicks_right = h.agent_mouse_clicks_right.saturating_add(1);
+                }
+                h.agent_mouse_wheel += wheel;
+            }
+        }
+    }
+    if send_now || force_send {
+        let json = {
+            let names = &h.agent_names;
+            let mouse = h.agent_mouse_pos.or_else(|| {
+                h.ui_pos.map(|(x, y)| (x.round() as i16, y.round() as i16))
+            });
+            agent::state_json(&h.agent_snapshot, names, mouse, h.agent_mouse_buttons)
+        };
+        if let Some(srv) = h.agent.as_mut() {
+            srv.send(&json);
+            srv.last_sent_seq = h.agent_snapshot_seq;
+        }
+    }
+}
+
+/// Agent I/O public hooks (called by `psx-io` from the game loop).
+pub fn agent_set_ready() {
+    let h = host();
+    if !h.agent_ready {
+        h.agent_ready = true;
+        h.agent_run_frames = 0;
+        // The world loop's fixed-step clock expects at least one VBlank tick
+        // to be due before its first frame; release it once here.
+        h.agent_clock = h.agent_clock.wrapping_add(1);
+    }
+}
+
+pub fn agent_publish(snap: &voxide_agent::Snapshot) {
+    let h = host();
+    h.agent_snapshot = *snap;
+    h.agent_snapshot_seq = h.agent_snapshot_seq.wrapping_add(1);
+}
+
+pub fn agent_set_item_name(id: u8, name: &str) {
+    let h = host();
+    if (id as usize) < h.agent_names.len() {
+        h.agent_names[id as usize] = name.to_string();
+    }
+}
+
 pub fn sleep_ms(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
@@ -535,8 +849,10 @@ pub fn skip_intro() -> bool {
 fn pump_events() {
     let h = host();
     let mut events = Vec::new();
+    let mut win_size = (0, 0);
     if let Some(sdl) = h.sdl.as_mut() {
         events = sdl.poll_events();
+        win_size = sdl.window_size();
     }
     let mut gamepad = PadRaw::default();
     if let Some(sdl) = h.sdl.as_mut() {
@@ -551,11 +867,19 @@ fn pump_events() {
                     h.keys[*sc as usize] = *down;
                 }
             }
-            Event::MouseMove { dx, dy, .. } => {
+            Event::MouseMove { dx, dy, x, y, .. } => {
                 h.mouse_dx += *dx as f64;
                 h.mouse_dy += *dy as f64;
+                h.ui_win_pos = Some((*x as f32, *y as f32));
             }
             Event::MouseButton { button, down } => {
+                if *down && h.ui_active {
+                    match *button {
+                        1 => h.ui_left_clicks = h.ui_left_clicks.saturating_add(1),
+                        3 => h.ui_right_clicks = h.ui_right_clicks.saturating_add(1),
+                        _ => {}
+                    }
+                }
                 let bit = match *button {
                     1 => 1,
                     3 => 2,
@@ -569,9 +893,175 @@ fn pump_events() {
                     }
                 }
             }
+            Event::Wheel { y } => {
+                if h.ui_active {
+                    h.ui_wheel += *y;
+                }
+            }
             _ => {}
         }
     }
+    if h.ui_active && h.sdl.is_some() {
+        h.ui_pos = h
+            .ui_win_pos
+            .and_then(|(x, y)| map_window_to_game(x, y, win_size));
+    }
+}
+
+fn map_window_to_game(x: f32, y: f32, win: (i32, i32)) -> Option<(f32, f32)> {
+    let (ww, wh) = win;
+    if ww <= 0 || wh <= 0 {
+        return None;
+    }
+    let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, 320, 240);
+    if dw <= 0 || dh <= 0 {
+        return None;
+    }
+    if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
+        return None;
+    }
+    Some((
+        (x - dx as f32) * 320.0 / dw as f32,
+        (y - dy as f32) * 240.0 / dh as f32,
+    ))
+}
+
+/// Q8 PS1-angle units per mouse pixel at 100% sensitivity: 512 Q8 units is
+/// 0.176 degrees per pixel (a 500 px flick turns ~88 degrees).
+pub const MOUSE_LOOK_Q8_PER_PX: f64 = 512.0;
+
+/// Convert raw relative mouse pixels into a Q8 camera angle delta (yaw,
+/// pitch). Pitch is negated so mouse-down looks down.
+pub fn mouse_look_delta(dx: f64, dy: f64, sensitivity: f64) -> (i32, i32) {
+    let k = MOUSE_LOOK_Q8_PER_PX * sensitivity;
+    let yaw = (dx * k).round() as i32;
+    let pitch = (-dy * k).round() as i32;
+    (yaw, pitch)
+}
+
+/// Live gameplay mouse look is direct (uncapped by the stick's max turn
+/// rate) unless the game switches to PS1 stick mode for demo recording.
+pub fn set_mouse_look_direct(on: bool) {
+    let h = host();
+    if h.mouse_direct != on {
+        h.mouse_direct = on;
+        h.mouse_dx = 0.0;
+        h.mouse_dy = 0.0;
+    }
+}
+
+/// Take the accumulated direct mouse-look delta (Q8 PS1-angle units) since
+/// the last frame. Returns zero when the UI cursor is active or stick mode is
+/// in use (the stick path consumes the deltas in `build_pad`).
+pub fn take_mouse_look() -> (i32, i32) {
+    let h = host();
+    if !h.mouse_direct || h.ui_active {
+        if h.ui_active {
+            h.mouse_dx = 0.0;
+            h.mouse_dy = 0.0;
+        }
+        return (0, 0);
+    }
+    let dx = core::mem::take(&mut h.mouse_dx);
+    let dy = core::mem::take(&mut h.mouse_dy);
+    mouse_look_delta(dx, dy, h.cfg.mouse_sensitivity)
+}
+
+/// Game-facing mouse UI poll. Activates/deactivates the absolute cursor and
+/// returns `(position in 320x240 pixels, moved, left_click, right_click, wheel)`.
+pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
+    pump_events();
+    let h = host();
+    let want = active && h.cfg.mouse_ui;
+    if want != h.ui_active {
+        h.ui_active = want;
+        if let Some(sdl) = h.sdl.as_mut() {
+            sdl.set_relative_mouse(!want);
+            sdl.show_cursor(false);
+        }
+        if want {
+            h.ui_prev_pos = None;
+            h.ui_moved = true;
+            h.mouse_dx = 0.0;
+            h.mouse_dy = 0.0;
+            if let Some(sdl) = h.sdl.as_ref() {
+                let (mx, my) = sdl.mouse_state();
+                h.ui_win_pos = Some((mx as f32, my as f32));
+                let win = sdl.window_size();
+                h.ui_pos = h
+                    .ui_win_pos
+                    .and_then(|(x, y)| map_window_to_game(x, y, win));
+            }
+        } else {
+            h.ui_pos = None;
+            h.ui_prev_pos = None;
+            h.ui_moved = false;
+        }
+        h.ui_left_clicks = 0;
+        h.ui_right_clicks = 0;
+        h.ui_wheel = 0;
+    }
+    if !h.ui_active {
+        return (None, false, false, false, 0);
+    }
+    // Headless/scripted virtual cursor: replay `mouse`/`wheel` directives.
+    if h.sdl.is_none() && !h.mouse_tape.is_empty() {
+        let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
+        let frame = secs.max(0.0) as u32;
+        let mut cur_pos = None;
+        let mut cur_buttons = 0u8;
+        let mut wheel = 0i32;
+        for p in &h.mouse_tape {
+            if p.frame > frame {
+                break;
+            }
+            wheel += p.wheel;
+            if p.wheel == 0 {
+                cur_pos = Some((p.x, p.y));
+                cur_buttons = p.buttons;
+            }
+        }
+        if let Some((x, y)) = cur_pos {
+            h.ui_pos = Some((x as f32, y as f32));
+        }
+        let pressed = cur_buttons & !h.ui_virtual_buttons;
+        if pressed & 1 != 0 {
+            h.ui_left_clicks = h.ui_left_clicks.saturating_add(1);
+        }
+        if pressed & 2 != 0 {
+            h.ui_right_clicks = h.ui_right_clicks.saturating_add(1);
+        }
+        h.ui_virtual_buttons = cur_buttons;
+        h.ui_wheel += wheel;
+        let _ = h.ui_virtual_wheel_pending;
+    }
+    if h.sdl.is_none() {
+        if let Some((x, y)) = h.agent_mouse_pos {
+            h.ui_pos = Some((x as f32, y as f32));
+        }
+        let clicks_l = core::mem::take(&mut h.agent_mouse_clicks_left);
+        let clicks_r = core::mem::take(&mut h.agent_mouse_clicks_right);
+        h.ui_left_clicks = h.ui_left_clicks.saturating_add(clicks_l);
+        h.ui_right_clicks = h.ui_right_clicks.saturating_add(clicks_r);
+        let wheel = core::mem::take(&mut h.agent_mouse_wheel);
+        h.ui_wheel += wheel;
+    }
+    let pos = h.ui_pos.map(|(x, y)| {
+        (
+            x.round().clamp(0.0, 319.0) as i16,
+            y.round().clamp(0.0, 239.0) as i16,
+        )
+    });
+    let mut moved = h.ui_moved;
+    if pos != h.ui_prev_pos {
+        moved = true;
+        h.ui_prev_pos = pos;
+    }
+    h.ui_moved = false;
+    let left = core::mem::take(&mut h.ui_left_clicks) > 0;
+    let right = core::mem::take(&mut h.ui_right_clicks) > 0;
+    let wheel = core::mem::take(&mut h.ui_wheel);
+    (pos, moved, left, right, wheel)
 }
 
 /// Invert the game's per-axis look curve `v * (127 + |v|) / 254`.
@@ -682,10 +1172,10 @@ fn build_pad() {
     if key(sdl::SC_V) || key(sdl::SC_J) {
         buttons |= BUTTON_SQUARE;
     }
-    if h.mouse_buttons & 1 != 0 {
+    if !h.ui_active && h.mouse_buttons & 1 != 0 {
         buttons |= BUTTON_R2;
     }
-    if h.mouse_buttons & 2 != 0 {
+    if !h.ui_active && h.mouse_buttons & 2 != 0 {
         buttons |= BUTTON_L2;
     }
 
@@ -786,15 +1276,17 @@ fn build_pad() {
             if let Some(y) = arrow_y {
                 ry = y;
             }
-        } else {
+        } else if !h.ui_active && !h.mouse_direct {
             let gain = 8.0 * h.cfg.mouse_sensitivity;
             let (mx, my) = mouse_look_stick(h.mouse_dx, h.mouse_dy, gain);
             rx = mx;
             ry = my;
         }
     }
-    h.mouse_dx = 0.0;
-    h.mouse_dy = 0.0;
+    if h.ui_active || !h.mouse_direct {
+        h.mouse_dx = 0.0;
+        h.mouse_dy = 0.0;
+    }
 
     let mut pad = PadInput {
         buttons,
@@ -830,6 +1322,15 @@ fn build_pad() {
             }
         }
     }
+    if h.agent_pad_frames > 0 {
+        if let Some(ap) = h.agent_pad {
+            pad = ap;
+        }
+        h.agent_pad_frames -= 1;
+        if h.agent_pad_frames == 0 {
+            h.agent_pad = None;
+        }
+    }
     h.pad = pad;
 }
 
@@ -847,9 +1348,14 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
         }
         argb[i] = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
     }
+    if hst.ui_active {
+        if let Some((gx, gy)) = hst.ui_pos {
+            draw_ui_cursor(&mut argb, w, h, gx, gy);
+        }
+    }
     hst.present_count += 1;
     if let Some(sdl) = hst.sdl.as_mut() {
-        sdl.present(&argb);
+        sdl.present_sized(&argb, w, h);
     }
     if let Some(path) = hst.cfg.shot.clone() {
         if !hst.shot_written && hst.present_count >= hst.cfg.frames.max(1) {
@@ -865,6 +1371,53 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
         && hst.present_count >= hst.cfg.frames.max(1)
     {
         cleanup_and_exit(0);
+    }
+}
+
+/// Classic arrow pointer, scaled with the internal resolution so it matches
+/// the UI pixel size and is captured in headless screenshots too.
+fn draw_ui_cursor(argb: &mut [u32], w: usize, h: usize, gx: f32, gy: f32) {
+    const ARROW: [&str; 19] = [
+        "X............",
+        "XX...........",
+        "X#X..........",
+        "X##X.........",
+        "X###X........",
+        "X####X.......",
+        "X#####X......",
+        "X######X.....",
+        "X#######X....",
+        "X########X...",
+        "X#########X..",
+        "X##########X.",
+        "X#####XXXXXX.",
+        "X##X##X......",
+        "X#X.X##X.....",
+        "XX...X##X....",
+        "X.....X##X...",
+        ".......XX....",
+        ".............",
+    ];
+    let scale = (w / 320).clamp(1, 4) as i32;
+    let ox = (gx * w as f32 / 320.0).round() as i32;
+    let oy = (gy * h as f32 / 240.0).round() as i32;
+    for (row, line) in ARROW.iter().enumerate() {
+        for (col, ch) in line.bytes().enumerate() {
+            let color = match ch {
+                b'X' => 0x0000_0000,
+                b'#' => 0x00ff_ffff,
+                _ => continue,
+            };
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let px = ox + col as i32 * scale + dx as i32;
+                    let py = oy + row as i32 * scale + dy as i32;
+                    if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                        argb[py as usize * w + px as usize] = color;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1051,5 +1604,17 @@ mod tests {
         let (a, _) = mouse_look_stick(3.0, 0.0, 4.0);
         let (b, _) = mouse_look_stick(3.0, 0.0, 8.0);
         assert!(b > a, "higher gain turns farther: {a} vs {b}");
+    }
+
+    #[test]
+    fn direct_mouse_flick_is_not_clamped_like_a_stick() {
+        let (yaw50, _) = mouse_look_delta(50.0, 0.0, 1.0);
+        let (yaw500, _) = mouse_look_delta(500.0, 0.0, 1.0);
+        assert!(yaw500 > yaw50 * 8, "flick must scale with distance: {yaw50} vs {yaw500}");
+        let (_, down) = mouse_look_delta(0.0, 10.0, 1.0);
+        assert!(down < 0, "mouse down looks down: {down}");
+        let (yaw_sens, _) = mouse_look_delta(100.0, 0.0, 2.0);
+        let (yaw_base, _) = mouse_look_delta(100.0, 0.0, 1.0);
+        assert_eq!(yaw_sens, yaw_base * 2);
     }
 }

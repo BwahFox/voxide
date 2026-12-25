@@ -75,9 +75,11 @@ The game itself receives a PS1 DualShock 1 state from the host platform. The
 default PC mapping is:
 
 - **Move**: `W A S D` (D-pad + left stick)
-- **Look**: relative mouse or arrow keys (right stick). Mouse look is
-  pre-compensated for the game's stick deadzone/response curve so it is linear
-  and has no jump at centre; `--mouse-sensitivity PCT` scales it (default 100).
+- **Look**: relative mouse or arrow keys (right stick). Live gameplay uses an
+  uncapped direct mouse look (about 0.176 deg/px at 100%, scaled by
+  `--mouse-sensitivity PCT` and the in-game LOOK SPEED options) so fast flicks
+  work; while recording/playing PS1 demos the game automatically falls back to
+  the original mouse->right-stick mapping so takes stay reproducible.
 - **Cross** (jump / confirm / swim up): `Space` or `Enter`
 - **Circle** (sneak / back): `Left/Right Shift` or `Backspace`
 - **Start** (pause / menu): `Tab` or `Escape`
@@ -98,6 +100,16 @@ Window and display options:
 - The window auto-fits at an integer scale by default; `--scale N` (1..16, or
   `auto`) and `--fullscreen`/`--windowed` are launch options. F11-style
   display settings also live in the in-game OPTIONS tree (the PS1 UI).
+- **PC-enhanced rendering**: `--res N` (1..=4) selects internal rendering
+  resolution (default 2 = 640x480; 4 = 1280x960). Geometry correction
+  (subpixel GTE vertices + perspective-correct texturing) is on by default;
+  `--no-geometry-correction` disables it. `--texture-filter` enables bilinear
+  enhanced texture sampling. `--native-res` selects the exact 320x240 affine
+  PS1 path (`--res 1 --no-geometry-correction --no-texture-filter`).
+- **Mouse UI**: in menus/inventory the software cursor hovers slots and rows;
+  left click acts as Cross (take/place/swap, activate), right click acts as
+  Square in slot grids or Circle/Back in option/craft/cheat/controls menus,
+  and the wheel pages lists/tabs. `--no-mouse-ui` disables the cursor bridge.
 - `--skip-intro` skips the boot intro/splash for automation.
 
 ## Scripted input and AI/headless experiments
@@ -113,7 +125,32 @@ clock. Each line is:
 4 Up, 5 Right, 6 Down, 7 Left, 8 L2, 9 R2, 10 L1, 11 R1, 12 Triangle,
 13 Circle, 14 Cross, 15 Square); optional stick bytes are `0..=255` with
 `128` centred. For example `30 0x4010` holds Up + Cross from frame 30 until
-the next entry.
+the next entry. Mouse directives drive the menu cursor in 320x240 screen
+pixels:
+
+```
+mouse 48 94 117          # move cursor
+mouse 55 94 117 1        # left button down (bit 0 left, bit 1 right)
+mouse 57 94 117 0        # release
+wheel 62 1               # wheel delta (+1 up / -1 down)
+```
+
+Structured agent I/O (no screenshots needed):
+
+```bash
+pc/target/release/voxide-pc --headless --skip-intro --new-world --seed 42 \
+    --card /tmp/agent.mcd --agent-listen 127.0.0.1:7777
+```
+
+The server speaks line-delimited JSON over TCP. On connect and after each
+step it sends a `{"type":"state",...}` snapshot (player/world/menu/hotbar/
+inventory/UI). Send
+`{"op":"step","frames":N,"buttons":B,"lx":128,"ly":128,"rx":128,"ry":128}`
+to advance N frames with PS1 pad input (same button bits as `--script`),
+`{"op":"mouse","x":127,"y":116,"click":"left"}` to drive the UI cursor,
+`{"op":"state"}` for an immediate snapshot, and `{"op":"quit"}` to exit.
+While waiting for a step the game freezes at the frame boundary, so turns are
+deterministic and reproducible.
 
 Host launch shortcuts enter game states without walking the menus:
 
@@ -175,7 +212,11 @@ replaced:
 - `psx-pack` (build-time copy with the MIPS cfg gates removed)
 - thin SDK wrapper packages whose `[lib] path` points directly at the
   `.psoxide` crate sources (GPU/VRAM/font/display/pad/sfx/mc/settings/splash/fx)
-- `voxide-host` (window/input/screenshot/virtual disc/card file/audio)
+- `voxide-host` (window/input/screenshot/virtual disc/card file/audio/agent server)
+- `voxide-pgxp` + `pc/host/psx-gte` (high-precision GTE vertex cache for
+  geometry correction; `psx-gte` compiles the `.psoxide` GTE sources with our
+  host shim)
+- `voxide-agent` (no_std state snapshot shared with the agent server)
 - `voxide-native` (CLI and entry point)
 
 `pc/build.rs` remains only for the separate map editor/tooling modules in

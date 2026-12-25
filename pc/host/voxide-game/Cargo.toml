@@ -12,6 +12,7 @@ name = "voxide_game"
 path = "../../../game/src/main.rs"
 
 [dependencies]
+voxide-agent = { path = "../voxide-agent" }
 psx-telemetry = { path = "../../../.psoxide/sdk/crates/psx-telemetry" }
 psx-rt = { path = "../psx-rt" }
 psx-sfx = { path = "../psx-sfx" }
@@ -26,7 +27,7 @@ psx-splash = { path = "../psx-splash" }
 psx-core = { path = "../psx-core" }
 psx-vram = { path = "../psx-vram" }
 psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
-psx-gte = { path = "../../../.psoxide/sdk/crates/psx-gte" }
+psx-gte = { package = "voxide-psx-gte", path = "../psx-gte" }
 psx-spu = { path = "../psx-spu" }
 psx-pack = { path = "../psx-pack" }
 psx-mc = { path = "../psx-mc" }

@@ -11,3 +11,4 @@ name = "voxide_host"
 path = "src/lib.rs"
 
 [dependencies]
+voxide-agent = { path = "../voxide-agent" }

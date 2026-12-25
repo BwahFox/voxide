@@ -19,11 +19,25 @@ console cannot share with a desktop computer:
   `MUSIC<n>.XA`, `INTRO.XA`, `DEMO<n>.VXD`, `LAYOUT<n>.DAT`). The built-in
   soundtrack and jukebox work through the host audio path.
 - Presentation is a native window (or headless PPM capture) showing the PS1
-  GPU's 320x240 VRAM output; integer window scaling/fullscreen and 4:3
-  pillarboxing are host window features.
+  GPU's VRAM output. PC-exclusive enhancements render the PS1 command stream
+  at a higher internal resolution (default 2x = 640x480; `--res 1..4` up to
+  1280x960), with optional PGXP-style geometry correction (subpixel vertices
+  from a high-precision GTE projection side channel + perspective-correct
+  texturing) and bilinear texture filtering (`--texture-filter`). The faithful
+  320x240 affine/integer PS1 path remains selectable (`--native-res` or
+  `--res 1 --no-geometry-correction --no-texture-filter`). Integer window
+  scaling/fullscreen and 4:3 pillarboxing are host window features.
 - PS1 pad input is mapped to PC keyboard/mouse and SDL gamepads; the game
-  itself only sees `psx_pad::PadState` as on a console. A scripted pad tape
-  (`--script`) provides deterministic input for AI experiments and tests.
+  itself only sees `psx_pad::PadState` as on a console except for PC-only
+  extensions: uncapped direct mouse look for live play (the PS1 stick path is
+  kept while recording/playing demos so takes stay reproducible) and a
+  software mouse cursor for menu/inventory hover, click and wheel navigation.
+  A scripted pad/mouse tape (`--script`) provides deterministic input for AI
+  experiments and tests.
+- Structured agent I/O (`--agent-listen ADDR`): a non-blocking TCP JSON-lines
+  server publishes the game's player/inventory/menu state and steps frames
+  deterministically with pad/mouse actions, so agents can play/observe without
+  screenshots.
 - The map editor and card/save CLI utilities remain PC-only extras.
 
 ## Architecture: one game, a host platform layer
@@ -51,11 +65,12 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   so the game crate is compiled from the PS1 tree as a host library. Every
   `mod` resolves to the real `game/src/*.rs`; `include_bytes!` reads the real
   `assets/layouts/LAYOUT1.DAT`.
-- The only game-source changes for the host are three small
-  `#[cfg(not(target_arch = "mips"))]` hooks in `game/src/main.rs`:
-  `pub fn main` with `no_mangle` kept only on MIPS, host-only startup actions
-  (`--new-world`, `--load-slot`, `--demo`), and `--skip-intro`. They compile
-  out completely on the PS1 build.
+- Game-source changes for the host are all
+  `#[cfg(not(target_arch = "mips"))]` hooks and compile out completely on the
+  PS1 build: `pub fn main` with `no_mangle` kept only on MIPS, host-only
+  startup actions (`--new-world`, `--load-slot`, `--demo`), `--skip-intro`,
+  direct mouse look, mouse UI hover helpers in the menu modules, and the
+  structured agent snapshot publisher.
 - Pure SDK crates are used directly from `.psoxide`. Hardware-facing SDK
   crates are thin wrapper packages in `pc/host/` whose `[lib] path` points at
   the `.psoxide` source and whose dependencies point at the host shims, so the
@@ -94,11 +109,79 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   serde and timing diagnostics removed.
 - **`voxide-host`** — platform services shared by the shims:
   `Instant`-based 60 Hz VBlank clock (scalable with `--speed`), SDL2 window,
-  keyboard/mouse/gamepad mapping, relative-mouse look, scripted pad tape,
+  keyboard/mouse/gamepad mapping, direct mouse look + mouse-look stick
+  fallback for demos, absolute mouse UI cursor and scripted mouse tape,
   headless PPM screenshots, virtual disc registry, memory-card image
-  persistence, and SDL2_mixer playback of decoded SPU SFX and XA music.
+  persistence, SDL2_mixer playback of decoded SPU SFX and XA music, and the
+  TCP agent I/O server.
+- **`voxide-ps1-gpu`** — also contains the optional enhanced rasterizer
+  (`src/gpu/enhanced.rs`): scaled 15-bit framebuffer mirror of the VRAM screen
+  region, top-left-rule coverage, perspective-correct UVs, optional bilinear
+  sampling; disabled for the faithful PS1 path. The vendored PS1 span loops
+  stay untouched.
+- **`voxide-pgxp`** — high-precision projected-vertex cache keyed by integer
+  GTE SXY with a small sealed-corner tolerance and camera depth.
+- **`psx-gte`** (`pc/host/psx-gte`, package `voxide-psx-gte`) — host wrapper
+  that compiles the `.psoxide` `psx-gte` sources against our `host.rs`; the
+  shim records exact GTE state results and high-precision RTPS/RTPT
+  projections for `voxide-pgxp` while keeping the bit-exact software GTE.
+- **`voxide-agent`** — `no_std` snapshot types shared by the game and the host
+  agent server.
 - **`voxide-native`** — CLI parsing and entry point used by both
   `voxide-native` and `voxide-pc`.
+
+### PC-exclusive enhancements
+
+- **Increased resolution**: default internal scale 2 (640x480), `--res N`
+  (1..=4, up to 1280x960). The enhanced path rasterizes the same GP0 commands
+  into a scaled 15-bit mirror of the VRAM screen region while VRAM remains the
+  native 1 MiB texture store. Fills/uploads/VRAM copies are mirrored so
+  loading frames and clears stay coherent. `--texture-filter` enables bilinear
+  enhanced texture sampling.
+- **Geometry correction**: default on, `--no-geometry-correction` disables.
+  The host GTE wrapper records a float projection + camera depth for every
+  RTPS/RTPT alongside the exact integer SXY. The enhanced rasterizer matches
+  primitive vertices to that cache (tolerating the game's 3 px T-junction
+  seal), uses subpixel positions to remove vertex wobble, and interpolates
+  texture UVs perspective-correctly. Projections that saturate/clamp far from
+  their integer SXY are rejected from the cache; untextured primitives and
+  screen-axis-aligned textured quads stay screen-space so 2D HUD/menu/logo
+  rectangles never alias onto nearby 3D vertices. `--native-res` selects the
+  exact PS1 path.
+- **Mouse UI**: in menus/inventory a software cursor (captured in headless
+  screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
+  click acts as Square in slot grids or Circle/Back in option menus, wheel
+  pages lists/tabs. `--no-mouse-ui` disables it.
+- **Mouse flick look**: live gameplay applies raw mouse deltas directly
+  (`512` Q8 PS1-angle units per pixel at 100% sensitivity, scaled by
+  `--mouse-sensitivity` and in-game look speed) so fast flicks are not capped
+  by the right stick's maximum turn rate. `--speed`/demos: while recording or
+  playing a PS1 demo the host automatically uses the original mouse->right-
+  stick mapping, so recorded takes remain reproducible in VXDM format.
+
+### Structured agent I/O
+
+`--agent-listen 127.0.0.1:PORT` starts a single-client line-delimited JSON
+server and drives the host on a deterministic virtual VBlank clock; once the
+world loop starts, the game freezes at the frame boundary until the agent
+steps it:
+
+- On connect (and after each step) the server sends a `{"type":"state",...}`
+  JSON line with frame, menu, player block/world coordinates, yaw/pitch,
+  health/food/air, flags, selected slot, day/dimension, hotbar/inventory
+  items (with names/counts/durability), and UI page/cursor/carry/craft/options
+  state.
+- `{"op":"step","frames":N,"buttons":B,"lx":128,"ly":128,"rx":128,"ry":128}`
+  advances `N` frames with that PS1 active-high button mask/sticks and returns
+  the resulting state. `buttons` uses the same bit mask as `--script`.
+- `{"op":"state"}` requests the current snapshot immediately.
+- `{"op":"mouse","x":127,"y":116,"click":"left"}` (or `buttons`, `wheel`)
+  drives the PC UI cursor/clicks for inventory/menu control.
+- `{"op":"quit"}` saves the card and exits.
+
+`--script FILE` also accepts `mouse <frame> <x> <y> [buttons]` and
+`wheel <frame> <delta>` directives (in 320x240 screen pixels), which drives
+the same headless UI cursor for deterministic tests/captures.
 
 ### Low-address layout requirement
 
@@ -128,7 +211,7 @@ addressing layer.
 
 | PS1 hardware / SDK | Host implementation |
 | --- | --- |
-| GPU GP0/GP1/VRAM | `voxide-ps1-gpu` PS1 GPU rasterizer; 320x240 VRAM to SDL texture/PPM |
+| GPU GP0/GP1/VRAM | `voxide-ps1-gpu` PS1 GPU rasterizer + optional enhanced scaled/perspective rasterizer; 320x240 or 2x..4x RGBA to SDL texture/PPM |
 | GPU DMA linked lists | `psx-io` linked-list walker over low-address OT/packet chains |
 | SPU registers/RAM/ADPCM | `psx-io::host_spu` register file + RAM + ADPCM decode; SDL2_mixer |
 | CD-ROM / ISO / XA | virtual disc of repo assets + synthesized WORLD.PAK; timeline XA player + decoded WAV music |
@@ -137,7 +220,8 @@ addressing layer.
 | `psx_mc` hardware card | real `psx_mc::HardwareCard` over host SIO0 card model |
 | `psx_pack` pack scanning | real `psx_pack::cd::find_entry`/loaders over host `SectorReader` |
 | `psx_settings` profile | real profile code over host card/token |
-| Keyboard/mouse/gamepad/tape | `voxide-host` input mapping into `psx_pad::PadState` |
+| Keyboard/mouse/gamepad/tape | `voxide-host` input mapping into `psx_pad::PadState`; direct mouse-look channel + mouse UI + scripted pad/mouse tape |
+| Agent interaction | `voxide-agent` snapshot + `voxide-host` TCP JSON-lines server (`--agent-listen ADDR`), deterministic `step` frame control |
 
 ## Parity matrix
 

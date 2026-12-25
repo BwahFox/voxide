@@ -27,6 +27,7 @@
 
 mod blend;
 mod commands;
+mod enhanced;
 mod idle;
 mod irq_quirk;
 mod raster;
@@ -46,6 +47,7 @@ use span::{Clip, Plotter, TexFetch, TexTri};
 use status::GpuStatus;
 
 use crate::vram::{Vram, VRAM_HEIGHT, VRAM_WIDTH};
+use enhanced::Enhanced;
 use commands::gp0_packet_size;
 
 /// Physical address of the GP0 / GPUREAD port.
@@ -329,6 +331,10 @@ pub struct Gpu {
     tex_rect_flip_x: bool,
     /// Vertical-flip flag for textured rectangles (GP0 0xE1 bit 13).
     tex_rect_flip_y: bool,
+
+    /// PC-exclusive enhanced rendering state (resolution scale, geometry
+    /// correction, filtering). Inactive on the faithful PS1 path.
+    enhanced: Enhanced,
 
     /// Active polyline receive state. `None` when no polyline is in
     /// flight; `Some(...)` between a polyline start packet and its
@@ -795,6 +801,7 @@ impl Gpu {
             dither_enabled: false,
             tex_rect_flip_x: false,
             tex_rect_flip_y: false,
+            enhanced: Enhanced::new(),
             polyline: None,
             polyline_cmd_log_index: None,
             wireframe_enabled: false,
@@ -1263,6 +1270,9 @@ impl Gpu {
     /// field by field is put together. `display_rgba8` and `display_hash`
     /// always weave, so recorded hashes do not depend on the choice.
     pub fn display_rgba8_with(&self, deinterlace: Deinterlace) -> (Vec<u8>, u32, u32) {
+        if let Some(enhanced) = self.display_rgba8_enhanced() {
+            return enhanced;
+        }
         let da = self.display_area();
         let vram_w = crate::VRAM_WIDTH as u16;
         let vram_h = crate::VRAM_HEIGHT as u16;
@@ -3374,6 +3384,12 @@ impl Gpu {
                 }
             }
         }
+        self.enh_clear_sync(
+            dx as u16,
+            dy,
+            (w as u32).min(0x3ff) as u16,
+            h,
+        );
     }
 
     // --- Primitive rasterization ---
@@ -3410,6 +3426,10 @@ impl Gpu {
         let v1 = self.decode_vertex(self.gp0_fifo[2]);
         let v2 = self.decode_vertex(self.gp0_fifo[3]);
         let v3 = self.decode_vertex(self.gp0_fifo[4]);
+        if self.enhanced.enabled() {
+            self.enh_draw_mono_quad([v0, v1, v2, v3], color, mode);
+            return;
+        }
         self.rasterize_triangle(v1, v3, v2, color, mode);
         self.rasterize_triangle(v0, v1, v2, color, mode);
     }
@@ -3443,6 +3463,10 @@ impl Gpu {
         let v2 = self.decode_vertex(self.gp0_fifo[5]);
         let c3 = self.gp0_fifo[6] & 0x00ff_ffff;
         let v3 = self.decode_vertex(self.gp0_fifo[7]);
+        if self.enhanced.enabled() {
+            self.enh_draw_shaded_quad([v0, v1, v2, v3], [c0, c1, c2, c3], mode);
+            return;
+        }
         self.rasterize_shaded_triangle(v1, v3, v2, c1, c3, c2, mode);
         self.rasterize_shaded_triangle(v0, v1, v2, c0, c1, c2, mode);
     }
@@ -3605,6 +3629,10 @@ impl Gpu {
         }
         self.update_clut_if_needed(clut_word);
         let tpage_mode = self.tex_blend_mode;
+        if self.enhanced.enabled() {
+            self.enh_paint_textured_rect(x, y, w, h, u0, v0, semi_trans, tint, tpage_mode);
+            return;
+        }
 
         let left = x.max(self.draw_area_left as i32);
         let top = y.max(self.draw_area_top as i32);
@@ -3770,6 +3798,10 @@ impl Gpu {
         if w <= 0 || h <= 0 {
             return;
         }
+        if self.enhanced.enabled() {
+            self.enh_paint_rect_at_uv(x, y, w, h, color, mode);
+            return;
+        }
         let left = x.max(self.draw_area_left as i32);
         let top = y.max(self.draw_area_top as i32);
         let right = (x + w - 1).min(self.draw_area_right as i32);
@@ -3854,6 +3886,10 @@ impl Gpu {
             return;
         }
         if triangle_exceeds_hw_extent(v0, v1, v2) {
+            return;
+        }
+        if self.enhanced.enabled() {
+            self.enh_draw_mono_tri([v0, v1, v2], color, mode);
             return;
         }
         // PS1 silicon triangle coverage (half-pixel-biased DDA), from
@@ -3948,6 +3984,21 @@ impl Gpu {
         } else {
             split_tint(cmd & 0x00ff_ffff)
         };
+        if self.enhanced.enabled() {
+            let blend = self.tex_blend_mode;
+            let raw = tint == RAW_TEXTURE_TINT;
+            self.enh_draw_textured_quad(
+                [v0, v1, v2, v3],
+                [t0, t1, t2, t3],
+                tint,
+                raw,
+                None,
+                semi,
+                blend,
+                clut_word,
+            );
+            return;
+        }
         if self.rasterize_axis_aligned_textured_quad(
             v0, v1, v2, v3, t0, t1, t2, t3, clut_word, semi, tint,
         ) {
@@ -4028,6 +4079,20 @@ impl Gpu {
         // flag is bit 0 of the opcode byte (= bit 24 of the cmd word),
         // not bit 0 of the full cmd word.
         let raw = (cmd >> 24) & 1 != 0;
+        if self.enhanced.enabled() {
+            let blend = self.tex_blend_mode;
+            self.enh_draw_textured_quad(
+                [v0, v1, v2, v3],
+                [t0, t1, t2, t3],
+                RAW_TEXTURE_TINT,
+                raw,
+                Some([c0, c1, c2, c3]),
+                semi,
+                blend,
+                clut_word,
+            );
+            return;
+        }
         self.rasterize_textured_shaded_triangle(
             v1, v3, v2, t1, t3, t2, c1, c3, c2, clut_word, semi, raw,
         );
@@ -4245,6 +4310,18 @@ impl Gpu {
         }
         self.update_clut_if_needed(clut_word);
         let tpage_mode = self.tex_blend_mode;
+        if self.enhanced.enabled() {
+            self.enh_draw_textured_tri(
+                [v0, v1, v2],
+                [t0, t1, t2],
+                RAW_TEXTURE_TINT,
+                raw_texture,
+                Some([c0, c1, c2]),
+                semi_trans,
+                tpage_mode,
+            );
+            return;
+        }
 
         let r = |c: u32| (c & 0xff) as i32;
         let g = |c: u32| ((c >> 8) & 0xff) as i32;
@@ -4597,6 +4674,19 @@ impl Gpu {
         }
         self.update_clut_if_needed(clut_word);
         let tpage_mode = self.tex_blend_mode;
+        if self.enhanced.enabled() {
+            let raw = tint == RAW_TEXTURE_TINT;
+            self.enh_draw_textured_tri(
+                [v0, v1, v2],
+                [t0, t1, t2],
+                tint,
+                raw,
+                None,
+                semi_trans,
+                tpage_mode,
+            );
+            return;
+        }
         // Hardware dithers texture-blended (non-raw) polygons even
         // without Gouraud shading: a flat-tint textured prim still
         // gets the 4×4 ordered dither when GP0 0xE1 bit 9 is set.
@@ -4652,6 +4742,10 @@ impl Gpu {
             return;
         }
         if triangle_exceeds_hw_extent(v0, v1, v2) {
+            return;
+        }
+        if self.enhanced.enabled() {
+            self.enh_draw_shaded_tri([v0, v1, v2], [c0, c1, c2], mode);
             return;
         }
         // Channel-extract closures -- r/g/b are low/mid/high bytes of the
@@ -4865,6 +4959,10 @@ impl Gpu {
         mode: BlendMode,
         _interpolate: bool,
     ) {
+        if self.enhanced.enabled() {
+            self.enh_draw_line(v0, v1, 0, 0, mode, false, c0);
+            return;
+        }
         for_each_line_pixel(v0, v1, |x, y, _step, _steps, _swapped| {
             self.plot_line_pixel(x, y, c0, mode);
         });
@@ -4907,6 +5005,10 @@ impl Gpu {
         c1: u32,
         mode: BlendMode,
     ) {
+        if self.enhanced.enabled() {
+            self.enh_draw_line(v0, v1, c0, c1, mode, true, 0);
+            return;
+        }
         let (min_x, max_x) = (self.draw_area_left as i32, self.draw_area_right as i32);
         let (min_y, max_y) = (self.draw_area_top as i32, self.draw_area_bottom as i32);
         for_each_line_pixel(v0, v1, |x, y, step, steps, swapped| {
@@ -4988,7 +5090,7 @@ impl Gpu {
         // transfer so the per-pixel writer can honour them.
         let mask_check = self.mask_check_before_draw;
         let mask_set = self.mask_set_on_draw;
-        let done = {
+        let (done, rect) = {
             let Some(t) = self.vram_upload.as_mut() else {
                 return;
             };
@@ -4997,10 +5099,11 @@ impl Gpu {
             Self::write_upload_pixel(t, pix_a, &mut self.vram, mask_check, mask_set);
             Self::write_upload_pixel(t, pix_b, &mut self.vram, mask_check, mask_set);
             t.remaining = t.remaining.saturating_sub(1);
-            t.remaining == 0
+            (t.remaining == 0, (t.x, t.y, t.w, t.h))
         };
         if done {
             self.vram_upload = None;
+            self.enh_clear_sync(rect.0, rect.1, rect.2, rect.3);
         }
     }
 
@@ -5078,6 +5181,7 @@ impl Gpu {
             vram[base + x..base + x + first].fill(color15);
             vram[base..base + (w - first)].fill(color15);
         }
+        self.enh_clear_sync(x as u16, y, w as u16, h);
     }
 }
 

@@ -18,6 +18,8 @@ pub mod irq;
 pub mod iso;
 pub mod periph;
 pub mod timers;
+pub mod ui;
+pub mod agent;
 
 /// Low-level MMIO shims are never called by the host SDK paths, but some
 /// crates still name them; keep harmless stubs.

@@ -9,12 +9,22 @@ pub fn usage(prog: &str) {
         "{prog} - native port of the PS1 game
 
 USAGE:
-  {prog} [--card PATH] [--skip-intro] [--scale N|auto] [--fullscreen|--windowed] [play]
+  {prog} [--card PATH] [--skip-intro] [--scale N|auto] [--res N] [--texture-filter]
+        [--geometry-correction|--no-geometry-correction] [--fullscreen|--windowed] [play]
   {prog} --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
         [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
+  --res N (1..4) selects internal rendering resolution (default 2, 640x480).
+  Geometry correction (subpixel vertices + perspective-correct textures) is on
+  by default; use --no-geometry-correction for the faithful PS1 path.
+  --texture-filter enables bilinear enhanced texture sampling.
+  --agent-listen 127.0.0.1:PORT starts the structured JSON-lines agent server.
   Card/save subcommands are handled by the voxide-pc binary.
 "
     );
+}
+
+fn parse_res(s: &str) -> Option<u8> {
+    s.trim().parse::<u8>().ok().map(|v| v.clamp(1, 4))
 }
 
 fn parse_scale(s: &str) -> Option<u8> {
@@ -128,6 +138,40 @@ pub fn run_cli(args: &[String], prog: &str) {
                 }
             }
             a if a.starts_with("--scale=") => cfg.scale = parse_scale(&a[8..]),
+            "--res" | "--resolution" | "--render-scale" => {
+                i += 1;
+                if i < args.len() {
+                    if let Some(v) = parse_res(&args[i]) {
+                        cfg.res_scale = v;
+                    }
+                }
+            }
+            a if a.starts_with("--res=") => {
+                if let Some(v) = parse_res(&a[6..]) {
+                    cfg.res_scale = v;
+                }
+            }
+            a if a.starts_with("--resolution=") => {
+                if let Some(v) = parse_res(&a[13..]) {
+                    cfg.res_scale = v;
+                }
+            }
+            a if a.starts_with("--render-scale=") => {
+                if let Some(v) = parse_res(&a[15..]) {
+                    cfg.res_scale = v;
+                }
+            }
+            "--geometry-correction" => cfg.geometry_correction = true,
+            "--no-geometry-correction" => cfg.geometry_correction = false,
+            "--no-mouse-ui" => cfg.mouse_ui = false,
+            "--mouse-ui" => cfg.mouse_ui = true,
+            "--texture-filter" => cfg.texture_filter = true,
+            "--no-texture-filter" => cfg.texture_filter = false,
+            "--native-res" => {
+                cfg.res_scale = 1;
+                cfg.geometry_correction = false;
+                cfg.texture_filter = false;
+            }
             "--fullscreen" => cfg.fullscreen = true,
             "--windowed" => cfg.fullscreen = false,
             "--assets" => {
@@ -144,6 +188,15 @@ pub fn run_cli(args: &[String], prog: &str) {
                 }
             }
             a if a.starts_with("--script=") => cfg.input_script = Some(PathBuf::from(&a[9..])),
+            "--agent-listen" => {
+                i += 1;
+                if i < args.len() {
+                    cfg.agent_listen = Some(args[i].clone());
+                }
+            }
+            a if a.starts_with("--agent-listen=") => {
+                cfg.agent_listen = Some(a[15..].to_string());
+            }
             "--exit-after-frames" => cfg.exit_after_frames = true,
             "--play" => {}
             "help" | "--help" | "-h" => {
@@ -170,8 +223,12 @@ pub fn run_cli(args: &[String], prog: &str) {
         std::env::set_var("SDL_VIDEODRIVER", "dummy");
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
-    if cfg.shot.is_some() || headless_flag {
+    if cfg.shot.is_some() || (headless_flag && cfg.agent_listen.is_none()) {
         cfg.exit_after_frames = true;
+    }
+    if cfg.agent_listen.is_some() && cfg.shot.is_none() {
+        cfg.exit_after_frames = false;
+        cfg.frames = u32::MAX;
     }
     voxide_host::init(cfg);
     voxide_game::main();

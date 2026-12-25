@@ -1,0 +1,18 @@
+[package]
+name = "voxide-psx-gte"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+doctest = false
+test = false
+name = "psx_gte"
+path = "src/lib.rs"
+
+[dependencies]
+psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
+psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+psx-gte-core = { path = "../../../.psoxide/sdk/crates/psx-gte-core" }
+voxide-pgxp = { path = "../voxide-pgxp" }

@@ -12,9 +12,11 @@ fn usage() {
         "voxide-pc {} - native PC port of VoXide Deluxe
 
 USAGE:
-  voxide-pc [--card PATH] [--skip-intro] [--scale N|auto] [--fullscreen|--windowed] [play]
+  voxide-pc [--card PATH] [--skip-intro] [--scale N|auto] [--res N] [--texture-filter]
+            [--geometry-correction|--no-geometry-correction] [--fullscreen|--windowed] [play]
   voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
             [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
+  voxide-pc --headless --skip-intro --new-world --agent-listen 127.0.0.1:7777
   voxide-pc card new PATH                 create a formatted 128 KiB PS1 card
   voxide-pc card list PATH                list files on a PS1 card image
   voxide-pc card extract PATH NAME OUT    extract a file payload from a card

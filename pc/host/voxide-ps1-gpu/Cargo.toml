@@ -13,3 +13,4 @@ path = "src/lib.rs"
 
 [dependencies]
 psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
+voxide-pgxp = { path = "../voxide-pgxp" }

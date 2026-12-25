@@ -11,8 +11,10 @@ name = "psx_io"
 path = "src/lib.rs"
 
 [dependencies]
+voxide-agent = { path = "../voxide-agent" }
 psx-hw = { path = "../../../.psoxide/crates/psx-hw" }
 psx-math = { path = "../../../.psoxide/sdk/crates/psx-math" }
 voxide-host = { path = "../voxide-host" }
 voxide-ps1-gpu = { path = "../voxide-ps1-gpu" }
+voxide-pgxp = { path = "../voxide-pgxp" }
 

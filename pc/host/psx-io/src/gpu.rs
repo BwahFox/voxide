@@ -12,7 +12,10 @@ fn gpu() -> &'static mut voxide_ps1_gpu::Gpu {
     unsafe {
         let slot = &mut *addr_of_mut!(GPU);
         if slot.is_none() {
-            *slot = Some(voxide_ps1_gpu::Gpu::new());
+            let mut g = voxide_ps1_gpu::Gpu::new();
+            let (scale, geometry, filter) = voxide_host::enhance_config();
+            g.set_enhanced(scale, geometry, filter);
+            *slot = Some(g);
         }
         slot.as_mut().unwrap_unchecked()
     }
@@ -33,6 +36,9 @@ fn push_gp1(word: u32) {
 fn present_now() {
     let (rgba, w, h) = gpu().display_rgba8();
     voxide_host::present_frame(&rgba, w as usize, h as usize);
+    // The GPU has consumed this frame's primitives; start a fresh PGXP
+    // vertex cache for the next frame's projections.
+    voxide_pgxp::begin_frame();
 }
 
 pub const LOADING_FRAME: (u16, u16, u16, u16) = (0, 0, 320, 240);
