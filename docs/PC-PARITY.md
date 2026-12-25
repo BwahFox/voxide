@@ -1,7 +1,7 @@
 # Native PC port: true-port architecture and parity
 
 Status: the PC port is now a **true native port of the PS1 game source**
-(`pc-port`, unreleased after 1.1.1). The earlier parallel `pc/src/game.rs`
+(`pc-port`, 1.1.2). The earlier parallel `pc/src/game.rs`
 reimplementation and its duplicate gameplay/UI/demo/audio modules have been
 retired; the `voxide-pc` binary runs the actual `game/src/main.rs` and every
 game module through a host platform layer.

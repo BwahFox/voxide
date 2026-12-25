@@ -303,11 +303,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxide-agent"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "voxide-game"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "psx-core",
  "psx-display",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "voxide-host"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "glow",
  "voxide-agent",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "voxide-native"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "voxide-game",
  "voxide-host",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "voxide-pc"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "psx-display",
  "psx-math",
@@ -364,11 +364,11 @@ dependencies = [
 
 [[package]]
 name = "voxide-pgxp"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "voxide-ps1-gpu"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "psx-hw",
  "voxide-pgxp",
