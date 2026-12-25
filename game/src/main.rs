@@ -11722,6 +11722,19 @@ fn clip_line_segment(mut a: ClipVert, mut b: ClipVert) -> Option<(ClipVert, Clip
     Some((a, b))
 }
 
+/// PC-only: publish a software-projected world vertex's float screen position
+/// and camera depth so geometry correction can draw clipped/near faces from
+/// floating-point vertices with perspective-correct texturing.
+#[inline]
+fn pgxp_world_vertex(x: i16, y: i16, cam_x: i32, cam_y: i32, cam_z: i32) {
+    #[cfg(not(target_arch = "mips"))]
+    psx_io::ui::pgxp_record_world(x, y, cam_x, cam_y, cam_z, proj_cx(), CY, PROJ_H);
+    #[cfg(target_arch = "mips")]
+    {
+        let _ = (x, y, cam_x, cam_y, cam_z);
+    }
+}
+
 #[inline]
 fn clip_project(p: &ClipVert) -> Proj {
     // Clipping guarantees NEAR_Z <= z <= FAR_Z, so use the renderer's 1/z
@@ -11729,11 +11742,10 @@ fn clip_project(p: &ClipVert) -> Proj {
     // divides per emitted vertex dominated the tessellated close-face path.
     // SAFETY: clipping keeps NEAR_Z <= z <= FAR_Z and RECIP_LEN = FAR_Z + 1.
     let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize) };
-    Proj {
-        x: (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16,
-        y: (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16,
-        z: p.z,
-    }
+    let x = (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16;
+    let y = (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16;
+    pgxp_world_vertex(x, y, p.x, p.y, p.z);
+    Proj { x, y, z: p.z }
 }
 
 #[inline]
@@ -12921,9 +12933,12 @@ fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4
         }
         let zc = if z > FAR_Z { FAR_Z } else { z };
         let r = unsafe { RECIP[zc as usize] };
+        let px = (proj_cx() as i32 + ((x * r) >> 16)).clamp(-1023, 1023) as i16;
+        let py = (CY as i32 - ((y * r) >> 16)).clamp(-511, 511) as i16;
+        pgxp_world_vertex(px, py, x, y, zc);
         out[i] = Proj {
-            x: (proj_cx() as i32 + ((x * r) >> 16)).clamp(-1023, 1023) as i16,
-            y: (CY as i32 - ((y * r) >> 16)).clamp(-511, 511) as i16,
+            x: px,
+            y: py,
             z: zc,
         };
         i += 1;
@@ -13179,9 +13194,12 @@ fn project_world(cam: &Camera, p: (i32, i32, i32)) -> Option<Proj> {
 
     // 1/z from the table -> two multiplies + shifts instead of two divides.
     let r = unsafe { RECIP[zc as usize] };
+    let px = (proj_cx() as i32 + ((xr * r) >> 16)).clamp(-1023, 1023) as i16;
+    let py = (CY as i32 - ((yr * r) >> 16)).clamp(-511, 511) as i16;
+    pgxp_world_vertex(px, py, xr, yr, zc);
     Some(Proj {
-        x: (proj_cx() as i32 + ((xr * r) >> 16)).clamp(-1023, 1023) as i16,
-        y: (CY as i32 - ((yr * r) >> 16)).clamp(-511, 511) as i16,
+        x: px,
+        y: py,
         z: zc,
     })
 }
