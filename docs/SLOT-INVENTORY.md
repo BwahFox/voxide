@@ -171,6 +171,8 @@ The current off-hand is inert (display/swap/storage only). Give it real
 Minecraft-like fallback behavior:
 
 - Off-hand holds a real `ItemStack` (count/durability).
+- Incoming items top up an existing matching non-empty off-hand stack before
+  the hotbar/storage; an empty off-hand is not auto-filled.
 - A torch in the off-hand provides the same held-torch light as a main-hand
   torch.
 - L2/use first tries the main-hand stack (use/place/eat/interact as today).

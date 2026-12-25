@@ -851,6 +851,23 @@ impl SlotInventory {
         add_stack_to_slots(&mut self.slots, stack)
     }
 
+    /// Like [`add_stack`](Self::add_stack), but first tops up an existing
+    /// matching non-empty off-hand stack if it has room. An empty off-hand is
+    /// left alone, so pickups never fill it automatically.
+    pub fn add_stack_with_offhand(&mut self, mut stack: ItemStack) -> ItemStack {
+        if stack.is_empty() {
+            return ItemStack::EMPTY;
+        }
+        if self.offhand.matches(&stack) && self.offhand.count < self.offhand.max_stack() {
+            let left = self.offhand.add_count(stack.count as u16) as u8;
+            stack.count = left;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        self.add_stack(stack)
+    }
+
     /// Number of `item` across the 36 main/hotbar slots (not armor/off-hand).
     pub fn count_item(&self, item: u8) -> u16 {
         count_item_in_slots(&self.slots, item)
@@ -1012,6 +1029,25 @@ mod tests {
         assert_eq!(inv.offhand.count, 12);
         inv.armor[0] = ItemStack::new(ARMOR0, 1);
         assert_eq!(inv.armor[0].durability, ARMOR_DUR[0][0]);
+    }
+
+    #[test]
+    fn pickups_top_up_a_matching_offhand_stack_only() {
+        let mut inv = SlotInventory::new();
+        inv.offhand = ItemStack::new(5, 58);
+        let left = inv.add_stack_with_offhand(ItemStack::new(5, 10));
+        assert!(left.is_empty());
+        assert_eq!(inv.offhand.count, 64);
+        assert_eq!(inv.count_item(5), 4, "overflow goes to main storage");
+        // A full offhand falls through to normal storage.
+        let left = inv.add_stack_with_offhand(ItemStack::new(5, 3));
+        assert!(left.is_empty());
+        assert_eq!(inv.count_item(5), 7);
+        // An empty offhand is not filled by pickups.
+        let mut empty = SlotInventory::new();
+        assert!(empty.add_stack_with_offhand(ItemStack::new(5, 8)).is_empty());
+        assert!(empty.offhand.is_empty());
+        assert_eq!(empty.count_item(5), 8);
     }
 
     #[test]

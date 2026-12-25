@@ -29,7 +29,7 @@ New in v1.0.0 (1.0 / 0.10 slot inventory):
   DEMO7 Greenvale remains the original v24/layout 0 recording for legacy
   playback. All demo playback and recording still require the game disc.
 - Host tools save-inspect and save-vacuum understand v25 saves (chests and
-  vehicle tail); the PS1 shipping link leaves 18,216 B free RAM and 8,136 B
+  vehicle tail); the PS1 shipping link leaves 17,416 B free RAM and 7,336 B
   boot-overlay headroom, and the full no-hardware gate suite passes.
 - Also includes the v0.9.1 DualShock demo-cancel calibration and boot-intro
   helper size work below.

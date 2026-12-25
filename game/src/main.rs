@@ -16211,7 +16211,7 @@ fn inv_give(item: u8, n: u16) {
     while left > 0 {
         let take = if left > max { max } else { left } as u8;
         let stack = inventory::ItemStack::new(item, take);
-        let rem = unsafe { STOCK.add_stack(stack) };
+        let rem = unsafe { STOCK.add_stack_with_offhand(stack) };
         let placed = take as u16 - rem.count as u16;
         left -= placed;
         if !rem.is_empty() || placed == 0 {
@@ -16246,7 +16246,7 @@ fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
         } else {
             inventory::ItemStack::new(item, take)
         };
-        let rem = unsafe { STOCK.add_stack(st) };
+        let rem = unsafe { STOCK.add_stack_with_offhand(st) };
         let placed = take as u16 - rem.count as u16;
         left -= placed;
         if placed == 0 || !rem.is_empty() {
