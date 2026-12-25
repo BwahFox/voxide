@@ -126,9 +126,9 @@ pub struct Config {
     pub geometry_correction: bool,
     /// Bilinear texture filtering in the enhanced renderer.
     pub texture_filter: bool,
-    /// Stretch the 4:3 framebuffer into a 16:9 display aspect.
+    /// True widescreen: 426x240 framebuffer, wider FOV, centred 320x240 UI.
     pub widescreen: bool,
-    /// Host frame/game-clock rate in Hz (`60` = PS1 speed).
+    /// Render frame-rate cap in Hz (`60` = PS1 speed; `0` = unlimited).
     pub fps_limit: u16,
     /// Host software mouse cursor and menu hover/click bridge.
     pub mouse_ui: bool,
@@ -264,7 +264,7 @@ pub fn load_saved_settings(cfg: &mut Config) {
             }
             "fps_limit" => {
                 if let Ok(n) = v.parse::<u16>() {
-                    cfg.fps_limit = n.clamp(30, 480).max(30);
+                    cfg.fps_limit = if n == 0 { 0 } else { n.clamp(30, 480) };
                 }
             }
             "window_scale" => {
@@ -314,7 +314,7 @@ fn save_settings(cfg: &Config) {
         }
     }
     let scale = cfg.scale.map(|s| s as i32).unwrap_or(3);
-    let fps = cfg.fps_limit.max(30);
+    let fps = cfg.fps_limit;
     let mut out = String::new();
     out.push_str("# VoXide Deluxe PC settings (F2 in-game)\n");
     out.push_str(&format!("res_scale={}\n", cfg.res_scale.clamp(1, 4)));
@@ -647,6 +647,7 @@ struct Host {
     last_h: usize,
     pause_offset: Duration,
     clock_offset: f64,
+    render_pacing: bool,
     last_frame_at: Option<Instant>,
     menu_open_vblank: u32,
     menu_pause_start: Option<Instant>,
@@ -858,6 +859,7 @@ pub fn init(cfg: Config) {
         last_h: 0,
         pause_offset: Duration::ZERO,
         clock_offset: 0.0,
+        render_pacing: false,
         last_frame_at: None,
         menu_open_vblank: 0,
         menu_pause_start: None,
@@ -901,20 +903,30 @@ pub fn init(cfg: Config) {
 
 /// PC-exclusive enhancement configuration, read by the host GPU shim when it
 /// creates the renderer (and safe to call before `init`).
-pub fn enhance_config() -> (u32, bool, bool) {
+pub fn enhance_config() -> (u32, bool, bool, bool) {
     let h = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() };
     match h {
         Some(h) => (
             u32::from(h.cfg.res_scale.clamp(1, 4)),
             h.cfg.geometry_correction,
             h.cfg.texture_filter,
+            h.cfg.widescreen,
         ),
-        None => (1, false, false),
+        None => (1, false, false, false),
+    }
+}
+
+/// Logical game framebuffer width in native pixels: 320 (4:3) or 426 (16:9).
+pub fn game_width() -> u16 {
+    let h = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() };
+    match h {
+        Some(h) if h.cfg.widescreen => 426,
+        _ => 320,
     }
 }
 
 fn host_clock_rate(h: &Host) -> f64 {
-    h.cfg.fps_limit.max(30) as f64 * h.cfg.speed.max(0.01)
+    60.0 * h.cfg.speed.max(0.01)
 }
 
 fn vblank_count_host(h: &Host) -> u32 {
@@ -944,6 +956,31 @@ pub fn next_vblank_time(current: u32) -> Instant {
         + Duration::from_secs_f64((current as f64 + 1.0) * period)
 }
 
+/// Tell the host whether the game is in live gameplay where the render frame
+/// rate may be decoupled from the 60 Hz simulation clock.
+pub fn set_render_pacing(on: bool) {
+    let h = host();
+    if h.render_pacing != on {
+        h.render_pacing = on;
+        h.last_frame_at = None;
+    }
+}
+
+/// True when the world loop may render frames between simulation ticks.
+pub fn frame_rate_unlocked() -> bool {
+    let h = host();
+    h.render_pacing && (h.cfg.fps_limit == 0 || h.cfg.fps_limit > 60)
+}
+
+/// Q8 fraction (0..255) of the current 60 Hz simulation tick interval.
+pub fn frame_alpha() -> i32 {
+    let h = host();
+    let elapsed = h.start.elapsed().saturating_sub(h.pause_offset);
+    let phase = elapsed.as_secs_f64() * host_clock_rate(h) + h.clock_offset;
+    let frac = phase - phase.floor();
+    (frac * 256.0).floor().clamp(0.0, 255.0) as i32
+}
+
 pub fn wait_next_vblank() {
     if host().agent.is_some() {
         wait_next_vblank_agent();
@@ -956,9 +993,22 @@ pub fn wait_next_vblank() {
     if host().pc_menu.open {
         pc_menu_run();
     }
+    let pacing = host().render_pacing;
+    let fps = if pacing { host().cfg.fps_limit } else { 60 };
+    if pacing && fps == 0 {
+        pump_events();
+        if host().pc_menu.open {
+            pc_menu_run();
+        }
+        build_pad();
+        let h = host();
+        h.last_frame_at = Some(Instant::now());
+        return;
+    }
     let period = {
         let h = host();
-        Duration::from_secs_f64(1.0 / host_clock_rate(h))
+        let rate = (if fps == 0 { 60 } else { fps }) as f64 * h.cfg.speed.max(0.01);
+        Duration::from_secs_f64(1.0 / rate.max(1.0))
     };
     let target = {
         let h = host();
@@ -1036,6 +1086,15 @@ fn close_pc_menu(h: &mut Host) {
     h.menu_left_clicks = 0;
     h.menu_right_clicks = 0;
     h.menu_wheel = 0;
+    let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+    let want_w = if h.cfg.widescreen { 426 } else { 320 } * scale;
+    let want_h = 240 * scale;
+    if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 && (h.last_w != want_w || h.last_h != want_h) {
+        let fitted = fit_frame_to_size(&h.last_frame, h.last_w, h.last_h, want_w, want_h);
+        h.last_frame = fitted;
+        h.last_w = want_w;
+        h.last_h = want_h;
+    }
     if let Some(sdl) = h.sdl.as_mut() {
         sdl.set_relative_mouse(!h.ui_active);
         sdl.show_cursor(false);
@@ -1047,20 +1106,55 @@ fn close_pc_menu(h: &mut Host) {
 }
 
 fn render_pc_menu(h: &mut Host) {
-    let (w, hh) = if h.last_frame.is_empty() || h.last_w == 0 || h.last_h == 0 {
-        (320usize, 240usize)
-    } else {
-        (h.last_w, h.last_h)
-    };
-    let mut argb = if h.last_frame.is_empty() {
+    let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+    let w = if h.cfg.widescreen { 426 } else { 320 } * scale;
+    let hh = 240 * scale;
+    let base = if h.last_frame.is_empty() || h.last_w == 0 || h.last_h == 0 {
         vec![0u32; w * hh]
-    } else {
+    } else if h.last_w == w && h.last_h == hh {
         h.last_frame.clone()
+    } else {
+        fit_frame_to_size(&h.last_frame, h.last_w, h.last_h, w, hh)
     };
+    let mut argb = base;
     pc_menu::draw_overlay(&mut argb, w, hh, &h.cfg, &h.pc_menu);
     if let Some(sdl) = h.sdl.as_mut() {
         sdl.present_sized(&argb, w, hh);
     }
+}
+
+/// Resample a frozen game frame to a new display size for the F2 overlay,
+/// preserving aspect with black bars (toggling widescreen/resolution while
+/// paused never stretches the menu or preview).
+fn fit_frame_to_size(src: &[u32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u32> {
+    let mut out = vec![0u32; dw * dh];
+    if sw == 0 || sh == 0 || src.len() < sw * sh {
+        return out;
+    }
+    let src_aspect = sw as f64 / sh as f64;
+    let dst_aspect = dw as f64 / dh as f64;
+    let (rw, rh) = if dst_aspect > src_aspect {
+        (dh as f64 * src_aspect, dh as f64)
+    } else {
+        (dw as f64, dw as f64 / src_aspect)
+    };
+    let rx = ((dw as f64 - rw) * 0.5).round() as i64;
+    let ry = ((dh as f64 - rh) * 0.5).round() as i64;
+    let rw_i = rw.round().max(1.0) as i64;
+    let rh_i = rh.round().max(1.0) as i64;
+    for y in 0..dh as i64 {
+        for x in 0..dw as i64 {
+            let lx = x - rx;
+            let ly = y - ry;
+            if lx < 0 || ly < 0 || lx >= rw_i || ly >= rh_i {
+                continue;
+            }
+            let sx = ((lx * sw as i64) / rw_i).clamp(0, sw as i64 - 1) as usize;
+            let sy = ((ly * sh as i64) / rh_i).clamp(0, sh as i64 - 1) as usize;
+            out[(y as usize) * dw + x as usize] = src[sy * sw + sx];
+        }
+    }
+    out
 }
 
 fn pc_menu_run() {
@@ -1395,10 +1489,10 @@ fn map_window_to_menu(
     if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
         return None;
     }
-    Some((
-        (x - dx as f32) * 320.0 / dw as f32,
-        (y - dy as f32) * 240.0 / dh as f32,
-    ))
+    let gw = if aw * 9 == ah * 16 { 426.0 } else { 320.0 };
+    let gx = (x - dx as f32) * gw / dw as f32;
+    let gy = (y - dy as f32) * 240.0 / dh as f32;
+    Some((gx - (gw - 320.0) / 2.0, gy))
 }
 
 fn map_window_to_game(x: f32, y: f32, win: (i32, i32), wide: bool) -> Option<(f32, f32)> {
@@ -1414,8 +1508,9 @@ fn map_window_to_game(x: f32, y: f32, win: (i32, i32), wide: bool) -> Option<(f3
     if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
         return None;
     }
+    let gw = if wide { 426.0 } else { 320.0 };
     Some((
-        (x - dx as f32) * 320.0 / dw as f32,
+        (x - dx as f32) * gw / dw as f32,
         (y - dy as f32) * 240.0 / dh as f32,
     ))
 }
@@ -1519,7 +1614,8 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
             }
         }
         if let Some((x, y)) = cur_pos {
-            h.ui_pos = Some((x as f32, y as f32));
+            let off = if h.cfg.widescreen { 53.0 } else { 0.0 };
+            h.ui_pos = Some((x as f32 + off, y as f32));
         }
         let pressed = cur_buttons & !h.ui_virtual_buttons;
         if pressed & 1 != 0 {
@@ -1534,7 +1630,8 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
     }
     if h.sdl.is_none() {
         if let Some((x, y)) = h.agent_mouse_pos {
-            h.ui_pos = Some((x as f32, y as f32));
+            let off = if h.cfg.widescreen { 53.0 } else { 0.0 };
+            h.ui_pos = Some((x as f32 + off, y as f32));
         }
         let clicks_l = core::mem::take(&mut h.agent_mouse_clicks_left);
         let clicks_r = core::mem::take(&mut h.agent_mouse_clicks_right);
@@ -1543,9 +1640,11 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
         let wheel = core::mem::take(&mut h.agent_mouse_wheel);
         h.ui_wheel += wheel;
     }
+    let wide = h.cfg.widescreen;
+    let max_x = if wide { 425.0 } else { 319.0 };
     let pos = h.ui_pos.map(|(x, y)| {
         (
-            x.round().clamp(0.0, 319.0) as i16,
+            x.round().clamp(0.0, max_x) as i16,
             y.round().clamp(0.0, 239.0) as i16,
         )
     });
@@ -1855,7 +1954,9 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
     }
     if hst.ui_active {
         if let Some((gx, gy)) = hst.ui_pos {
-            draw_ui_cursor(&mut argb, w, h, gx, gy);
+            let gw = game_width() as f32;
+            let scale = (w as f32 / gw).round().max(1.0) as i32;
+            draw_ui_cursor_px(&mut argb, w, h, gx * scale as f32, gy * scale as f32, scale);
         }
     }
     hst.last_frame = argb.clone();
@@ -1885,6 +1986,21 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
 /// Classic arrow pointer, scaled with the internal resolution so it matches
 /// the UI pixel size and is captured in headless screenshots too.
 pub(crate) fn draw_ui_cursor(argb: &mut [u32], w: usize, h: usize, gx: f32, gy: f32) {
+    let scale = (w / 320).clamp(1, 4) as i32;
+    let ox = (gx * w as f32 / 320.0).round() as i32;
+    let oy = (gy * h as f32 / 240.0).round() as i32;
+    draw_ui_cursor_px(argb, w, h, ox as f32, oy as f32, scale);
+}
+
+/// Draw the cursor at a buffer-pixel position with an explicit pixel scale.
+pub(crate) fn draw_ui_cursor_px(
+    argb: &mut [u32],
+    w: usize,
+    h: usize,
+    px_in: f32,
+    py_in: f32,
+    scale: i32,
+) {
     const ARROW: [&str; 19] = [
         "X............",
         "XX...........",
@@ -1906,9 +2022,9 @@ pub(crate) fn draw_ui_cursor(argb: &mut [u32], w: usize, h: usize, gx: f32, gy: 
         ".......XX....",
         ".............",
     ];
-    let scale = (w / 320).clamp(1, 4) as i32;
-    let ox = (gx * w as f32 / 320.0).round() as i32;
-    let oy = (gy * h as f32 / 240.0).round() as i32;
+    let scale = scale.clamp(1, 16);
+    let ox = px_in.round() as i32;
+    let oy = py_in.round() as i32;
     for (row, line) in ARROW.iter().enumerate() {
         for (col, ch) in line.bytes().enumerate() {
             let color = match ch {

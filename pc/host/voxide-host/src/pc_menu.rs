@@ -176,7 +176,7 @@ fn activate(menu: &mut PcMenu, cfg: &mut Config, dir: i32) -> MenuResult {
                 changed = true;
             }
             6 => {
-                const RATES: [u16; 5] = [60, 90, 120, 144, 240];
+                const RATES: [u16; 6] = [60, 90, 120, 144, 240, 0];
                 let cur = cfg.fps_limit;
                 let idx = RATES.iter().position(|&r| r == cur).unwrap_or(0) as i32;
                 let next = wrap_add(idx, dir, RATES.len() as i32) as usize;
@@ -427,18 +427,23 @@ fn glyph(ch: char) -> [u8; 7] {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_rect(
     argb: &mut [u32],
     w: usize,
     h: usize,
     sx: usize,
     sy: usize,
+    ox: i16,
+    oy: i16,
     x: i16,
     y: i16,
     rw: i16,
     rh: i16,
     color: u32,
 ) {
+    let x = x.saturating_add(ox);
+    let y = y.saturating_add(oy);
     let x0 = (x.max(0) as usize) * sx;
     let y0 = (y.max(0) as usize) * sy;
     let x1 = ((x + rw).max(0) as usize * sx).min(w);
@@ -454,12 +459,15 @@ fn fill_rect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text(
     argb: &mut [u32],
     w: usize,
     h: usize,
     sx: usize,
     sy: usize,
+    ox: i16,
+    oy: i16,
     x: i16,
     y: i16,
     text: &str,
@@ -475,10 +483,10 @@ fn draw_text(
                     let px0 = (cx + col as i16) as i32;
                     let py0 = (y + row as i16) as i32;
                     if let Some(sh) = shadow {
-                        fill_rect(argb, w, h, sx, sy, px0 as i16 + 1, py0 as i16 + 1, 1, 1, sh);
+                        fill_rect(argb, w, h, sx, sy, ox, oy, px0 as i16 + 1, py0 as i16 + 1, 1, 1, sh);
                     }
                     if px0 >= 0 && py0 >= 0 {
-                        fill_rect(argb, w, h, sx, sy, px0 as i16, py0 as i16, 1, 1, color);
+                        fill_rect(argb, w, h, sx, sy, ox, oy, px0 as i16, py0 as i16, 1, 1, color);
                     }
                 }
             }
@@ -491,19 +499,22 @@ fn text_width(s: &str) -> i16 {
     s.chars().count() as i16 * 6
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_centered(
     argb: &mut [u32],
     w: usize,
     h: usize,
     sx: usize,
     sy: usize,
+    ox: i16,
+    oy: i16,
     y: i16,
     text: &str,
     color: u32,
     shadow: Option<u32>,
 ) {
     let x = (320 - text_width(text)) / 2;
-    draw_text(argb, w, h, sx, sy, x, y, text, color, shadow);
+    draw_text(argb, w, h, sx, sy, ox, oy, x, y, text, color, shadow);
 }
 
 pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &PcMenu) {
@@ -512,6 +523,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
     }
     let sx = (w / 320).max(1);
     let sy = (h / 240).max(1);
+    let ox = ((w as i32 - 320 * sx as i32) / 2).max(0) as i16;
+    let oy = ((h as i32 - 240 * sy as i32) / 2).max(0) as i16;
     // Dim the frozen game frame.
     for px in argb.iter_mut() {
         let r = ((*px >> 16) & 0xff) / 3;
@@ -528,10 +541,10 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
     const DIM: u32 = 0x008090a0;
     const SHADOW: u32 = 0x00060810;
 
-    fill_rect(argb, w, h, sx, sy, 8, 4, 304, 232, BORDER);
-    fill_rect(argb, w, h, sx, sy, 9, 5, 302, 230, BG);
-    fill_rect(argb, w, h, sx, sy, 10, 6, 300, 1, 0x00405070);
-    draw_text_centered(argb, w, h, sx, sy, 11, "PC SETTINGS", TEXT, Some(SHADOW));
+    fill_rect(argb, w, h, sx, sy, ox, oy, 8, 4, 304, 232, BORDER);
+    fill_rect(argb, w, h, sx, sy, ox, oy, 9, 5, 302, 230, BG);
+    fill_rect(argb, w, h, sx, sy, ox, oy, 10, 6, 300, 1, 0x00405070);
+    draw_text_centered(argb, w, h, sx, sy, ox, oy, 11, "PC SETTINGS", TEXT, Some(SHADOW));
 
     // Tabs.
     let tabs = ["VIDEO", "CONTROLS", "KEYS"];
@@ -540,7 +553,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
     for i in 0..PAGES {
         let active = menu.page == i;
         if active {
-            fill_rect(argb, w, h, sx, sy, tab_x[i], 21, tab_w[i], 13, 0x00355f8a);
+            fill_rect(argb, w, h, sx, sy, ox, oy, tab_x[i], 21, tab_w[i], 13, 0x00355f8a);
         }
         let x = tab_x[i] + (tab_w[i] - text_width(tabs[i])) / 2;
         draw_text(
@@ -549,6 +562,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             h,
             sx,
             sy,
+            ox,
+            oy,
             x,
             24,
             tabs[i],
@@ -556,7 +571,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             None,
         );
     }
-    fill_rect(argb, w, h, sx, sy, 16, 36, 288, 1, 0x00405070);
+    fill_rect(argb, w, h, sx, sy, ox, oy, 16, 36, 288, 1, 0x00405070);
 
     match menu.page {
         PAGE_VIDEO => {
@@ -596,6 +611,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                 (
                     "FRAME RATE",
                     match cfg.fps_limit {
+                        0 => "UNLIMITED".to_string(),
                         60 => "60 (PS1)".to_string(),
                         n => format!("{}", n),
                     },
@@ -604,7 +620,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             for (i, (label, value)) in rows.iter().enumerate() {
                 let y = ROW_Y + i as i16 * ROW_H;
                 if menu.sel[PAGE_VIDEO] == i {
-                    fill_rect(argb, w, h, sx, sy, 20, y - 2, 280, ROW_H - 2, SEL_BG);
+                    fill_rect(argb, w, h, sx, sy, ox, oy, 20, y - 2, 280, ROW_H - 2, SEL_BG);
                 }
                 draw_text(
                     argb,
@@ -612,6 +628,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     h,
                     sx,
                     sy,
+                    ox,
+                    oy,
                     26,
                     y,
                     label,
@@ -619,7 +637,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     Some(SHADOW),
                 );
                 let vx = 296 - text_width(value);
-                draw_text(argb, w, h, sx, sy, vx, y, value, VALUE, Some(SHADOW));
+                draw_text(argb, w, h, sx, sy, ox, oy, vx, y, value, VALUE, Some(SHADOW));
             }
         }
         PAGE_CONTROLS => {
@@ -642,7 +660,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             for (i, (label, value)) in rows.iter().enumerate() {
                 let y = ROW_Y + i as i16 * ROW_H;
                 if menu.sel[PAGE_CONTROLS] == i {
-                    fill_rect(argb, w, h, sx, sy, 20, y - 2, 280, ROW_H - 2, SEL_BG);
+                    fill_rect(argb, w, h, sx, sy, ox, oy, 20, y - 2, 280, ROW_H - 2, SEL_BG);
                 }
                 draw_text(
                     argb,
@@ -650,6 +668,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     h,
                     sx,
                     sy,
+                    ox,
+                    oy,
                     26,
                     y,
                     label,
@@ -657,7 +677,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     Some(SHADOW),
                 );
                 let vx = 296 - text_width(value);
-                draw_text(argb, w, h, sx, sy, vx, y, value, VALUE, Some(SHADOW));
+                draw_text(argb, w, h, sx, sy, ox, oy, vx, y, value, VALUE, Some(SHADOW));
             }
         }
         _ => {
@@ -670,7 +690,7 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                 }
                 let y = ROW_Y + j as i16 * KEY_ROW_H;
                 if sel == row {
-                    fill_rect(argb, w, h, sx, sy, 20, y - 2, 280, KEY_ROW_H - 1, SEL_BG);
+                    fill_rect(argb, w, h, sx, sy, ox, oy, 20, y - 2, 280, KEY_ROW_H - 1, SEL_BG);
                 }
                 let label = if row < KEY_ACTIONS {
                     KEY_ACTION_NAMES[row]
@@ -683,6 +703,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     h,
                     sx,
                     sy,
+                    ox,
+                    oy,
                     26,
                     y,
                     label,
@@ -701,12 +723,12 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     n
                 };
                 let vx = 296 - text_width(&value);
-                draw_text(argb, w, h, sx, sy, vx, y, &value, VALUE, Some(SHADOW));
+                draw_text(argb, w, h, sx, sy, ox, oy, vx, y, &value, VALUE, Some(SHADOW));
             }
         }
     }
 
-    fill_rect(argb, w, h, sx, sy, 16, 208, 288, 1, 0x00405070);
+    fill_rect(argb, w, h, sx, sy, ox, oy, 16, 208, 288, 1, 0x00405070);
     if menu.rebind.is_some() {
         draw_text_centered(
             argb,
@@ -714,6 +736,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             h,
             sx,
             sy,
+            ox,
+            oy,
             214,
             "PRESS A KEY FOR THIS ACTION",
             VALUE,
@@ -725,6 +749,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             h,
             sx,
             sy,
+            ox,
+            oy,
             226,
             "ESC CANCELS  F2 CLOSES",
             DIM,
@@ -737,6 +763,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             h,
             sx,
             sy,
+            ox,
+            oy,
             214,
             "UP/DOWN SELECT  LEFT/RIGHT CHANGE  ENTER OK",
             DIM,
@@ -748,6 +776,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
             h,
             sx,
             sy,
+            ox,
+            oy,
             226,
             "TAB PAGE  MOUSE CLICK  F2/ESC CLOSE",
             DIM,
@@ -755,7 +785,9 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
         );
     }
     if let Some((mx, my)) = menu.mouse {
-        crate::draw_ui_cursor(argb, w, h, mx, my);
+        let px = ox as f32 + mx * sx as f32;
+        let py = oy as f32 + my * sy as f32;
+        crate::draw_ui_cursor_px(argb, w, h, px, py, sx.min(sy) as i32);
     }
 }
 
@@ -774,6 +806,13 @@ mod tests {
         let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
         assert!(r.changed);
         assert_eq!(cfg.res_scale, 3);
+        // Widescreen row toggles true 16:9 on/off.
+        menu.sel[PAGE_VIDEO] = 3;
+        let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
+        assert!(r.changed);
+        assert!(cfg.widescreen);
+        handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_LEFT], false, false, 0);
+        assert!(!cfg.widescreen);
         // Jump to FRAME RATE row and cycle 60 -> 90.
         menu.sel[PAGE_VIDEO] = 6;
         let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
@@ -801,6 +840,13 @@ mod tests {
         menu.page = PAGE_VIDEO;
         draw_overlay(&mut buf, 320, 240, &cfg, &menu);
         assert!(buf.iter().any(|&p| p != 0));
+        // Wide frame: the 320x240 logical menu is centred, not stretched.
+        let mut wide = vec![0u32; 852 * 480];
+        draw_overlay(&mut wide, 852, 480, &cfg, &menu);
+        // Panel interior at physical (400, 240) is drawn; the side margin
+        // (physical x=20) stays dimmed background, not menu panel.
+        assert_ne!(wide[240 * 852 + 400], 0);
+        assert_eq!(wide[240 * 852 + 20], 0);
     }
 
     #[test]

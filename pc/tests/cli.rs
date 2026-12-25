@@ -21,8 +21,14 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     d
 }
 
+fn command() -> Command {
+    let mut c = Command::new(bin());
+    c.env("VOXIDE_CONFIG", "/dev/null");
+    c
+}
+
 fn run(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(bin()).args(args).output().unwrap();
+    let out = command().args(args).output().unwrap();
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -151,7 +157,11 @@ fn editor_bin() -> &'static str {
 }
 
 fn run_bin(bin: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(bin).args(args).output().unwrap();
+    let out = Command::new(bin)
+        .env("VOXIDE_CONFIG", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap();
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

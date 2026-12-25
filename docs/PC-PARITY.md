@@ -23,8 +23,10 @@ console cannot share with a desktop computer:
   at a higher internal resolution (default 2x = 640x480; `--res 1..4` up to
   1280x960), with optional PGXP-style geometry correction (subpixel vertices
   from a high-precision GTE projection side channel + perspective-correct
-  texturing) and bilinear texture filtering (`--texture-filter`). The faithful
-  320x240 affine/integer PS1 path remains selectable (`--native-res` or
+  affine-texture fix) and bilinear texture filtering (`--texture-filter`).
+  Widescreen is a real 426x240 16:9 framebuffer with wider horizontal FOV and
+  centred 320x240 UI, not a stretched 4:3 image. The faithful 320x240
+  affine/integer PS1 path remains selectable (`--native-res` or
   `--res 1 --no-geometry-correction --no-texture-filter`). Integer window
   scaling/fullscreen and 4:3 pillarboxing are host window features.
 - PS1 pad input is mapped to PC keyboard/mouse and SDL gamepads; the game
@@ -143,30 +145,36 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   RTPS/RTPT alongside the exact integer SXY. The enhanced rasterizer matches
   primitive vertices to that cache (tolerating the game's 3 px T-junction
   seal), uses subpixel positions to remove vertex wobble, and interpolates
-  texture UVs perspective-correctly. Projections that saturate/clamp far from
-  their integer SXY are rejected from the cache; untextured primitives and
-  screen-axis-aligned textured quads stay screen-space so 2D HUD/menu/logo
-  rectangles never alias onto nearby 3D vertices. `--native-res` selects the
-  exact PS1 path.
+  texture UVs perspective-correctly (the PS1's affine texture warp fix is part
+  of this geometry-correction path, including axis-aligned world faces whose
+  four corners have valid PGXP projections). Projections that saturate/clamp
+  far from their integer SXY are rejected from the cache; untextured
+  primitives and pure 2D HUD/menu/logo quads stay screen-space so they never
+  alias onto nearby 3D vertices. `--native-res` selects the exact PS1 path.
 - **Mouse UI**: in menus/inventory a software cursor (captured in headless
   screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
   click acts as Square in slot grids or Circle/Back in option menus, wheel
   pages lists/tabs. `--no-mouse-ui` disables it.
 - **F2 PC settings overlay**: host-rendered menu pausing the game while open,
   with VIDEO (internal resolution, texture filter, geometry correction,
-  widescreen 16:9 display aspect, window scale, fullscreen, frame rate),
+  true widescreen 16:9, window scale, fullscreen, render frame-rate cap),
   CONTROLS (mouse sensitivity, mouse UI, flick look, reset bindings) and KEYS
   (rebind 20 actions). Settings persist in
   `$VOXIDE_CONFIG` / `$XDG_CONFIG_HOME/voxide-pc/settings.conf`. CLI flags
   (`--res`, `--no-geometry-correction`, `--texture-filter`, `--widescreen`,
   `--fps`, `--scale`, `--fullscreen`, `--no-mouse-ui`, `--no-mouse-flick`)
   override saved settings.
-- **Frame pacing / rate**: default 60 Hz pacing is relative to the previous
+- **Frame pacing / fixed-timestep loop**: the simulation always runs on the
+  fixed 60 Hz tick clock. Default 60 Hz pacing is relative to the previous
   present (no absolute VBlank-grid snapping, so a 17 ms frame runs at ~53 fps
-  instead of collapsing to 30 fps). `--fps N` (or the F2 menu) scales the host
-  VBlank/game clock and present rate: 60 is PS1 speed; 90/120/144/240 run the
-  game faster at PC rates. Widescreen 16:9 stretches the framebuffer for
-  display (the game's 4:3 projection/FOV is unchanged).
+  instead of collapsing to 30 fps). `--fps N` (or the F2 menu) caps the render
+  rate at 60/90/120/144/240 (or unlimited); when above 60 the game renders
+  interpolated frames between sim ticks (camera interpolation, input/action
+  side effects gated to sim ticks), so PC refresh rates never speed up or slow
+  down game time. Demos always use the deterministic 60-step path. Widescreen
+  renders a true 426x240 16:9 buffer with wider horizontal FOV and a centred
+  320x240 UI; the F2 overlay also stays centred/unstretched when switching
+  modes.
 - **Mouse flick look**: live gameplay applies raw mouse deltas directly
   (`512` Q8 PS1-angle units per pixel at 100% sensitivity, scaled by
   `--mouse-sensitivity` and in-game look speed) so fast flicks are not capped
@@ -261,7 +269,8 @@ addressing layer.
 - `make pc-test` runs the workspace tests: 111 old PC tooling/shared-module
   unit tests + CLI card/save/map-editor tests, host SDL/XA unit tests and
   the true-port headless smoke tests (`pc/tests/true_port.rs`: new-world render
-  through the PS1 GPU path and load-slot from a PS1 card image).
+  through the PS1 GPU path, load-slot from a PS1 card image, enhanced
+  resolution/geometry correction, true widescreen framebuffer and agent I/O).
 - Headless smoke examples:
   `voxide-pc --headless --skip-intro --new-world --seed 42 --card /tmp/c.mcd --shot /tmp/world.ppm --frames 30 --speed 4`,
   `voxide-pc --headless --skip-intro --card card.mcd --load-slot 7 --shot out.ppm --frames 20 --speed 4`.

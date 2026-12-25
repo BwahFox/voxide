@@ -8,6 +8,14 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_voxide-pc")
 }
 
+/// Run the binary with an isolated, nonexistent PC settings file so tests do
+/// not depend on the user's F2 settings (resolution/widescreen/fps).
+fn command() -> Command {
+    let mut c = Command::new(bin());
+    c.env("VOXIDE_CONFIG", "/dev/null");
+    c
+}
+
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!(
         "voxide-true-{}-{}-{}",
@@ -52,7 +60,7 @@ fn headless_new_world_renders_with_the_ps1_gpu_path() {
     let dir = temp_dir("newworld");
     let card = dir.join("card.mcd");
     let shot = dir.join("world.ppm");
-    let out = Command::new(bin())
+    let out = command()
         .args([
             "--headless",
             "--skip-intro",
@@ -106,7 +114,7 @@ fn headless_load_slot_reads_a_ps1_card_world() {
     cf.save().unwrap();
 
     let shot = dir.join("loaded.ppm");
-    let out = Command::new(bin())
+    let out = command()
         .args([
             "--headless",
             "--skip-intro",
@@ -151,7 +159,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
     let png_default = dir.join("default.ppm");
     let png_native = dir.join("native.ppm");
     let png_geo = dir.join("geo.ppm");
-    let out = Command::new(bin())
+    let out = command()
         .args([
             "--headless",
             "--skip-intro",
@@ -179,7 +187,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
         (&["--res", "1"], png_geo.as_path()),
     ];
     for (args, out_path) in cases {
-        let mut cmd = Command::new(bin());
+        let mut cmd = command();
         cmd.args([
             "--headless",
             "--skip-intro",
@@ -208,7 +216,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
 
     // Texture filter path at a higher scale runs and still produces a frame.
     let png_filter = dir.join("filter.ppm");
-    let out = Command::new(bin())
+    let out = command()
         .args([
             "--headless",
             "--skip-intro",
@@ -236,6 +244,57 @@ fn enhanced_resolution_and_geometry_correction_work() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+#[test]
+fn widescreen_renders_a_true_wide_framebuffer() {
+    let dir = temp_dir("widescreen");
+    let card = dir.join("card.mcd");
+    let shot = dir.join("wide.ppm");
+    let out = command()
+        .args([
+            "--headless",
+            "--skip-intro",
+            "--new-world",
+            "--seed",
+            "42",
+            "--card",
+            card.to_str().unwrap(),
+            "--widescreen",
+            "--res",
+            "1",
+            "--shot",
+            shot.to_str().unwrap(),
+            "--frames",
+            "20",
+            "--speed",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // 426x240 native framebuffer (16:9), widened FOV rendered edge to edge -
+    // not a stretched 320x240 image with black bars.
+    let (nonblack, colors, _) = check_ppm(&shot, 426, 240);
+    assert!(nonblack > 80_000, "wide frame mostly black: {nonblack}");
+    assert!(colors > 20, "wide frame has too few colors: {colors}");
+    let bytes = std::fs::read(&shot).unwrap();
+    let header_end = bytes.windows(3).position(|w| w == b"255").unwrap() + 4;
+    let px = &bytes[header_end..];
+    let at = |x: usize, y: usize| {
+        let i = (y * 426 + x) * 3;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    // Both outer edges carry the sky/world rather than black pillarbox bars.
+    assert_ne!(at(0, 120), [0, 0, 0], "left edge is black");
+    assert_ne!(at(425, 120), [0, 0, 0], "right edge is black");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn agent_socket_exposes_state_and_steps_with_mouse() {
     use std::io::{BufRead, BufReader, Write};
@@ -248,7 +307,7 @@ fn agent_socket_exposes_state_and_steps_with_mouse() {
         l.local_addr().unwrap().port()
     };
     let addr = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
+    let mut child = command()
         .args([
             "--headless",
             "--skip-intro",

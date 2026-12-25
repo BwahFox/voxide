@@ -2,7 +2,7 @@
 //! start write; VBlank pacing uses the host clock.
 
 use psx_gpu::display::DoubleBuffer;
-use psx_hw::gpu::gp1;
+use psx_hw::gpu::{gp0, gp1};
 pub use psx_tick::PresentCap;
 
 static mut CAP: PresentCap = PresentCap::HZ30;
@@ -51,6 +51,24 @@ pub enum Part {
     More,
 }
 
+
+/// Draw-area/offset words for `buffers`' draw side, widened to the active
+/// PC widescreen framebuffer width when widescreen is on.
+fn draw_target_words(buffers: &DoubleBuffer) -> [u32; 3] {
+    let (x, y) = buffers.draw_origin();
+    let (_, h) = buffers.size();
+    let w = voxide_host::game_width();
+    [
+        gp0::draw_area_top_left(x as u32, y as u32),
+        gp0::draw_area_bottom_right((x as u32 + u32::from(w) - 1), (y as u32 + u32::from(h) - 1)),
+        gp0::draw_offset(x as i32, y as i32),
+    ]
+}
+
+fn write_draw_target(buffers: &DoubleBuffer) {
+    psx_io::gpu::write_commands(&draw_target_words(buffers));
+}
+
 pub struct Presenter {
     frame_open: bool,
     clear: Option<(u8, u8, u8)>,
@@ -66,10 +84,11 @@ impl Presenter {
 
     pub unsafe fn submit(&mut self, buffers: &mut DoubleBuffer, head: *const u32, part: Part) {
         if !self.frame_open {
-            psx_io::gpu::write_commands(&buffers.draw_target_words());
+            write_draw_target(buffers);
             if let Some((r, g, b)) = self.clear {
                 let (x, y) = buffers.draw_origin();
-                let (w, h) = buffers.size();
+                let w = voxide_host::game_width();
+                let (_, h) = buffers.size();
                 psx_io::gpu::write_commands(&[
                     psx_hw::gpu::gp0::fill_rect(r, g, b),
                     psx_hw::gpu::pack_xy(x, y),
@@ -98,7 +117,7 @@ impl Presenter {
     }
 
     pub fn begin_frame(&mut self, buffers: &DoubleBuffer) {
-        psx_io::gpu::write_commands(&buffers.draw_target_words());
+        write_draw_target(buffers);
     }
 
     pub fn present_drawn(&mut self, buffers: &mut DoubleBuffer) {

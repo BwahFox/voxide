@@ -33,8 +33,9 @@ pub struct Projected {
 }
 
 /// How far a primitive vertex may differ from a cached GTE vertex and still
-/// match (the game's T-junction seal grows opaque corners by up to 3 px).
-pub const MATCH_RADIUS: i32 = 3;
+/// match (the game's T-junction seal grows opaque corners by up to 3 px per
+/// axis, so up to ~4.2 px in Euclidean distance).
+pub const MATCH_RADIUS: i32 = 5;
 
 struct Cache {
     entries: Vec<Projected>,

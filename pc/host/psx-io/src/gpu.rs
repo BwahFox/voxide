@@ -13,8 +13,8 @@ fn gpu() -> &'static mut voxide_ps1_gpu::Gpu {
         let slot = &mut *addr_of_mut!(GPU);
         if slot.is_none() {
             let mut g = voxide_ps1_gpu::Gpu::new();
-            let (scale, geometry, filter) = voxide_host::enhance_config();
-            g.set_enhanced(scale, geometry, filter);
+            let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+            g.set_enhanced(scale, geometry, filter, wide);
             *slot = Some(g);
         }
         slot.as_mut().unwrap_unchecked()
@@ -39,11 +39,19 @@ fn present_now() {
     // Apply any changed PC video settings after presenting this frame so the
     // currently drawn enhanced buffer is not cleared before it is shown; the
     // next frame's GPU commands use the new resolution/geometry/filter state.
-    let (scale, geometry, filter) = voxide_host::enhance_config();
-    gpu().set_enhanced(scale, geometry, filter);
+    let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+    gpu().set_enhanced(scale, geometry, filter, wide);
     // The GPU has consumed this frame's primitives; start a fresh PGXP
     // vertex cache for the next frame's projections.
     voxide_pgxp::begin_frame();
+}
+
+/// Apply PC video settings (resolution, geometry correction, texture filter,
+/// widescreen width) to the GPU before drawing the next frame. Safe to call
+/// every frame; it only reallocates when the framebuffer size changes.
+pub fn sync_enhanced_config() {
+    let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+    gpu().set_enhanced(scale, geometry, filter, wide);
 }
 
 pub const LOADING_FRAME: (u16, u16, u16, u16) = (0, 0, 320, 240);

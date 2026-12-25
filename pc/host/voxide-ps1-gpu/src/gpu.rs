@@ -5103,7 +5103,12 @@ impl Gpu {
         };
         if done {
             self.vram_upload = None;
-            self.enh_clear_sync(rect.0, rect.1, rect.2, rect.3);
+            // Wide enhanced framebuffers extend over VRAM's texture/font
+            // pages, so a CPU->VRAM texture upload must never be mirrored
+            // into the visible framebuffer.
+            if rect.0 < 320 {
+                self.enh_clear_sync(rect.0, rect.1, rect.2, rect.3);
+            }
         }
     }
 

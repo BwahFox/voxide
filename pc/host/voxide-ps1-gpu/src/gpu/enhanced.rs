@@ -18,12 +18,15 @@ use super::{Gpu, TexSampler, VRAM_HEIGHT, VRAM_WIDTH};
 /// Native screen region mirrored at high resolution (the PS1 game renders
 /// 320x240 double-buffered inside VRAM y 0..480).
 const ENH_W: usize = 320;
+/// Native-width 16:9 widescreen framebuffer (426x240 at scale 1).
+const ENH_WIDE: usize = 426;
 const ENH_H: usize = 512;
 
 pub struct Enhanced {
     scale: usize,
     geometry: bool,
     filter: bool,
+    wide: bool,
     pixels: Vec<u16>,
     width: usize,
     height: usize,
@@ -41,6 +44,7 @@ impl Enhanced {
             scale: 1,
             geometry: false,
             filter: false,
+            wide: false,
             pixels: Vec::new(),
             width: 0,
             height: 0,
@@ -49,29 +53,25 @@ impl Enhanced {
 
     #[inline]
     pub fn enabled(&self) -> bool {
-        self.scale > 1 || self.geometry || self.filter
+        self.scale > 1 || self.geometry || self.filter || self.wide
     }
 
-    pub fn configure(&mut self, scale: u32, geometry: bool, filter: bool) {
+    pub fn configure(&mut self, scale: u32, geometry: bool, filter: bool, wide: bool) {
         let scale = scale.clamp(1, 4) as usize;
         self.geometry = geometry;
         self.filter = filter;
-        if scale != self.scale || (scale > 1 || geometry || filter) && self.pixels.is_empty() {
-            self.scale = scale;
-            self.width = ENH_W * scale;
-            self.height = ENH_H * scale;
-            if self.enabled() {
-                self.pixels = vec![0u16; self.width * self.height];
-            } else {
-                self.pixels.clear();
+        self.scale = scale;
+        self.wide = wide;
+        let native_w = if wide { ENH_WIDE } else { ENH_W };
+        self.width = native_w * scale;
+        self.height = ENH_H * scale;
+        if self.enabled() {
+            let len = self.width * self.height;
+            if self.pixels.len() != len || scale != 1 && self.pixels.len() != len {
+                self.pixels = vec![0u16; len];
             }
         } else {
-            self.scale = scale;
-            self.width = ENH_W * scale;
-            self.height = ENH_H * scale;
-            if self.enabled() && self.pixels.len() != self.width * self.height {
-                self.pixels = vec![0u16; self.width * self.height];
-            }
+            self.pixels.clear();
         }
     }
 
@@ -79,13 +79,17 @@ impl Enhanced {
         if !self.enabled() || self.pixels.is_empty() {
             return;
         }
+        // Wide framebuffers extend to x=426, over VRAM's texture/font pages
+        // (x>=320). Texture uploads land there and must not be mirrored into
+        // the visible framebuffer; fills/copies of the active frame still are.
         let s = self.scale;
         let sw = self.width;
+        let native_w = sw / s;
         for row in 0..usize::from(h) {
             let sy = ((usize::from(y) + row) % VRAM_HEIGHT) as usize;
             for col in 0..usize::from(w) {
                 let sx = (usize::from(x) + col) % VRAM_WIDTH;
-                if sx >= ENH_W {
+                if sx >= native_w {
                     continue;
                 }
                 let px = words[sy * VRAM_WIDTH + sx];
@@ -107,6 +111,8 @@ impl Enhanced {
 #[derive(Clone, Copy)]
 pub(super) struct EnhParams {
     pub scale: usize,
+    pub width: usize,
+    pub height: usize,
     pub geometry: bool,
     pub filter: bool,
     pub draw_left: i32,
@@ -128,8 +134,8 @@ impl EnhParams {
         let s = self.scale as i32;
         let l = (self.draw_left * s).max(0);
         let t = (self.draw_top * s).max(0);
-        let r = ((self.draw_right + 1) * s - 1).min(ENH_W as i32 * s - 1);
-        let b = ((self.draw_bottom + 1) * s - 1).min(ENH_H as i32 * s - 1);
+        let r = ((self.draw_right + 1) * s - 1).min(self.width as i32 - 1);
+        let b = ((self.draw_bottom + 1) * s - 1).min(self.height as i32 - 1);
         (l, t, r, b)
     }
 }
@@ -527,14 +533,16 @@ impl Enhanced {
         }
         let s = pp.scale as i32;
         let nx0 = v0.0.min(v1.0).max(pp.draw_left).max(0);
+        let native_w = pp.width as i32 / pp.scale.max(1) as i32;
+        let native_h = pp.height as i32 / pp.scale.max(1) as i32;
         let nx1 = (v0.0.max(v1.0) - 1)
             .min(pp.draw_right)
-            .min(ENH_W as i32 - 1);
+            .min(native_w - 1);
         let ny0 = v0.1.min(v2.1).max(pp.draw_top).max(0)
             .min(v0.1.max(v2.1) - 1);
         let ny1 = (v0.1.max(v2.1) - 1)
             .min(pp.draw_bottom)
-            .min(ENH_H as i32 - 1);
+            .min(native_h - 1);
         if nx0 > nx1 || ny0 > ny1 {
             return;
         }
@@ -714,8 +722,8 @@ enum QuadMode {
 }
 
 impl Gpu {
-    pub fn set_enhanced(&mut self, scale: u32, geometry: bool, filter: bool) {
-        self.enhanced.configure(scale, geometry, filter);
+    pub fn set_enhanced(&mut self, scale: u32, geometry: bool, filter: bool, wide: bool) {
+        self.enhanced.configure(scale, geometry, filter, wide);
     }
 
     #[inline]
@@ -723,6 +731,8 @@ impl Gpu {
         let _ = blend_unused;
         EnhParams {
             scale: self.enhanced.scale,
+            width: self.enhanced.width,
+            height: self.enhanced.height,
             geometry: self.enhanced.geometry,
             filter: self.enhanced.filter,
             draw_left: self.draw_area_left as i32,
@@ -1015,7 +1025,14 @@ impl Gpu {
         // same native pixel UVs as the PS1 GPU.
         let axis_aligned =
             v[0].1 == v[1].1 && v[2].1 == v[3].1 && v[0].0 == v[2].0 && v[1].0 == v[3].0;
-        if axis_aligned {
+        // Axis-aligned 2D UI/text quads stay on the PS1 native-pixel path, but
+        // if every corner has a PGXP projection (a real 3D face projected
+        // axis-aligned), keep them on the geometry-corrected (perspective) path.
+        let world_cached = pp.geometry
+            && v.iter().all(|p| {
+                voxide_pgxp::lookup(p.0 - pp.draw_offset_x, p.1 - pp.draw_offset_y).is_some()
+            });
+        if axis_aligned && !world_cached {
             pp.geometry = false;
             let tex = self.sampler();
             let clut = self.clut_cache;
@@ -1054,14 +1071,22 @@ impl Gpu {
             return None;
         }
         let da = self.display_area();
-        let eff_h = da.height.min(ENH_H as u16);
-        let eff_w = da.width.min(ENH_W as u16);
-        if usize::from(da.x) + usize::from(eff_w) > ENH_W
-            || usize::from(da.y) + usize::from(eff_h) > ENH_H
+        let s = self.enhanced.scale as i32;
+        let native_w = (self.enhanced.width / self.enhanced.scale) as u16;
+        let native_h = (self.enhanced.height / self.enhanced.scale) as u16;
+        let native_w_usize = usize::from(native_w);
+        let native_h_usize = usize::from(native_h);
+        let eff_h = da.height.min(native_h);
+        let eff_w = if self.enhanced.wide {
+            native_w
+        } else {
+            da.width.min(native_w)
+        };
+        if usize::from(da.x) + usize::from(eff_w) > native_w_usize
+            || usize::from(da.y) + usize::from(eff_h) > native_h_usize
         {
             return None;
         }
-        let s = self.enhanced.scale as i32;
         let w = i32::from(eff_w) * s;
         let h = i32::from(eff_h) * s;
         let off_x = (self.horizontal_display_offset_px() * s).clamp(-w, w);

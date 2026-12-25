@@ -99,12 +99,16 @@ Window and display options:
 
 - **F2 in-game PC settings menu**: a host-rendered overlay (pauses the game
   while open) with three pages:
-  - **VIDEO**: resolution (1x 320x240 .. 4x 1280x960), texture filter,
-    geometry correction, widescreen 16:9 display aspect, window scale
-    (Auto/1x..6x), fullscreen, and **frame rate** (60 = PS1 speed; 90/120/144/
-    240 scales the host VBlank/game clock and present rate so the game runs
-    at PC rates). Frame pacing is relative to the previous present, so a
-    slightly slow frame no longer snaps to 30 fps.
+  - **VIDEO**: resolution (1x 320x240 .. 4x 1280x960; widescreen adds 106
+    native columns, e.g. 2x = 852x480), texture filter, geometry correction
+    (subpixel vertices + perspective-correct affine-texture fix), true
+    widescreen 16:9 (426x240 native framebuffer, wider horizontal FOV and
+    centred 320x240 UI - not a stretched 4:3 image), window scale
+    (Auto/1x..6x), fullscreen, and **frame rate** (render rate cap: 60 = PS1
+    speed; 90/120/144/240 or UNLIMITED). Simulation always runs on a fixed
+    60 Hz tick clock; higher rates render interpolated frames between ticks,
+    so the game does not speed up. Frame pacing is relative to the previous
+    present, so a slightly slow frame no longer snaps to 30 fps.
   - **CONTROLS**: mouse sensitivity (10..500%), mouse UI cursor toggle,
     mouse flick-look toggle, reset key bindings.
   - **KEYS**: rebind all 20 keyboard actions (move, look, jump, sneak, use,
@@ -119,12 +123,17 @@ Window and display options:
   display settings also live in the in-game OPTIONS tree (the PS1 UI).
 - **PC-enhanced rendering**: `--res N` (1..=4) selects internal rendering
   resolution (default 2 = 640x480; 4 = 1280x960). Geometry correction
-  (subpixel GTE vertices + perspective-correct texturing) is on by default;
-  `--no-geometry-correction` disables it. `--texture-filter` enables bilinear
-  enhanced texture sampling. `--widescreen` stretches the 4:3 framebuffer to a
-  16:9 display aspect; `--fps N` selects the host/game clock rate (60 = PS1 speed default,
-  90/120/144/240 faster). `--native-res` selects the exact 320x240
-  affine PS1 path (`--res 1 --no-geometry-correction --no-texture-filter`).
+  (subpixel GTE vertices + perspective-correct texturing, fixing the PS1's
+  affine texture warping, on by default; `--no-geometry-correction` disables
+  it) drives the enhanced rasterizer; axis-aligned world quads with cached
+  PGXP corners use it too, while pure 2D UI/text keeps PS1 native-pixel
+  sampling. `--texture-filter` enables bilinear enhanced texture sampling.
+  `--widescreen` renders a true 426x240 16:9 framebuffer with wider
+  horizontal FOV and centred 320x240 UI. `--fps N` caps the render rate
+  (60 = PS1 speed default; 90/120/144/240 or 0/unlimited render extra
+  interpolated frames while the 60 Hz simulation stays fixed).
+  `--native-res` selects the exact 320x240 affine PS1 path
+  (`--res 1 --no-geometry-correction --no-texture-filter`).
 - **Mouse UI**: in menus/inventory the software cursor hovers slots and rows;
   left click acts as Cross (take/place/swap, activate), right click acts as
   Square in slot grids or Circle/Back in option/craft/cheat/controls menus,

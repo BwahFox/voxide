@@ -13,7 +13,8 @@ fn usage() {
 
 USAGE:
   voxide-pc [--card PATH] [--skip-intro] [--scale N|auto] [--res N] [--texture-filter]
-            [--geometry-correction|--no-geometry-correction] [--fullscreen|--windowed] [play]
+            [--geometry-correction|--no-geometry-correction] [--widescreen]
+            [--fps N] [--fullscreen|--windowed] [play]
   voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
             [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
   voxide-pc --headless --skip-intro --new-world --agent-listen 127.0.0.1:7777

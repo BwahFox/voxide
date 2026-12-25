@@ -14,11 +14,13 @@ USAGE:
   {prog} --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
         [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
   --res N (1..4) selects internal rendering resolution (default 2, 640x480).
-  Geometry correction (subpixel vertices + perspective-correct textures) is on
-  by default; use --no-geometry-correction for the faithful PS1 path.
+  Geometry correction (subpixel vertices + perspective-correct affine-texture
+  fix) is on by default; use --no-geometry-correction for the faithful PS1 path.
   --texture-filter enables bilinear enhanced texture sampling.
-  --widescreen stretches the display to 16:9; --no-mouse-flick uses stick look.
-  --fps N sets the host/game clock rate (60 = PS1 speed; 90..480 faster).
+  --widescreen enables true 16:9 wide FOV (426x240) with centred UI;
+  --no-mouse-flick uses stick look.
+  --fps N caps render rate while simulation stays fixed at 60 Hz
+  (60 = PS1 speed; 90..480, or 0/unlimited).
   F2 in-game opens the PC settings menu (video, controls, key bindings).
   --agent-listen 127.0.0.1:PORT starts the structured JSON-lines agent server.
   Card/save subcommands are handled by the voxide-pc binary.
@@ -180,13 +182,13 @@ pub fn run_cli(args: &[String], prog: &str) {
                 i += 1;
                 if i < args.len() {
                     if let Ok(v) = args[i].parse::<u16>() {
-                        cfg.fps_limit = v.clamp(30, 480);
+                        cfg.fps_limit = if v == 0 { 0 } else { v.clamp(30, 480) };
                     }
                 }
             }
             a if a.starts_with("--fps=") => {
                 if let Ok(v) = a[6..].parse::<u16>() {
-                    cfg.fps_limit = v.clamp(30, 480);
+                    cfg.fps_limit = if v == 0 { 0 } else { v.clamp(30, 480) };
                 }
             }
             "--widescreen" => cfg.widescreen = true,
