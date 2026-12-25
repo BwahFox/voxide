@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 | 2026-12-25
 
 - Shaped-block rendering no longer starves the per-frame 256-quad plant/shape pool: shaped blocks and wire now pass a whole-cell frustum test before projecting, nearby shapes (within 6 blocks on every axis) draw first, and world quads wholly past a screen edge no longer take a packet. This fixes flickering/missing stairs, doors, beds and fences in dense builds (817 shaped blocks: 9.8 -> 15.6 fps in the headless PSoXide replay) without changing the pool budget.
+- Sign read/edit modal cards now settle the asynchronous gameplay frame before drawing and swapping (the same `settle_gpu` guard used by loading/jukebox screens), fixing the one-frame screen flash when opening a sign.
+- Minecarts keep their momentum much longer: rolling drag is now 252/256 per tick (was 244/256, which bled speed out in roughly a third of a second), and an unpowered cart below 32 Q8 settles to rest instead of creeping. Downhill momentum carried onto flat track now coast for several seconds.
+- Version bumped to 1.1.1 (`VERSION`, crate manifest/lock, release docs). Shipping link passes the cache/inline gates with 6,024 B free RAM reported by `psoxide-pgo ram`; the native PC port is included in the 1.1.1 release alongside the PS1 disc.
 
 ## 1.1.0 | 2026-12-25
 

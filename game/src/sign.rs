@@ -176,6 +176,10 @@ pub fn edit(
     if crate::demo_run::playing() && !crate::demo_run::modal_frames() {
         return true;
     }
+    // Wait out the gameplay frame still in flight before drawing the immediate-
+    // mode card; otherwise the first screen swap races the queued world frame
+    // and flashes for a frame.
+    settle_gpu();
     let mut buf = [0u8; MAX_TEXT];
     let mut len = 0usize;
     let mut kb = Keyboard::new();
@@ -291,6 +295,9 @@ pub fn read(
     if crate::demo_run::playing() && !crate::demo_run::modal_frames() {
         return true;
     }
+    // Settle the asynchronous gameplay frame before the first immediate-mode
+    // swap, matching the jukebox/loading/login screens (fixes sign-open flash).
+    settle_gpu();
     let mut prev = prev_pad;
     let mut real_prev = ButtonState::NONE;
     loop {
