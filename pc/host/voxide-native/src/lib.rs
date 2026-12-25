@@ -95,6 +95,23 @@ pub fn run_cli(args: &[String], prog: &str) {
             a if a.starts_with("--demo=") => {
                 cfg.demo_cd = a[7..].parse::<usize>().ok().map(|v| v.saturating_sub(1));
             }
+            "--mouse-sensitivity" => {
+                i += 1;
+                if i < args.len() {
+                    cfg.mouse_sensitivity = args[i]
+                        .parse::<f64>()
+                        .ok()
+                        .map(|v| (v / 100.0).clamp(0.1, 5.0))
+                        .unwrap_or(1.0);
+                }
+            }
+            a if a.starts_with("--mouse-sensitivity=") => {
+                cfg.mouse_sensitivity = a[20..]
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| (v / 100.0).clamp(0.1, 5.0))
+                    .unwrap_or(1.0);
+            }
             "--speed" => {
                 i += 1;
                 if i < args.len() {

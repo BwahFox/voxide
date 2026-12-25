@@ -47,6 +47,8 @@ pub struct Config {
     pub card_path: PathBuf,
     pub assets_dir: Option<PathBuf>,
     pub speed: f64,
+    /// Mouse look sensitivity multiplier (1.0 = default).
+    pub mouse_sensitivity: f64,
     pub scale: Option<u8>,
     pub fullscreen: bool,
     pub skip_intro: bool,
@@ -69,6 +71,7 @@ impl Default for Config {
             card_path: default_card_path(),
             assets_dir: None,
             speed: 1.0,
+            mouse_sensitivity: 1.0,
             scale: None,
             fullscreen: false,
             skip_intro: false,
@@ -367,6 +370,7 @@ struct Host {
     mouse_dx: f64,
     mouse_dy: f64,
     tape: Vec<TapePoint>,
+    gamepad: PadRaw,
     pad: PadInput,
     present_count: u32,
     shot_written: bool,
@@ -470,6 +474,7 @@ pub fn init(cfg: Config) {
         mouse_dx: 0.0,
         mouse_dy: 0.0,
         tape,
+        gamepad: PadRaw::default(),
         pad: PadInput::default(),
         present_count: 0,
         shot_written: false,
@@ -481,6 +486,8 @@ pub fn init(cfg: Config) {
         audio_dir,
     };
     unsafe { *std::ptr::addr_of_mut!(HOST) = Some(host) };
+    pump_events();
+    build_pad();
 }
 
 pub fn vblank_count() -> u32 {
@@ -496,7 +503,7 @@ pub fn next_vblank_time(current: u32) -> Instant {
 }
 
 pub fn wait_next_vblank() {
-    poll_input();
+    pump_events();
     let cur = vblank_count();
     let target = next_vblank_time(cur);
     loop {
@@ -511,7 +518,8 @@ pub fn wait_next_vblank() {
             std::hint::spin_loop();
         }
     }
-    poll_input();
+    pump_events();
+    build_pad();
 }
 
 pub fn sleep_ms(ms: u64) {
@@ -522,7 +530,9 @@ pub fn skip_intro() -> bool {
     host().cfg.skip_intro
 }
 
-fn poll_input() {
+/// Poll SDL events/gamepad into the input state; mouse deltas accumulate
+/// across the frame and are consumed when the next pad snapshot is built.
+fn pump_events() {
     let h = host();
     let mut events = Vec::new();
     if let Some(sdl) = h.sdl.as_mut() {
@@ -532,11 +542,10 @@ fn poll_input() {
     if let Some(sdl) = h.sdl.as_mut() {
         gamepad = sdl.poll_pad();
     }
+    h.gamepad = gamepad;
     for ev in &events {
         match ev {
-            Event::Quit => {
-                cleanup_and_exit(0);
-            }
+            Event::Quit => cleanup_and_exit(0),
             Event::Key { sc, down, .. } => {
                 if *sc >= 0 && (*sc as usize) < h.keys.len() {
                     h.keys[*sc as usize] = *down;
@@ -563,10 +572,55 @@ fn poll_input() {
             _ => {}
         }
     }
+}
+
+/// Invert the game's per-axis look curve `v * (127 + |v|) / 254`.
+fn inv_look_curve(c: f64) -> f64 {
+    let c = c.clamp(0.0, 127.0);
+    let disc = 127.0 * 127.0 + 4.0 * 254.0 * c;
+    ((-127.0 + disc.sqrt()) * 0.5).clamp(0.0, 127.0)
+}
+
+/// Map relative mouse pixels to PS1 right-stick bytes. The game runs the
+/// stick through its radial deadzone and half-linear response curve; this
+/// pre-compensates both so mouse look is linear with no dead zone or jump,
+/// and converts mouse-down to look-down.
+fn mouse_look_stick(dx: f64, dy: f64, gain: f64) -> (i32, i32) {
+    if dx == 0.0 && dy == 0.0 {
+        return (128, 128);
+    }
+    let cx = dx * gain;
+    let cy = dy * gain;
+    let mut vx = inv_look_curve(cx.abs()) * cx.signum();
+    let mut vy = inv_look_curve(cy.abs()) * cy.signum();
+    let mut mag = (vx * vx + vy * vy).sqrt();
+    if mag > 127.0 {
+        let s = 127.0 / mag;
+        vx *= s;
+        vy *= s;
+        mag = 127.0;
+    }
+    if mag < 0.001 {
+        return (128, 128);
+    }
+    // Invert the game's radial deadzone (inner 60, outer 127) with a small
+    // margin so rounding never falls back inside the dead region.
+    let raw_mag = 60.0 + mag * 67.0 / 127.0 + 0.75;
+    let ox = (vx / mag * raw_mag).round().clamp(-128.0, 127.0) as i32;
+    let oy = (vy / mag * raw_mag).round().clamp(-128.0, 127.0) as i32;
+    ((128 + ox).clamp(0, 255), (128 + oy).clamp(0, 255))
+}
+
+/// Build one pad snapshot from keyboard, mouse, gamepad and the optional tape.
+fn build_pad() {
+    let h = host();
+    let keys = h.keys;
+    let gamepad = h.gamepad;
     let key = |sc: i32| -> bool {
-        sc >= 0 && (sc as usize) < h.keys.len() && h.keys[sc as usize]
+        sc >= 0 && (sc as usize) < keys.len() && keys[sc as usize]
     };
     let mut buttons = 0u16;
+
     // Movement: WASD drives D-pad + left stick.
     let mut lx: i32 = 128;
     let mut ly: i32 = 128;
@@ -586,31 +640,11 @@ fn poll_input() {
         buttons |= BUTTON_RIGHT;
         lx = 255;
     }
-    // Look: arrows + relative mouse -> right stick.
+
+    // Look: gamepad right stick > arrow keys > linear mouse look.
     let mut rx: i32 = 128;
     let mut ry: i32 = 128;
-    if key(sdl::SC_LEFT) {
-        rx = 0;
-    }
-    if key(sdl::SC_RIGHT) {
-        rx = 255;
-    }
-    if key(sdl::SC_UP) {
-        ry = 0;
-    }
-    if key(sdl::SC_DOWN) {
-        ry = 255;
-    }
-    let mdx = (h.mouse_dx * 12.0).clamp(-127.0, 127.0) as i32;
-    let mdy = (h.mouse_dy * 12.0).clamp(-127.0, 127.0) as i32;
-    if mdx != 0 {
-        rx = (rx + mdx).clamp(0, 255);
-    }
-    if mdy != 0 {
-        ry = (ry - mdy).clamp(0, 255);
-    }
-    h.mouse_dx = 0.0;
-    h.mouse_dy = 0.0;
+    let mut gamepad_look = false;
     // Buttons.
     if key(sdl::SC_SPACE) || key(sdl::SC_RETURN) {
         buttons |= BUTTON_CROSS;
@@ -645,10 +679,7 @@ fn poll_input() {
     if key(sdl::SC_C) {
         buttons |= BUTTON_TRIANGLE;
     }
-    if key(sdl::SC_V) {
-        buttons |= BUTTON_SQUARE;
-    }
-    if key(sdl::SC_J) {
+    if key(sdl::SC_V) || key(sdl::SC_J) {
         buttons |= BUTTON_SQUARE;
     }
     if h.mouse_buttons & 1 != 0 {
@@ -657,7 +688,8 @@ fn poll_input() {
     if h.mouse_buttons & 2 != 0 {
         buttons |= BUTTON_L2;
     }
-    // Gamepad mapping (mirrors the old PC port's pad mapping).
+
+    // Gamepad mapping.
     if gamepad.connected {
         if gamepad.button(sdl::PAD_BUTTON_A) {
             buttons |= BUTTON_CROSS;
@@ -725,13 +757,45 @@ fn poll_input() {
         if (gly - 128).abs() > 16 {
             ly = gly;
         }
-        if (grx - 128).abs() > 16 {
+        if (grx - 128).abs() > 16 || (gry - 128).abs() > 16 {
             rx = grx;
-        }
-        if (gry - 128).abs() > 16 {
             ry = gry;
+            gamepad_look = true;
         }
     }
+
+    if !gamepad_look {
+        let arrow_x = if key(sdl::SC_LEFT) {
+            Some(0)
+        } else if key(sdl::SC_RIGHT) {
+            Some(255)
+        } else {
+            None
+        };
+        let arrow_y = if key(sdl::SC_UP) {
+            Some(0)
+        } else if key(sdl::SC_DOWN) {
+            Some(255)
+        } else {
+            None
+        };
+        if arrow_x.is_some() || arrow_y.is_some() {
+            if let Some(x) = arrow_x {
+                rx = x;
+            }
+            if let Some(y) = arrow_y {
+                ry = y;
+            }
+        } else {
+            let gain = 8.0 * h.cfg.mouse_sensitivity;
+            let (mx, my) = mouse_look_stick(h.mouse_dx, h.mouse_dy, gain);
+            rx = mx;
+            ry = my;
+        }
+    }
+    h.mouse_dx = 0.0;
+    h.mouse_dy = 0.0;
+
     let mut pad = PadInput {
         buttons,
         lx: lx as u8,
@@ -774,9 +838,8 @@ pub fn pad_input() -> PadInput {
 }
 
 pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
+    pump_events();
     let hst = host();
-    // Poll input and build the next pad snapshot once per presented frame.
-    poll_input();
     let mut argb = vec![0u32; w * h];
     for (i, px) in rgba.chunks_exact(4).enumerate() {
         if i >= argb.len() {
@@ -894,9 +957,11 @@ pub fn disc_path_for_lba(lba: u32) -> Option<PathBuf> {
     })
 }
 
-/// Play a decoded PCM sample (from the SPU ADPCM decoder) through SDL_mixer,
-/// caching the generated WAV by `tag`.
-pub fn play_sfx_pcm(tag: &str, rate: u32, samples: &[i16], volume: i32) {
+/// Play a decoded PCM sample on a PS1 voice channel (0..23) through
+/// SDL_mixer, caching the generated WAV by `tag`. Using the voice number as
+/// the mixer channel lets a re-key replace the old sound and key-off/cutoff
+/// stop it.
+pub fn play_sfx_voice(voice: u8, tag: &str, rate: u32, samples: &[i16], volume: i32, loops: bool) {
     let h = host();
     let Some(mixer) = h.mixer.as_mut() else { return };
     let path = if let Some(p) = h.sfx_written.get(tag) {
@@ -914,7 +979,13 @@ pub fn play_sfx_pcm(tag: &str, rate: u32, samples: &[i16], volume: i32) {
         p
     };
     let s = path.to_string_lossy().to_string();
-    mixer.play_wav_volume(tag, &s, volume);
+    mixer.play_wav_volume_on_loops(voice as i32, tag, &s, volume, loops);
+}
+
+pub fn stop_sfx_voice(voice: u8) {
+    if let Some(mixer) = host().mixer.as_mut() {
+        mixer.halt_channel(voice as i32);
+    }
 }
 
 /// Start an XA music channel from the virtual disc (decoding to a cached WAV).
@@ -953,5 +1024,32 @@ pub fn set_music_audio_volume(pct: i32) {
         if let Some(mixer) = hst.mixer.as_mut() {
             mixer.set_music_volume(pct.clamp(0, 100));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_look_is_linear_around_center_and_signed_right() {
+        let (x0, y0) = mouse_look_stick(0.0, 0.0, 8.0);
+        assert_eq!((x0, y0), (128, 128));
+        let (x1, y1) = mouse_look_stick(1.0, 0.0, 8.0);
+        assert!(x1 > 128 && y1 == 128, "right movement: {x1},{y1}");
+        let (x4, _) = mouse_look_stick(4.0, 0.0, 8.0);
+        assert!(x4 > x1, "larger movement larger turn: {x1} vs {x4}");
+        let (_, yd) = mouse_look_stick(0.0, 1.0, 8.0);
+        let (_, yu) = mouse_look_stick(0.0, -1.0, 8.0);
+        assert!(yd > 128, "mouse down is right-stick down (look down): {yd}");
+        assert!(yu < 128, "mouse up is right-stick up (look up): {yu}");
+        assert_eq!(256 - yd as i32, yu as i32, "symmetric vertical");
+    }
+
+    #[test]
+    fn mouse_look_sensitivity_scales_the_turn() {
+        let (a, _) = mouse_look_stick(3.0, 0.0, 4.0);
+        let (b, _) = mouse_look_stick(3.0, 0.0, 8.0);
+        assert!(b > a, "higher gain turns farther: {a} vs {b}");
     }
 }

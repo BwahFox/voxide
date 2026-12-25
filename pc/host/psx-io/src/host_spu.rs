@@ -53,6 +53,7 @@ pub fn read_reg(addr: u32) -> u16 {
 
 pub fn write_reg(addr: u32, value: u16) {
     let mut start_voices: Vec<u8> = Vec::new();
+    let mut stop_voices: Vec<u8> = Vec::new();
     {
         let mut s = state().lock().unwrap();
         if let Some(i) = reg_index(addr) {
@@ -79,6 +80,39 @@ pub fn write_reg(addr: u32, value: u16) {
                 }
             }
         }
+        if addr == spu::mask::KEY_OFF_LO || addr == spu::mask::KEY_OFF_HI {
+            let base_voice = if addr == spu::mask::KEY_OFF_LO { 0u8 } else { 16u8 };
+            for bit in 0..16u32 {
+                if value & (1 << bit) != 0 {
+                    let v = base_voice + bit as u8;
+                    if v < 24 {
+                        stop_voices.push(v);
+                    }
+                }
+            }
+        }
+        // Silencing a voice by writing both volume registers to zero (the
+        // psx-sfx Player tick cutoff) stops its host channel too.
+        if addr >= spu::BASE && addr < spu::BASE + 24 * spu::voice::STRIDE {
+            let off = addr - spu::BASE;
+            let voff = off % spu::voice::STRIDE;
+            if voff == spu::voice::VOL_LEFT || voff == spu::voice::VOL_RIGHT {
+                let v = (off / spu::voice::STRIDE) as u8;
+                let base = spu::voice::base(v as u32);
+                let l = reg_index(base + spu::voice::VOL_LEFT)
+                    .map(|i| s.regs[i])
+                    .unwrap_or(1);
+                let r = reg_index(base + spu::voice::VOL_RIGHT)
+                    .map(|i| s.regs[i])
+                    .unwrap_or(1);
+                if l == 0 && r == 0 {
+                    stop_voices.push(v);
+                }
+            }
+        }
+    }
+    for v in stop_voices {
+        voxide_host::stop_sfx_voice(v);
     }
     for v in start_voices {
         play_voice(v);
@@ -86,22 +120,23 @@ pub fn write_reg(addr: u32, value: u16) {
 }
 
 fn adpcm_pred(old: i32, older: i32, filter: i32) -> i32 {
-    let (f0, f1) = match filter & 3 {
+    let (f0, f1) = match filter {
         0 => (0, 0),
         1 => (60, 0),
         2 => (115, -52),
-        _ => (98, -55),
+        3 => (98, -55),
+        _ => (122, -60),
     };
-    (old * f0 + older * f1 + 32) >> 6
+    (old * f0 + older * f1) >> 6
 }
 
 fn play_voice(v: u8) {
     if v >= 24 {
         return;
     }
-    let (pitch, start, vol_l, vol_r, samples) = {
+    let (pitch, start, vol_l, vol_r, samples, looped) = {
         let s = state().lock().unwrap();
-        let base = spu::voice::base(v as u32) as u32;
+        let base = spu::voice::base(v as u32);
         let ridx = |offset: u32| -> u16 {
             reg_index(base + offset).map(|i| s.regs[i]).unwrap_or(0)
         };
@@ -109,18 +144,25 @@ fn play_voice(v: u8) {
         let vol_r = ridx(spu::voice::VOL_RIGHT) as i16;
         let pitch = ridx(spu::voice::PITCH) as u32 & 0x3fff;
         let start = (ridx(spu::voice::START_ADDR) as usize) * 8;
-        // Decode ADPCM blocks from SPU RAM until END (flag 0x04) or a bound.
+        // Decode 16-byte ADPCM blocks from SPU RAM until the END flag (bit 0)
+        // or a defensive bound. The block after a sample's audio is its
+        // self-looping silent tail; END stops us there.
         let mut out: Vec<i16> = Vec::new();
         let mut at = start;
         let mut old = 0i32;
         let mut older = 0i32;
         let mut blocks = 0usize;
+        let mut loop_start: Option<usize> = None;
+        let mut looped = false;
         while at + 16 <= RAM_SIZE && blocks < 8000 {
             let hdr = s.ram[at];
             let flags = s.ram[at + 1];
+            if flags & 0x04 != 0 {
+                loop_start = Some(at);
+            }
             let shift = (hdr & 0x0f) as i32;
             let shift = if shift > 12 { 9 } else { shift };
-            let filter = ((hdr >> 4) & 3) as i32;
+            let filter = ((hdr >> 4) as i32).min(4);
             for i in 0..14usize {
                 let byte = s.ram[at + 2 + i];
                 for half in 0..2 {
@@ -133,15 +175,23 @@ fn play_voice(v: u8) {
                     out.push(sample as i16);
                 }
             }
+            let block_at = at;
             at += 16;
             blocks += 1;
-            if flags & 0x04 != 0 {
+            if flags & 0x01 != 0 {
+                if flags & 0x02 != 0
+                    && loop_start.is_some_and(|ls| ls < block_at)
+                {
+                    looped = true;
+                }
                 break;
             }
         }
-        (pitch.max(1), start, vol_l, vol_r, out)
+        (pitch.max(1), start, vol_l, vol_r, out, looped)
     };
-    if samples.is_empty() {
+    let vol = ((vol_l.abs().max(vol_r.abs()) as i32) * 128 / 0x3fff).clamp(0, 128);
+    if samples.is_empty() || vol == 0 {
+        voxide_host::stop_sfx_voice(v);
         return;
     }
     // Resample from the hardware's 44100*pitch/4096 playback rate to WAV 44100.
@@ -163,9 +213,8 @@ fn play_voice(v: u8) {
         pcm.push(v);
         pos += step;
     }
-    let vol = ((vol_l.abs().max(vol_r.abs()) as i32) * 128 / 0x3fff).clamp(0, 128);
     let tag = format!("spu-{start}-{pitch}");
-    voxide_host::play_sfx_pcm(&tag, 44100, &pcm, vol);
+    voxide_host::play_sfx_voice(v, &tag, 44100, &pcm, vol, looped);
 }
 
 /// DMA channel 4 write: source words land as little-endian bytes at the

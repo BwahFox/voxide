@@ -75,7 +75,9 @@ The game itself receives a PS1 DualShock 1 state from the host platform. The
 default PC mapping is:
 
 - **Move**: `W A S D` (D-pad + left stick)
-- **Look**: arrow keys or relative mouse (right stick)
+- **Look**: relative mouse or arrow keys (right stick). Mouse look is
+  pre-compensated for the game's stick deadzone/response curve so it is linear
+  and has no jump at centre; `--mouse-sensitivity PCT` scales it (default 100).
 - **Cross** (jump / confirm / swim up): `Space` or `Enter`
 - **Circle** (sneak / back): `Left/Right Shift` or `Backspace`
 - **Start** (pause / menu): `Tab` or `Escape`
@@ -232,6 +234,7 @@ voxide-pc [--card PATH] [play]
 voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
           [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
+          [--mouse-sensitivity PCT]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image

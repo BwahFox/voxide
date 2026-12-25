@@ -157,6 +157,7 @@ extern "C" {
     fn Mix_LoadWAV(file: *const c_char) -> *mut MixChunk;
     fn Mix_FreeChunk(chunk: *mut MixChunk);
     fn Mix_PlayChannelTimed(channel: c_int, chunk: *mut MixChunk, loops: c_int, ticks: c_int) -> c_int;
+    fn Mix_AllocateChannels(numchans: c_int) -> c_int;
     fn Mix_Volume(channel: c_int, volume: c_int) -> c_int;
     fn Mix_VolumeChunk(chunk: *mut MixChunk, volume: c_int) -> c_int;
     fn Mix_HaltChannel(channel: c_int) -> c_int;
@@ -616,7 +617,11 @@ impl Mixer {
     pub fn new() -> Self {
         let ok = unsafe {
             // AUDIO_S16SYS = 0x8010 on little-endian hosts.
-            Mix_OpenAudio(44_100, 0x8010, 2, 1024) == 0
+            let ok = Mix_OpenAudio(44_100, 0x8010, 2, 1024) == 0;
+            if ok {
+                Mix_AllocateChannels(32);
+            }
+            ok
         };
         Self {
             ok,
@@ -655,9 +660,17 @@ impl Mixer {
             Mix_PlayChannelTimed(-1, chunk, 0, -1);
         }
     }
-    /// Play a WAV at an explicit 0..=128 level (used by the true-port SPU
-    /// voice bridge, which scales from the PS1 voice volume registers).
-    pub fn play_wav_volume(&mut self, key: &str, path: &str, volume: i32) {
+    /// Play a WAV at an explicit 0..=128 level. `channel` -1 picks a free
+    /// channel; a PS1 voice number reserves a fixed channel so key-off/cutoff
+    /// can stop that voice and a re-key replaces its previous sound.
+    pub fn play_wav_volume_on_loops(
+        &mut self,
+        channel: i32,
+        key: &str,
+        path: &str,
+        volume: i32,
+        loops: bool,
+    ) {
         if !self.ok {
             return;
         }
@@ -675,8 +688,21 @@ impl Mixer {
             ptr
         };
         unsafe {
-            Mix_VolumeChunk(chunk, volume.clamp(0, 128));
-            Mix_PlayChannelTimed(-1, chunk, 0, -1);
+            let ch = Mix_PlayChannelTimed(channel, chunk, if loops { -1 } else { 0 }, -1);
+            if ch >= 0 {
+                Mix_Volume(ch, volume.clamp(0, 128));
+            }
+        }
+    }
+    pub fn play_wav_volume_on(&mut self, channel: i32, key: &str, path: &str, volume: i32) {
+        self.play_wav_volume_on_loops(channel, key, path, volume, false);
+    }
+    pub fn play_wav_volume(&mut self, key: &str, path: &str, volume: i32) {
+        self.play_wav_volume_on(-1, key, path, volume);
+    }
+    pub fn halt_channel(&self, channel: i32) {
+        if self.ok && channel >= 0 {
+            unsafe { Mix_HaltChannel(channel) };
         }
     }
     pub fn stop_all(&self) {
