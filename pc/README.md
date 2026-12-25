@@ -144,8 +144,10 @@ Window and display options:
   recorded from the shared game's GPU calls as floating-point vertices with
   homogeneous camera depth (PGXP quad groups for projected quads and
   three-vertex groups for software-projected near-cell triangles, matched as
-  complete groups so clipped corners cannot borrow another surface's depth),
-  and the fragment shader decodes the PS1 VRAM texture pages + CLUTs into
+  complete groups so clipped corners cannot borrow another surface's depth;
+  vertices use the true pre-seal float projection so the PS1 seal does not
+  make geometry snap by whole pixels), and the fragment shader decodes the PS1
+  VRAM texture pages + CLUTs into
   modern perspective-correct GPU triangles; UI/held-item quads with no
   projected group stay affine screen-space. `--texture-filter` enables
   bilinear filtering (nearest/crisp by default, matching Minecraft's default

@@ -141,9 +141,11 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   as float vertices + homogeneous depth and renders via OpenGL at the window
   drawable size (no fixed 1280x960 cap; 5120x1440 renders at 5120x1440).
   Projected GTE quads and software-projected near-cell triangles are matched
-  as complete vertex groups (exact post-seal keys + depths) so clipped corners
-  cannot borrow another surface's depth; textured quads/triangles with no
-  projected group (UI, held items, sprites) stay affine screen-space. The
+  as complete vertex groups (sealed keys + depths) so clipped corners cannot
+  borrow another surface's depth; their vertex positions use the true
+  pre-seal floating-point projection, so the PS1 integer T-junction seal does
+  not make PC geometry step/snap by whole pixels. Textured quads/triangles
+  with no projected group (UI, held items, sprites) stay affine screen-space. The
   shader decodes the 1 MiB PS1 VRAM texture pages and CLUTs directly, giving
   perspective-correct modern GPU texturing with optional bilinear filtering.
   Dynamic native width/FOV gives true ultrawide support with a centred

@@ -58,13 +58,13 @@ pub fn fast_card() -> bool {
     voxide_host::fast_card()
 }
 
-/// Record one software-projected near-cell triangle group from its final
-/// sealed integer vertices, seal deltas and camera-space corners. The group
-/// matching in the PC renderer avoids ambiguous per-vertex screen-key lookup.
+/// Record one software-projected near-cell triangle group: post-seal integer
+/// screen keys for matching, and the true unsealed camera projection for the
+/// floating-point vertex position + depth. The PC renderer therefore uses
+/// smooth subpixel geometry instead of snapping by the PS1 seal.
 #[allow(clippy::too_many_arguments)]
 pub fn pgxp_record_tri(
     keys: [(i16, i16); 3],
-    deltas: [(i16, i16); 3],
     cam: [(i32, i32, i32); 3],
     cx: i16,
     cy: i16,
@@ -79,14 +79,13 @@ pub fn pgxp_record_tri(
     }; 3];
     for i in 0..3 {
         let (kx, ky) = keys[i];
-        let (dx, dy) = deltas[i];
         let (x, y, z) = cam[i];
         if z <= 0 {
             return;
         }
         let zf = f64::from(z);
-        let fx = f64::from(cx) + f64::from(proj_h) * f64::from(x) / zf + f64::from(dx);
-        let fy = f64::from(cy) + f64::from(proj_h) * f64::from(y) / zf + f64::from(dy);
+        let fx = f64::from(cx) + f64::from(proj_h) * f64::from(x) / zf;
+        let fy = f64::from(cy) + f64::from(proj_h) * f64::from(y) / zf;
         out[i] = voxide_pgxp::Projected {
             ix: kx,
             iy: ky,

@@ -158,7 +158,7 @@ impl Cache {
             .push(idx);
     }
 
-    fn lookup_quad(&self, keys: [(i32, i32); 4], radius: i32) -> Option<[Projected; 4]> {
+    fn lookup_quad(&self, keys: [(i32, i32); 4], radius: i32, patch: bool) -> Option<[Projected; 4]> {
         let x0 = keys[0].0.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let y0 = keys[0].1.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let bx = i32::from(x0).div_euclid(8);
@@ -186,8 +186,10 @@ impl Cache {
                         }
                         if ok && best.map_or(true, |(bs, _)| score < bs) {
                             let mut out = q;
-                            for i in 0..4 {
-                                out[i] = patch_delta(&mut out[i], keys[i].0, keys[i].1);
+                            if patch {
+                                for i in 0..4 {
+                                    out[i] = patch_delta(&mut out[i], keys[i].0, keys[i].1);
+                                }
                             }
                             best = Some((score, out));
                         }
@@ -307,7 +309,14 @@ pub fn record_quad(q: [Projected; 4]) {
 /// Resolve a quad's four integer screen corners against recorded GTE quads.
 /// Returns the matched quad with subpixel float positions and depths.
 pub fn lookup_quad(keys: [(i32, i32); 4]) -> Option<[Projected; 4]> {
-    CACHE.with(|c| c.borrow().lookup_quad(keys, 6))
+    CACHE.with(|c| c.borrow().lookup_quad(keys, 6, true))
+}
+
+/// Like [`lookup_quad`] but returns the pre-seal floating-point positions
+/// unchanged. The PC GPU renderer uses this so the integer T-junction seal
+/// does not make modern subpixel vertices jump a whole pixel per frame.
+pub fn lookup_quad_unsealed(keys: [(i32, i32); 4]) -> Option<[Projected; 4]> {
+    CACHE.with(|c| c.borrow().lookup_quad(keys, 6, false))
 }
 
 /// Record a complete projected triangle (software-projected near cell) in
@@ -386,6 +395,28 @@ mod tests {
         assert_eq!(got[0].depth, 40.0);
         assert_eq!(got[1].depth, 60.0);
         assert_eq!(got[2].depth, 90.0);
+        begin_frame();
+    }
+
+    #[test]
+    fn unsealed_quad_lookup_keeps_true_subpixel_position() {
+        begin_frame();
+        let q = [
+            Projected { ix: 100, iy: 80, x: 100.25, y: 79.75, depth: 100.0 },
+            Projected { ix: 140, iy: 80, x: 140.25, y: 79.75, depth: 110.0 },
+            Projected { ix: 100, iy: 120, x: 100.25, y: 119.75, depth: 120.0 },
+            Projected { ix: 140, iy: 120, x: 140.25, y: 119.75, depth: 130.0 },
+        ];
+        record_quad(q);
+        // Post-seal keys shifted by a whole pixel still match the group, but
+        // the PC renderer's unsealed lookup keeps the original subpixel float
+        // instead of jumping by the seal delta.
+        let keys = [(102, 82), (142, 82), (102, 122), (142, 122)];
+        let raw = lookup_quad_unsealed(keys).unwrap();
+        assert_eq!(raw[0].x, 100.25);
+        assert_eq!(raw[0].y, 79.75);
+        let patched = lookup_quad(keys).unwrap();
+        assert_eq!(patched[0].x, 102.25);
         begin_frame();
     }
 

@@ -47,6 +47,7 @@ use span::{Clip, Plotter, TexFetch, TexTri};
 use status::GpuStatus;
 
 use crate::vram::{Vram, VRAM_HEIGHT, VRAM_WIDTH};
+
 use enhanced::Enhanced;
 use commands::gp0_packet_size;
 
@@ -1032,7 +1033,7 @@ impl Gpu {
         // affine; per-vertex key lookup can alias them onto nearby world
         // vertices at completely different depths and warp their texture.
         let _ = axis_aligned;
-        let resolved = voxide_pgxp::lookup_quad(keys).map(|q| {
+        let resolved = voxide_pgxp::lookup_quad_unsealed(keys).map(|q| {
             q.map(|p| (p.x as f32, p.y as f32, if p.depth > 1.0 { p.depth as f32 } else { 1.0 }))
         });
         let (px, py, w): ([f32; 4], [f32; 4], [f32; 4]) = match resolved {
