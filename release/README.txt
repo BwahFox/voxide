@@ -15,8 +15,9 @@ New in v1.0.0 (1.0 / 0.10 slot inventory):
   and v24/v23 migration. Saves remain byte-compatible with the PC port.
 - Boats, minecarts and rails: crafting recipes and creative catalogue entries
   in layout revision 1, dedicated inventory/hotbar icons, water steering with
-  drag and wake particles, connected-rail minecart driving with automatic
-  cornering, and a compact v25 vehicle tail in saves.
+  drag and wake particles (boats reach 1.5x sprinting speed), connected-rail
+  minecart driving with automatic cornering, and a compact v25 vehicle tail
+  in saves.
 - World copy/backup from the WORLDS screen (Select), with free-space preflight,
   source-save protection and MEMORY CARD FULL/COPY FAILED feedback.
 - PS1 feedback polish: species-specific mob models, creeper swell and

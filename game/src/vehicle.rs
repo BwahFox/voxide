@@ -24,8 +24,11 @@ static mut WAKE_T: u16 = 0;
 static mut TURN_TARGET: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut TURNING: [bool; MAX_VEH] = [false; MAX_VEH];
 
-const BOAT_ACCEL_Q8: i32 = units::cbps2_q8(900);
-const BOAT_MAX_Q8: i32 = units::cbps_q8(420);
+/// Boat top speed: 1.5x the player's sprinting speed (8.424 blocks/s).
+const BOAT_MAX_Q8: i32 = crate::WALK_Q8 * crate::SPRINT_PCT * 3 / 200;
+/// High enough to reach BOAT_MAX_Q8 against BOAT_DRAG (drag-only steady speed
+/// is about 3500 Q8, comfortably above the 2298 Q8 cap).
+const BOAT_ACCEL_Q8: i32 = units::cbps2_q8(3600);
 const BOAT_DRAG: i32 = 244;
 /// Minecart top speed: 2x the player's sprinting speed (11.224 blocks/s).
 const CART_MAX_Q8: i32 = crate::WALK_Q8 * crate::SPRINT_PCT * 2 / 100;

@@ -215,8 +215,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   A bone on a wild wolf tames it; L2 on a tamed wolf with a non-food item
   toggles sit/follow (meat still heals). Use a boat item (5 planks) on water
   to place a boat, L2 near a boat or minecart to ride it and L2 again to step
-  off; while riding, the left stick steers (boats turn with the camera,
-  minecarts follow connected rails). R2 breaks a boat or minecart back into
+  off; while riding, the left stick steers (boats turn with the camera and
+  reach 1.5x sprinting speed; minecarts follow connected rails). R2 breaks a boat or minecart back into
   its item. Rails craft from 6 iron ingots + 1 stick (16 rails) and minecarts
   from 5 iron ingots; place a minecart on a rail and drive it along the track.
 - Select: drop one item from the held stack; hold briefly to drop the whole
