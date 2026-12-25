@@ -3496,11 +3496,14 @@ pub fn main() {
             // (the death screen excepted -- only respawn leaves it). From the
             // world use the menu-owned latch so closing a modal with Start
             // cannot reopen pause; inside a menu Start still closes it.
-            // Playback blocks the pause tree entirely; during recording it only
-            // suspends and a missing game disc blocks resuming.
+            // Playback blocks the pause tree from gameplay (a world Start frame
+            // is never recorded: it suspends the take), but must still honor a
+            // recorded START that closes a crafting/inventory/container menu;
+            // recording captures those frames in the input stream.
             let start_pad = if menu == 0 { world_pad } else { pad };
+            let start_allowed = !demo_run::playing() || menu != 0;
             if menu != MENU_DEAD
-                && !demo_run::playing()
+                && start_allowed
                 && start_pad.pressed_since(previous, button::START)
             {
                 if menu != 0
