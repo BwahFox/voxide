@@ -283,6 +283,9 @@ demo 2).
 Buttons and sticks are recorded from the polled pad only for frames that are
 part of the demo. Pause/recording-pause frames are not captured and must not
 advance `frame` or consume a catch-up burst from the game clock while open.
+Recording and playback both baseline their button edge state on the first
+frame's held buttons and reset the held-jump delay, so a confirm button still
+held from the start prompt (Space/Cross) is not captured as a jump at frame 0.
 
 ### Event/RLE encoding
 

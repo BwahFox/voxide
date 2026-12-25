@@ -2614,7 +2614,7 @@ static mut USE_HELD_T: u32 = 0;
 static mut SELECT_HOLD_T: u8 = 0;
 static mut SELECT_DROPPED: bool = false;
 /// Sim ticks until a held jump may hop again.
-static mut JUMP_DELAY: u32 = 0;
+static mut JUMP_DELAY: u32 = JUMP_REPEAT;
 const JUMP_REPEAT: u32 = units::java_ticks(10) as u32;
 const USE_REPEAT: u32 = units::java_ticks(4) as u32;
 
@@ -3375,6 +3375,14 @@ pub fn main() {
                     lstick = lv;
                     rstick = rv;
                     demo_run::apply_audio_at(frame);
+                    if frame == 0 {
+                        // The first recorded frame is the baseline: a confirm
+                        // button still held as playback starts is not a fresh
+                        // gameplay press (and the reset jump delay suppresses
+                        // its held-jump repeat).
+                        previous = pad;
+                        menu_held = menu_tree::latch_buttons(pad);
+                    }
                 }
             } else if demo_run::recording() {
                 // Map live sticks through the deadzones into the canonical
@@ -3685,9 +3693,13 @@ pub fn main() {
                                 mine_cool = 0;
                                 frame = 0;
                                 unsafe { SIM_TICK = 0 };
-                                previous = ButtonState::NONE;
-                                menu_held = ButtonState::NONE;
-                                real_prev = poll_pad().buttons;
+                                // Baseline the edge detector on the confirm
+                                // button still held after the start prompt so
+                                // Space/Cross does not become a recorded jump.
+                                let pad_state = poll_pad();
+                                previous = pad_state.buttons;
+                                menu_held = menu_tree::latch_buttons(pad_state.buttons);
+                                real_prev = pad_state.buttons;
                                 prev_vbl = interrupts::vblank_count();
                                 game_clock = psx_tick::FixedClock::new(
                                     psx_tick::TickConfig::new(psx_tick::TickRate::HZ60)
@@ -5112,7 +5124,10 @@ pub(crate) fn reset_runtime_state() {
         USE_HELD_T = 0;
         SELECT_HOLD_T = 0;
         SELECT_DROPPED = false;
-        JUMP_DELAY = 0;
+        // A menu-confirm CROSS (Space on PC) can still be held when a
+        // recording/playback or fresh world starts; wait out the hold delay
+        // before treating held CROSS as a jump, as after any landing.
+        JUMP_DELAY = JUMP_REPEAT;
         EQUIP_MSG = "";
         EQUIP_T = 0;
         TUT_PREV = (0, 0, 0, 0);
@@ -5196,13 +5211,28 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     let mut t: u32 = 0;
     loop {
         #[cfg(not(target_arch = "mips"))]
-        sync_screen_mode();
+        {
+            sync_screen_mode();
+            ui_poll_mouse(true);
+        }
         sfx::tick();
         music::tick();
         if music::pick_due() {
             music::start(true);
         }
         let mut pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        {
+            let ui = ui_mouse();
+            if controls || credits != 0 || settings {
+                if ui.left {
+                    pad = ButtonState::from_bits(pad.bits() | button::CROSS);
+                }
+                if ui.right {
+                    pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
+                }
+            }
+        }
         // Only a poll that begins on the title can activate a title row.
         // Otherwise Cross or Start closing a card would immediately reopen it.
         let mut go = false;
@@ -5260,9 +5290,47 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 sel = (sel + 1) % 5;
                 sfx::blip();
             }
+            #[cfg(not(target_arch = "mips"))]
+            let mouse_go = {
+                let ui = ui_mouse();
+                let mut hover = None;
+                if let Some((mx, my)) = ui.logical() {
+                    let mut r = 0usize;
+                    while r < 5 {
+                        let y = 108 + r as i16 * 20;
+                        if mx >= 100 && mx < 220 && my >= y && my < y + 18 {
+                            hover = Some(r);
+                            break;
+                        }
+                        r += 1;
+                    }
+                }
+                let mut click = false;
+                if let Some(r) = hover {
+                    if (ui.moved || ui.left) && sel != r {
+                        sel = r;
+                        sfx::blip();
+                    }
+                    if ui.left {
+                        click = true;
+                    }
+                }
+                if ui.wheel > 0 {
+                    sel = (sel + 4) % 5;
+                    sfx::blip();
+                } else if ui.wheel < 0 {
+                    sel = (sel + 1) % 5;
+                    sfx::blip();
+                }
+                click
+            };
+            #[cfg(target_arch = "mips")]
+            let mouse_go = false;
             go = !up
                 && !down
-                && (pad.pressed_since(prev, button::CROSS) || pad.pressed_since(prev, button::START));
+                && (pad.pressed_since(prev, button::CROSS)
+                    || pad.pressed_since(prev, button::START)
+                    || mouse_go);
         }
         let cross = pad.pressed_since(prev, button::CROSS);
         prev = pad;

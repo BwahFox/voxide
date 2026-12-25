@@ -151,11 +151,48 @@ fn edit_field(
     let mut kb = Keyboard::new();
     let mut prev = poll_pad().buttons;
     let (mut rl, mut rr, mut ru, mut rd) = (0u16, 0u16, 0u16, 0u16);
+    #[cfg(not(target_arch = "mips"))]
+    psx_io::ui::set_text_mode(true);
     loop {
         sfx::tick();
         music::tick();
         let pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        loop {
+            let code = psx_io::ui::take_text();
+            if code == 0 {
+                break;
+            }
+            match code {
+                8 => {
+                    if len > 0 {
+                        len -= 1;
+                        sfx::blip();
+                    }
+                }
+                10 => {
+                    psx_io::ui::set_text_mode(false);
+                    sfx::confirm();
+                    return Some((buf, len));
+                }
+                27 => {
+                    psx_io::ui::set_text_mode(false);
+                    sfx::blip();
+                    return None;
+                }
+                c if (0x20..=0x7E).contains(&c) => {
+                    if allowed(c as u8) && len < max {
+                        buf[len] = c as u8;
+                        len += 1;
+                        sfx::blip();
+                    }
+                }
+                _ => {}
+            }
+        }
         if pad.pressed_since(prev, button::CIRCLE) {
+            #[cfg(not(target_arch = "mips"))]
+            psx_io::ui::set_text_mode(false);
             sfx::blip();
             return None;
         }
@@ -195,7 +232,11 @@ fn edit_field(
                     }
                     sfx::blip();
                 }
-                OskAction::Commit => return Some((buf, len)),
+                OskAction::Commit => {
+                    #[cfg(not(target_arch = "mips"))]
+                    psx_io::ui::set_text_mode(false);
+                    return Some((buf, len));
+                }
                 OskAction::None => sfx::blip(),
             }
         }
@@ -234,7 +275,58 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
     loop {
         sfx::tick();
         music::tick();
-        let pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        crate::ui_poll_mouse(true);
+        let mut pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        {
+            let ui = crate::ui_mouse();
+            if let Some((mx, my)) = ui.logical() {
+                let mut hit = None;
+                if mx >= 30 && mx < 294 {
+                    let mut r = 0usize;
+                    while r < 6 {
+                        let y = 30 + r as i16 * 16;
+                        if my >= y - 3 && my < y + 8 {
+                            hit = Some(r);
+                            break;
+                        }
+                        r += 1;
+                    }
+                    if my >= 133 && my < 146 {
+                        hit = Some(6);
+                    } else if my >= 153 && my < 166 {
+                        hit = Some(7);
+                    }
+                }
+                if let Some(r) = hit {
+                    if (ui.moved || ui.left || ui.right) && sel != r {
+                        sel = r;
+                        error = false;
+                        sfx::blip();
+                    }
+                    if ui.left {
+                        pad = ButtonState::from_bits(pad.bits() | button::CROSS);
+                    }
+                    if ui.right {
+                        pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
+                    }
+                } else if ui.right {
+                    pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
+                }
+                if ui.wheel > 0 {
+                    sel = if sel == 0 { 7 } else { sel - 1 };
+                    error = false;
+                    sfx::blip();
+                } else if ui.wheel < 0 {
+                    sel = (sel + 1) % 8;
+                    error = false;
+                    sfx::blip();
+                }
+            } else if ui.right {
+                pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
+            }
+        }
         if pad.pressed_since(prev, button::CIRCLE) {
             sfx::blip();
             return None;
@@ -501,9 +593,72 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
         }
         sfx::tick();
         music::tick();
+        #[cfg(not(target_arch = "mips"))]
+        crate::ui_poll_mouse(true);
         let pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        let (mouse_cross, mouse_back, mouse_demos) = {
+            let ui = crate::ui_mouse();
+            let mut mcross = false;
+            let mut mback = false;
+            let mut mdemos = false;
+            if confirm {
+                if ui.right {
+                    mback = true;
+                }
+            } else if let Some((mx, my)) = ui.logical() {
+                let vis = 10usize;
+                let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                let mut hit = None;
+                if mx >= 24 && mx < 296 {
+                    let mut r = top;
+                    while r < rows && r < top + vis {
+                        let y = 30 + (r - top) as i16 * 11;
+                        if my >= y - 2 && my < y + 8 {
+                            hit = Some(r);
+                            break;
+                        }
+                        r += 1;
+                    }
+                }
+                if let Some(r) = hit {
+                    if (ui.moved || ui.left || ui.right) && sel != r {
+                        sel = r;
+                        notice = "";
+                        sfx::blip();
+                    }
+                    if ui.left {
+                        mcross = true;
+                    }
+                    if ui.right {
+                        mback = true;
+                    }
+                } else {
+                    if ui.left && rows > 0 && my >= 208 && my < 228 && mx >= 20 && mx < 300 {
+                        mdemos = true;
+                    }
+                    if ui.right {
+                        mback = true;
+                    }
+                }
+                if ui.wheel > 0 && rows > 0 {
+                    sel = if sel == 0 { rows - 1 } else { sel - 1 };
+                    notice = "";
+                    sfx::blip();
+                } else if ui.wheel < 0 && rows > 0 {
+                    sel = (sel + 1) % rows;
+                    notice = "";
+                    sfx::blip();
+                }
+            } else if ui.right {
+                mback = true;
+            }
+            (mcross, mback, mdemos)
+        };
+        #[cfg(target_arch = "mips")]
+        let (mouse_cross, mouse_back, mouse_demos) = (false, false, false);
         if confirm {
-            if pad.pressed_since(prev, button::CIRCLE) {
+            if pad.pressed_since(prev, button::CIRCLE) || mouse_back {
                 confirm = false;
                 failed = false;
                 notice = "";
@@ -521,7 +676,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     sfx::blip();
                 }
             }
-        } else if pad.pressed_since(prev, button::CIRCLE) {
+        } else if pad.pressed_since(prev, button::CIRCLE) || mouse_back {
             sfx::blip();
             return Action::None;
         } else if pad.pressed_since(prev, button::UP) {
@@ -532,7 +687,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             sel = (sel + 1) % rows;
             notice = "";
             sfx::blip();
-        } else if pad.pressed_since(prev, button::TRIANGLE) {
+        } else if pad.pressed_since(prev, button::TRIANGLE) || mouse_demos {
             notice = "";
             if let Some(slot) = demos_menu(font, fb) {
                 sfx::confirm();
@@ -541,7 +696,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             prev = poll_pad().buttons;
             reload_worlds(font, fb, &mut list, &mut sel, create_rows);
             continue;
-        } else if pad.pressed_since(prev, button::CROSS) {
+        } else if pad.pressed_since(prev, button::CROSS) || mouse_cross {
             notice = "";
             if allow_create && sel == 0 {
                 if let Some(w) = create_screen(font, fb, entropy) {
@@ -685,9 +840,60 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
         }
         sfx::tick();
         music::tick();
+        #[cfg(not(target_arch = "mips"))]
+        crate::ui_poll_mouse(true);
         let pad = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        let (mouse_cross, mouse_back) = {
+            let ui = crate::ui_mouse();
+            let mut mcross = false;
+            let mut mback = false;
+            if confirm {
+                if ui.right {
+                    mback = true;
+                }
+            } else if let Some((mx, my)) = ui.logical() {
+                if list.count != 0 && mx >= 20 && mx < 300 {
+                    let vis = 11usize;
+                    let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                    let mut r = top;
+                    while r < list.count && r < top + vis {
+                        let y = 30 + (r - top) as i16 * 11;
+                        if my >= y - 2 && my < y + 8 {
+                            if (ui.moved || ui.left || ui.right) && sel != r {
+                                sel = r;
+                                sfx::blip();
+                            }
+                            if ui.left {
+                                mcross = true;
+                            }
+                            if ui.right {
+                                mback = true;
+                            }
+                            break;
+                        }
+                        r += 1;
+                    }
+                    if ui.wheel > 0 {
+                        sel = if sel == 0 { list.count - 1 } else { sel - 1 };
+                        sfx::blip();
+                    } else if ui.wheel < 0 {
+                        sel = (sel + 1) % list.count;
+                        sfx::blip();
+                    }
+                }
+                if mcross == false && ui.right {
+                    mback = true;
+                }
+            } else if ui.right {
+                mback = true;
+            }
+            (mcross, mback)
+        };
+        #[cfg(target_arch = "mips")]
+        let (mouse_cross, mouse_back) = (false, false);
         if confirm {
-            if pad.pressed_since(prev, button::CIRCLE) {
+            if pad.pressed_since(prev, button::CIRCLE) || mouse_back {
                 confirm = false;
                 failed = false;
                 sfx::blip();
@@ -702,7 +908,7 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                 }
                 sfx::blip();
             }
-        } else if pad.pressed_since(prev, button::CIRCLE) {
+        } else if pad.pressed_since(prev, button::CIRCLE) || mouse_back {
             sfx::blip();
             return None;
         } else if list.count != 0 {
@@ -712,7 +918,7 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
             } else if pad.pressed_since(prev, button::DOWN) {
                 sel = (sel + 1) % list.count;
                 sfx::blip();
-            } else if pad.pressed_since(prev, button::CROSS) {
+            } else if pad.pressed_since(prev, button::CROSS) || mouse_cross {
                 if list.entries[sel].valid {
                     return Some(list.entries[sel].slot);
                 }
