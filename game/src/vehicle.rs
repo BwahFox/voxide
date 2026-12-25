@@ -34,9 +34,13 @@ const BOAT_DRAG: i32 = 244;
 /// Minecart top speed: 2x the player's sprinting speed (11.224 blocks/s).
 const CART_MAX_Q8: i32 = crate::WALK_Q8 * crate::SPRINT_PCT * 2 / 100;
 /// High enough to reach CART_MAX_Q8 against CART_DRAG (drag-only steady speed
-/// is about 3477 Q8, comfortably above the 3068 Q8 cap).
+/// is far above the 3068 Q8 cap).
 const CART_ACCEL_Q8: i32 = units::cbps2_q8(3600);
-const CART_DRAG: i32 = 244;
+/// Rolling friction: 252/256 per tick keeps coasting momentum for several
+/// seconds (244 bled it out in about a third of a second).
+const CART_DRAG: i32 = 252;
+/// Below this speed an unpowered cart settles to rest instead of creeping.
+const CART_STOP_Q8: i32 = 32;
 /// Slope gravity along the track (1800 hundredths of a block/s^2 ~= 82 Q8/tick/tick).
 const CART_GRAV_Q8: i32 = units::cbps2_q8(1800);
 /// Downhill momentum may exceed the normal powered cap up to 1.5x.
@@ -613,6 +617,11 @@ fn step_cart(i: usize, player: &mut Player, forward: i32, strafe: i32, dim: u8) 
                 } else {
                     VZ[i] = sign * limit;
                 }
+                sp = limit;
+            }
+            if f == 0 && !on_down && sp < CART_STOP_Q8 {
+                VX[i] = 0;
+                VZ[i] = 0;
             }
         }
 

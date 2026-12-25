@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.1.0
+VoXide Deluxe (PSX)  -  v1.1.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -7,9 +7,27 @@ top of the PSoXide SDK.
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
-PC port is not included in this release and remains deferred.
+native PC port is also included in the 1.1.1 release downloads as a separate
+Linux x86_64 zip with the map editor and PC README, now at 1:1 parity with the
+PS1 build (VXDM demos/attract, per-demo layouts, textured mobs, held items/sky,
+PS1 UI screens; only the PS1 license screen and audio-CD drive are absent).
 
-New in v1.1.0 (sloped rails and VOXS v26):
+New in v1.1.1 (performance and polish):
+- Shaped-block rendering fix: stairs, doors, beds, fences and wire now use a
+  whole-cell frustum test, nearby shapes draw first, and off-screen world quads
+  are rejected. Dense builds no longer starve the 256-quad plant/shape pool,
+  fixing missing/flickering shapes and lifting the dense-build replay from
+  9.8 to 15.6 fps without changing the budget.
+- Sign read/edit cards settle the in-flight gameplay frame before swapping,
+  fixing the one-frame screen flash when opening a sign.
+- Minecarts keep momentum several seconds longer (rolling drag 252/256, with
+  low-speed settle), so downhill and flat coasting feels right.
+- PC port parity release: VXDM demo recording/playback, DEMOS list, CD
+  DEMO*.VXD attract + ATTRACT MODE chaining, frozen LAYOUT0/1 demo revisions,
+  textured mob faces/bodies + LOD, first-person held item models, PS1 sun/moon/
+  stars/clouds/lighting and PS1-style title/world/pause/controls/options/UI.
+
+Includes the v1.1.0 release (sloped rails and VOXS v26):
 - Sloped rails: place a rail beside a higher rail (or on a step below one)
   and it auto-shapes into a ramp; flat rails orient along straight runs and
   corners stay four-way. Rails with heights render as stepped slopes, while
