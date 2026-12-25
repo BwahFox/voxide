@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.1.1
+VoXide Deluxe (PSX)  -  v1.1.2
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -7,12 +7,28 @@ top of the PSoXide SDK.
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
-native PC port is also included in the 1.1.1 release downloads as a separate
+native PC port is also included in the 1.1.2 release downloads as a separate
 Linux x86_64 zip with the map editor and PC README, now at 1:1 parity with the
-PS1 build (VXDM demos/attract, per-demo layouts, textured mobs, held items/sky,
-PS1 UI screens; only the PS1 license screen and audio-CD drive are absent).
+PS1 build (PC OpenGL renderer, F2 settings, title mouse UI, keyboard text
+entry, demo fixes and PS1-compatible saves; only the PS1 license screen and
+audio-CD drive are absent).
 
-New in v1.1.1 (performance and polish):
+New in v1.1.2 (demo and PC polish):
+- Demo playback keeps a 60 Hz take's real duration on slower PS1/PC frames
+  using a VBlank-paced tick clock (skipping intermediate renders while
+  preserving simulation and deterministic streaming), replays recorded START
+  presses that close crafting/inventory/container menus, and no longer records
+  the held start-prompt confirm as a jump.
+- PC port: modern OpenGL renderer by default at the window's framebuffer
+  resolution with dynamic ultrawide FOV, perspective-correct textures, smooth
+  float vertices and the faithful PS1 software renderer option; F2 settings
+  overlay; title screen/title-menu mouse UI; direct keyboard typing for signs
+  and world name/seed fields (demo recording/playback keeps the pad OSK);
+  faster PS1-compatible memory-card I/O.
+- Diagnostic/gate disc builds use `hot=250` inlining so receipts fit in RAM;
+  shipping link leaves 2,728 B free RAM.
+
+Includes the v1.1.1 release (performance and polish):
 - Shaped-block rendering fix: stairs, doors, beds, fences and wire now use a
   whole-cell frustum test, nearby shapes draw first, and off-screen world quads
   are rejected. Dense builds no longer starve the 256-quad plant/shape pool,
