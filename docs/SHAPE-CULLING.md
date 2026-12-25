@@ -47,5 +47,8 @@ faces got projected. Keep the whole-cell test.
 - Distant shapes can still drop when the pool is full (seen: one far torch
   drawn before, missing after).
 - Nothing tests whether a shape is hidden behind walls or floors.
-- Not tested on DuckStation or real hardware; PC port not touched.
+- Not tested on DuckStation or real hardware.
+- PC port: the PC renderer does not share the 256-quad pool (so the
+  starvation bug cannot occur there), but it now applies the same whole-cell
+  frustum test to shaped blocks and cross plants for parity/performance.
 - CHANGELOG entry added for the next release.

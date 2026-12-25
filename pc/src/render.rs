@@ -1746,6 +1746,28 @@ fn is_opaque_cull(b: u8) -> bool {
 }
 
 /// Render the world and sky into `fb`. `day` is the world clock in sim ticks.
+/// Whole-cell frustum test for shaped blocks / cross plants (PC port of the
+/// PS1 `cell_in_view` fix; PC has no shared quad pool but still avoids
+/// projecting hidden/off-screen shape faces).
+fn cell_in_view(
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    bx: f32,
+    by: f32,
+    bz: f32,
+) -> bool {
+    let dx = bx + 0.5 - cam.x;
+    let dy = by + 0.5 - cam.y;
+    let dz = bz + 0.5 - cam.z;
+    let cx = dx * basis[0].0 + dy * basis[0].1 + dz * basis[0].2;
+    let cy = dx * basis[1].0 + dy * basis[1].1 + dz * basis[1].2;
+    let cz = dx * basis[2].0 + dy * basis[2].1 + dz * basis[2].2;
+    let zs = cz + 1.0;
+    zs >= 0.0
+        && (cy.abs() - 1.0) * FOCAL <= zs * 150.0
+        && (cx.abs() - 1.0) * FOCAL <= zs * 190.0
+}
+
 /// Project a world-space sky direction (relative to the camera) to screen
 /// coordinates plus forward depth. None if behind the eye.
 fn sky_project(
@@ -2064,6 +2086,9 @@ pub fn render_scene(
                         continue;
                     }
                     if blocks::is_cross_plant(b) {
+                        if !cell_in_view(cam, &basis, bx as f32, by as f32, bz as f32) {
+                            continue;
+                        }
                         let tile = blocks::face_tile(b, 0);
                         let (x0, x1) = if lx >= CWU { (0.0, 1.0) } else { (0.0, 1.0) };
                         let _ = (x0, x1);
@@ -2130,6 +2155,9 @@ pub fn render_scene(
                     };
                     let nparts = shape::parts(b, &mut parts);
                     if nparts > 0 && shape::is_shape(b) {
+                        if !cell_in_view(cam, &basis, bx as f32, by as f32, bz as f32) {
+                            continue;
+                        }
                         for pi in 0..nparts {
                             let pt = &parts[pi];
                             let tiles = pt.tile;
