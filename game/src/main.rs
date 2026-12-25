@@ -8773,10 +8773,18 @@ fn emit_box_masked(
 /// holds it (a flat icon, or the block's 3D model in its real tiles), with an
 /// idle bob and a downward dip while swinging (mining/placing).
 #[inline(never)]
+/// Horizontal shift from the 320-wide UI origin to the actual screen edge.
+/// The held item/arm is a right-edge first-person overlay, not part of the
+/// centred 320px HUD; in widescreen/PC mode it must stay at the right edge.
+#[inline]
+pub(crate) fn hand_dx() -> i16 {
+    screen_w() - SCREEN_W as i16
+}
+
 fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let bob = (sincos::sin_q12(((tick * 18) & 0x0FFF) as u16) >> 9) as i16; // ~-8..8, 1.9 s cycle
     let dip = (swing * 3) as i16; // dips down + nudges right on a swing
-    let cx = 272i16 + (swing / 2) as i16;
+    let cx = 272i16 + hand_dx() + (swing / 2) as i16;
     let cyt = 176i16 + bob + dip; // centre of the top face
     let r = 22i16;
     let h = 22i16;
@@ -8788,7 +8796,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     if selected == BOW {
         // The bow first, so the fist closes over its grip. It is a small 3D
         // model with a string and an arrow, not a flat icon (bow.rs).
-        bow::draw_held(al * 2, tick, unsafe { BOW_KICK });
+        bow::draw_held(al * 2, tick, unsafe { BOW_KICK }, i32::from(hand_dx()));
     }
     let arm = |c: u32| ((c * (48 + al * 80 / 128)) / 128).clamp(20, 255) as u8;
     // The arm used to be two flat skin quads meeting at a hard diagonal with no
@@ -11739,7 +11747,7 @@ fn pgxp_world_vertex(x: i16, y: i16, cam_x: i32, cam_y: i32, cam_z: i32) {
 }
 
 #[inline]
-fn clip_project(p: &ClipVert) -> Proj {
+fn clip_quantized(p: &ClipVert) -> (i16, i16) {
     // Clipping guarantees NEAR_Z <= z <= FAR_Z, so use the renderer's 1/z
     // table just like project_world/clip_quad_near. The former two integer
     // divides per emitted vertex dominated the tessellated close-face path.
@@ -11747,6 +11755,12 @@ fn clip_project(p: &ClipVert) -> Proj {
     let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize) };
     let x = (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16;
     let y = (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16;
+    (x, y)
+}
+
+#[inline]
+fn clip_project(p: &ClipVert) -> Proj {
+    let (x, y) = clip_quantized(p);
     pgxp_world_vertex(x, y, p.x, p.y, p.z);
     Proj { x, y, z: p.z }
 }
@@ -12054,6 +12068,32 @@ fn emit_clipped_cell(
         let area = (p1.x as i32 - p0.x as i32) * (p2.y as i32 - p0.y as i32)
             - (p1.y as i32 - p0.y as i32) * (p2.x as i32 - p0.x as i32);
         if area != 0 {
+            #[cfg(not(target_arch = "mips"))]
+            {
+                // Publish the exact post-seal triangle vertex group so the PC
+                // GPU renderer can use these float positions/depths instead of
+                // ambiguous per-vertex screen-key lookups (near cells collide
+                // after the 11-bit projection and T-junction seal).
+                let (q0x, q0y) = clip_quantized(&c0);
+                let (q1x, q1y) = clip_quantized(&c1);
+                let (q2x, q2y) = clip_quantized(&c2);
+                psx_io::ui::pgxp_record_tri(
+                    [(p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y)],
+                    [
+                        (p0.x - q0x, p0.y - q0y),
+                        (p1.x - q1x, p1.y - q1y),
+                        (p2.x - q2x, p2.y - q2y),
+                    ],
+                    [
+                        (c0.x, c0.y, c0.z),
+                        (c1.x, c1.y, c1.z),
+                        (c2.x, c2.y, c2.z),
+                    ],
+                    proj_cx(),
+                    CY,
+                    PROJ_H,
+                );
+            }
             let slot = depth_slot(((p0.z + p1.z + p2.z) / 3 - depth_bias).max(NEAR_Z));
             unsafe {
                 // SAFETY: tri_n < MAX_NEAR_TRIS (checked above), RENDER_ARENA < 2.

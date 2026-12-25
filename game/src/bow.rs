@@ -187,7 +187,7 @@ fn limb(i: usize, pull: i32) -> (i32, i32) {
 #[cfg(not(test))]
 #[inline(never)]
 #[optimize(size)]
-pub fn draw_held(light: u32, tick: u32, kick: i32) {
+pub fn draw_held(light: u32, tick: u32, kick: i32, dx: i32) {
     let (held, drawing, since, from) = unsafe { (HELD, DRAWING, SINCE, FROM) };
     // 0 at rest, 4096 at full draw, for the pose.
     let p = if drawing {
@@ -208,7 +208,7 @@ pub fn draw_held(light: u32, tick: u32, kick: i32) {
     } else {
         0
     };
-    let gx = 276 - 38 * p / 4096 + after / 2;
+    let gx = 276 + dx - 38 * p / 4096 + after / 2;
     let gy = 178 + bob + kick - 28 * p / 4096 + after / 3;
     let yaw = (4096 - (62 * 4096 / 360)) as u16 & 0x0FFF;
     let roll = (4096 + (10 * 4096 / 360)) as u16 & 0x0FFF;
