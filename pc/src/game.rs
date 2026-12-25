@@ -11,7 +11,7 @@ use crate::save::{
     self, Chest, Furnace, Outcome, Player, WorldEntry, WorldSave,
 };
 use crate::sdl::{Event, SC_0, SC_1, SC_9, SC_A, SC_BACKSPACE, SC_C, SC_D, SC_DOWN, SC_E,
-                 SC_ESCAPE, SC_F3, SC_F11, SC_G, SC_H, SC_LEFT, SC_LEFTBRACKET, SC_Q, SC_R, SC_RETURN,
+                 SC_DELETE, SC_ESCAPE, SC_F3, SC_F11, SC_G, SC_H, SC_LEFT, SC_LEFTBRACKET, SC_Q, SC_R, SC_RETURN,
                  SC_RIGHT, SC_RIGHTBRACKET, SC_S, SC_SPACE, SC_T, SC_TAB, SC_U, SC_UP, SC_V, SC_W,
                  SC_X};
 use crate::signs::Signs;
@@ -269,6 +269,8 @@ pub struct Game {
     pub death_toast_t: u16,
     pub sprint_latched: bool,
     pub sneak_latched: bool,
+    pub riding: i8,
+    pub load_delete_armed: bool,
 }
 
 impl Game {
@@ -403,6 +405,8 @@ impl Game {
             death_toast_t: 0,
             sprint_latched: false,
             sneak_latched: false,
+            riding: -1,
+            load_delete_armed: false,
         };
         g.audio.mixer.set_volume(g.settings.sfx_volume as i32);
         Ok(g)
@@ -821,11 +825,13 @@ impl Game {
             if n > 0 {
                 self.load_sel = (self.load_sel + n - 1) % n;
             }
+            self.load_delete_armed = false;
             self.audio.play(self.audio.click());
         } else if sc == SC_DOWN || sc == SC_S {
             if n > 0 {
                 self.load_sel = (self.load_sel + 1) % n;
             }
+            self.load_delete_armed = false;
             self.audio.play(self.audio.click());
         } else if sc == SC_RETURN || sc == SC_SPACE {
             if n > 0 {
@@ -840,9 +846,52 @@ impl Game {
                     }
                 }
             }
+        } else if sc == SC_C {
+            if n > 0 {
+                let slot = self.load_entries[self.load_sel].slot;
+                match save::copy_world(&mut self.card, slot) {
+                    Ok(_) => {
+                        self.load_error = None;
+                        self.load_entries = save::worlds(&mut self.card);
+                        self.load_sel = self.load_sel.min(self.load_entries.len().saturating_sub(1));
+                        self.audio.play(self.audio.confirm());
+                        self.toast = "COPIED".into();
+                        self.toast_t = 100;
+                    }
+                    Err(e) => {
+                        self.load_error = Some(e.to_string());
+                        self.audio.play(self.audio.click());
+                    }
+                }
+            }
+        } else if sc == SC_DELETE {
+            if n > 0 {
+                if !self.load_delete_armed {
+                    self.load_delete_armed = true;
+                    self.load_error = Some("PRESS DELETE AGAIN TO ERASE".into());
+                    self.audio.play(self.audio.click());
+                } else {
+                    let slot = self.load_entries[self.load_sel].slot;
+                    match save::delete_world(&mut self.card, slot) {
+                        Ok(()) => {
+                            self.load_delete_armed = false;
+                            self.load_error = None;
+                            self.load_entries = save::worlds(&mut self.card);
+                            self.load_sel = self.load_sel.min(self.load_entries.len().saturating_sub(1));
+                            self.audio.play(self.audio.confirm());
+                        }
+                        Err(e) => {
+                            self.load_delete_armed = false;
+                            self.load_error = Some(e.to_string());
+                            self.audio.play(self.audio.click());
+                        }
+                    }
+                }
+            }
         } else if sc == SC_ESCAPE {
             self.audio.play(self.audio.click());
             self.load_error = None;
+            self.load_delete_armed = false;
             self.screen = if from_title {
                 Screen::Title
             } else {
@@ -2268,10 +2317,12 @@ impl Game {
             .unwrap_or(0);
         self.load_error = None;
         self.load_armed = false;
+        self.load_delete_armed = false;
         self.screen = Screen::LoadList { from_title };
     }
 
     fn reset_runtime_pos(&mut self) {
+        self.riding = -1;
         let p = &self.save.player;
         self.xf = p.x as f32;
         self.yf = p.y as f32;
@@ -2883,6 +2934,33 @@ impl Game {
         }
         self.save.player.sprinting = sprint;
 
+        // Sneaking (Shift / gamepad B) leaves a boat or minecart, as PS1's Circle.
+        if self.riding >= 0 && sneak_held {
+            let save = &mut self.save;
+            crate::vehicle::dismount(&save.vehicles, &mut save.player, &mut self.riding);
+            self.sync_ride();
+            self.audio.play(12);
+        }
+        let fwd_i = (fwd * 127.0).round() as i32;
+        let strafe_i = (strafe * 127.0).round() as i32;
+        crate::vehicle::tick(
+            &self.world,
+            &mut self.save,
+            &mut self.riding,
+            fwd_i,
+            strafe_i,
+        );
+        let riding = self.riding >= 0;
+        if riding {
+            self.save.player.sprinting = false;
+            self.save.player.sneaking = false;
+        }
+        let move_dist;
+        if riding {
+            self.sync_ride();
+            move_dist = 0.0;
+            self.save.player.hotbar_sync();
+        } else {
         let in_water = self.world.in_water_body(self.save.player.x, self.save.player.y, self.save.player.z);
         let at_ladder = self.world.at_ladder(self.save.player.x, self.save.player.y, self.save.player.z);
         let mut speed = 4.6; // world units per sim tick (4.3 blocks/s * 64 / 60)
@@ -2958,7 +3036,7 @@ impl Game {
                 stepped = true;
             }
         }
-        let move_dist = ((self.xf - old_x).powi(2) + (self.zf - old_z).powi(2)).sqrt();
+        move_dist = ((self.xf - old_x).powi(2) + (self.zf - old_z).powi(2)).sqrt();
         self.walk_dist += move_dist;
         if self.on_ground && move_dist > 0.1 && !self.save.player.fly {
             self.step_t += 1;
@@ -3031,6 +3109,7 @@ impl Game {
         self.save.player.y = self.yf.round() as i32;
         self.save.player.z = self.zf.round() as i32;
         self.save.player.hotbar_sync();
+        }
 
         // Update camera pick.
         let cam = render::Camera::from_player(&self.save.player);
@@ -3061,6 +3140,29 @@ impl Game {
         let dxq = (syq * cpq) >> 12;
         let dyq = spq;
         let dzq = (cyq * cpq) >> 12;
+        let vehicle_target = if self.riding < 0 {
+            let dim = self.world.dim;
+            crate::vehicle::ray_pick(
+                &self.save.vehicles,
+                dim,
+                self.save.player.x,
+                self.save.player.y + EYE_HEIGHT,
+                self.save.player.z,
+                dxq,
+                dyq,
+                dzq,
+                (4.5 * BLOCK as f32) as i32,
+            )
+            .or_else(|| {
+                if self.pick.hit {
+                    crate::vehicle::near_pick(&self.save.vehicles, &self.pick, dim)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let mob_target = crate::mob::ray_pick(
             self.save.player.x,
             self.save.player.y + EYE_HEIGHT,
@@ -3131,6 +3233,16 @@ impl Game {
                     }
                     self.save.player.hotbar_sync();
                 }
+            } else if let Some(vi) = vehicle_target {
+                if let Some((item, vx, vy, vz)) = crate::vehicle::break_vehicle(
+                    &mut self.save.vehicles,
+                    &mut self.riding,
+                    vi,
+                ) {
+                    self.sim.spawn_drop(vx, vy, vz, item, 1, self.game_tick as u32 ^ 0x55);
+                    self.audio.play(self.audio.break_snd());
+                    self.place_cool = 4;
+                }
             }
         }
 
@@ -3144,7 +3256,12 @@ impl Game {
         if self.eat_cool > 0 {
             self.eat_cool -= 1;
         }
-        if attack_down && mob_target.is_none() && self.pick.hit && self.mine_cool == 0 {
+        if attack_down
+            && mob_target.is_none()
+            && vehicle_target.is_none()
+            && self.pick.hit
+            && self.mine_cool == 0
+        {
             self.tick_mining();
         } else {
             self.mine_progress = 0;
@@ -3229,6 +3346,48 @@ impl Game {
         self.pad_attack_prev = self.pad_attack;
         self.pad_use_prev = self.pad_use;
         self.pad_pick_prev = self.pad_pick;
+    }
+
+    fn sync_ride(&mut self) {
+        let p = &self.save.player;
+        self.xf = p.x as f32;
+        self.yf = p.y as f32;
+        self.zf = p.z as f32;
+        self.vy = 0.0;
+        self.on_ground = true;
+    }
+
+    fn settle_rails(&mut self, dim: u8, x: i32, y: i32, z: i32) {
+        let mut cells = [(0i32, 0i32, 0i32, 0u8, 0i32); 9];
+        let mut n = 0usize;
+        cells[n] = (x, y, z, 0, 0);
+        n += 1;
+        for d in 0..4u8 {
+            let nx = x + bstate::FDX[d as usize];
+            let nz = z + bstate::FDZ[d as usize];
+            cells[n] = (nx, y, nz, 0, 0);
+            n += 1;
+            if y > 0 {
+                cells[n] = (nx, y - 1, nz, 0, 0);
+                n += 1;
+            }
+        }
+        for i in 0..n {
+            let (cx, cy, cz, _, _) = cells[i];
+            if cy < 0 || cy >= crate::terrain::CH {
+                continue;
+            }
+            let b = self.world.get(dim, cx, cy, cz);
+            if !bstate::is_rail(b) {
+                continue;
+            }
+            let cur = bstate::rail_state(b);
+            let want = crate::vehicle::rail_desired_state(&self.world, dim, cx, cy, cz, cur);
+            if want != cur {
+                let nb = bstate::rail(want);
+                let _ = self.record_set(cx, cy, cz, nb);
+            }
+        }
     }
 
     fn apply_vertical(&mut self) {
@@ -3561,10 +3720,44 @@ impl Game {
             }
         } else if bstate::is_sign(b) {
             self.save.signs.free_slot(bstate::sign_slot(b));
+        } else if k == crate::RAIL {
+            if let Some((item, vx, vy, vz)) =
+                crate::vehicle::drop_cart_at_cell(&mut self.save, &mut self.riding, dim, x, y, z)
+            {
+                self.sim.spawn_drop(vx, vy, vz, item, 1, seed ^ 11);
+            }
         }
         self.world.set(dim, x, y, z, AIR);
         let _ = self.record_edit(dim, x, y, z, AIR);
         self.sim.note_block(x, y, z, AIR);
+        // A rail resting on the broken block pops off; rails that lost a
+        // height neighbour reshape around the change.
+        let support_rail = self.world.get(dim, x, y + 1, z);
+        if bstate::is_rail(support_rail) {
+            if let Some((item, vx, vy, vz)) =
+                crate::vehicle::drop_cart_at_cell(&mut self.save, &mut self.riding, dim, x, y + 1, z)
+            {
+                self.sim.spawn_drop(vx, vy, vz, item, 1, seed ^ 12);
+            }
+            if harvest {
+                let item = blocks::drop_of(support_rail);
+                self.sim.spawn_drop(
+                    x * BLOCK + BLOCK / 2,
+                    (y + 1) * BLOCK + BLOCK / 4,
+                    z * BLOCK + BLOCK / 2,
+                    item,
+                    1,
+                    seed ^ 13,
+                );
+            }
+            self.world.set(dim, x, y + 1, z, AIR);
+            let _ = self.record_edit(dim, x, y + 1, z, AIR);
+            self.sim.note_block(x, y + 1, z, AIR);
+            self.settle_rails(dim, x, y + 1, z);
+        }
+        if k == crate::RAIL {
+            self.settle_rails(dim, x, y, z);
+        }
         // Foliage growing on the broken block pops off with it (tall grass,
         // flowers, saplings), matching PS1's blocks::settle.
         let above = self.world.get(dim, x, y + 1, z);
@@ -3695,6 +3888,103 @@ impl Game {
                 self.dirty = true;
             }
             return;
+        }
+        let use_edge = (self.mouse[3] && !self.mouse_prev[3])
+            || (self.pad_use && !self.pad_use_prev);
+        if use_edge {
+            let dim = self.world.dim;
+            if self.riding >= 0 {
+                let save = &mut self.save;
+                crate::vehicle::dismount(&save.vehicles, &mut save.player, &mut self.riding);
+                self.sync_ride();
+                self.audio.play(12);
+                return;
+            }
+            let (pdx, pdy, pdz) = self.camera_forward_q12();
+            let (px0, py0, pz0) = (
+                self.save.player.x,
+                self.save.player.y + EYE_HEIGHT,
+                self.save.player.z,
+            );
+            let veh = crate::vehicle::ray_pick(
+                &self.save.vehicles,
+                dim,
+                px0,
+                py0,
+                pz0,
+                pdx,
+                pdy,
+                pdz,
+                (4.5 * BLOCK as f32) as i32,
+            )
+            .or_else(|| {
+                if self.pick.hit {
+                    crate::vehicle::near_pick(&self.save.vehicles, &self.pick, dim)
+                } else {
+                    None
+                }
+            });
+            if let Some(vi) = veh {
+                crate::vehicle::mount(
+                    &self.save.vehicles,
+                    vi,
+                    &mut self.save.player,
+                    &mut self.riding,
+                );
+                self.sync_ride();
+                self.audio.play(12);
+                return;
+            }
+            let item = self.held_item();
+            if self.pick.hit && (item == crate::BOAT || item == crate::MINECART) {
+                if item == crate::BOAT {
+                    let mut at = None;
+                    if crate::is_water(self.world.get(dim, self.pick.bx, self.pick.by, self.pick.bz)) {
+                        at = Some((self.pick.bx, self.pick.by, self.pick.bz));
+                    } else if crate::is_water(self.world.get(dim, self.pick.px, self.pick.py, self.pick.pz)) {
+                        at = Some((self.pick.px, self.pick.py, self.pick.pz));
+                    }
+                    if let Some((bx, by, bz)) = at {
+                        if self.inv_count(item) > 0 || mode::creative() {
+                            let pyaw = self.save.player.yaw;
+                            if let Some(vi) = crate::vehicle::spawn_boat_at(
+                                &mut self.save,
+                                &self.world,
+                                bx,
+                                by,
+                                bz,
+                                pyaw,
+                            ) {
+                                if self.save.player.inv_take(item) {
+                                    self.audio.play(22);
+                                    self.place_cool = 4;
+                                    return;
+                                }
+                                let _ = crate::vehicle::break_vehicle(&mut self.save.vehicles, &mut self.riding, vi);
+                            }
+                        }
+                    }
+                } else if bstate::is_rail(self.world.get(dim, self.pick.bx, self.pick.by, self.pick.bz)) {
+                    if self.inv_count(item) > 0 || mode::creative() {
+                        let pyaw = self.save.player.yaw;
+                        if let Some(vi) = crate::vehicle::spawn_cart_at(
+                            &mut self.save,
+                            &self.world,
+                            self.pick.bx,
+                            self.pick.by,
+                            self.pick.bz,
+                            pyaw,
+                        ) {
+                            if self.save.player.inv_take(item) {
+                                self.audio.play(self.audio.place_snd());
+                                self.place_cool = 4;
+                                return;
+                            }
+                            let _ = crate::vehicle::break_vehicle(&mut self.save.vehicles, &mut self.riding, vi);
+                        }
+                    }
+                }
+            }
         }
         if !self.pick.hit {
             return;
@@ -4186,6 +4476,16 @@ impl Game {
                     [4u8, 0, 5, 1][facing as usize]
                 };
                 let _ = self.record_set(px, py, pz, bstate::piston(look ^ 1, false));
+            }
+            crate::RAIL => {
+                if !blocks::is_sturdy(self.world.get(dim, px, py - 1, pz)) {
+                    return;
+                }
+                let st = crate::vehicle::rail_desired_state(&self.world, dim, px, py, pz, 0);
+                if !self.record_set(px, py, pz, bstate::rail(st)) {
+                    return;
+                }
+                self.settle_rails(dim, px, py, pz);
             }
             _ => {
                 if !self.record_set(px, py, pz, item) {
@@ -5359,7 +5659,7 @@ impl Game {
         if let Some(err) = &self.load_error {
             fb.text_centered(194, err, (0xB0, 0x20, 0x20), 1);
         }
-        fb.text(20, 214, "W/S: SELECT   ENTER: LOAD   ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+        fb.text(20, 214, "W/S: SELECT  ENTER: LOAD  C: COPY  DEL: ERASE  ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
     }
 
     fn draw_settings(&mut self, fb: &mut Fb) {
@@ -5530,6 +5830,7 @@ impl Game {
             held_torch,
         );
         render::render_entities(fb, cache, &self.world, &cam, self.save.day, &self.sim);
+        render::render_vehicles(fb, &cam, self.save.day, &self.save.vehicles, self.world.dim);
         render::draw_weather(fb, &self.sim, self.game_tick as u32);
         if self.hurt_flash > 0 {
             let a = self.hurt_flash as f32 / 24.0;
@@ -6999,6 +7300,44 @@ mod tests {
             .any(|d| d.item == crate::armor_item(1, 0) && d.durability == 321));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+    #[test]
+    fn placing_a_rail_beside_a_higher_rail_auto_shapes_a_slope() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        let path = tmp_card("railshape");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        let bx = crate::world_to_block_x(g.save.player.x) + 3;
+        let bz = crate::world_to_block_z(g.save.player.z) + 3;
+        let by = g.world.surface_y(0, bx, bz);
+        // High NS rail on a stone support at +Z; the target rail cell is on
+        // the flat ground beside it.
+        assert!(g.record_set(bx, by, bz + 1, crate::STONE));
+        assert!(g.record_set(bx, by + 1, bz + 1, bstate::rail(1)));
+        g.pick = Pick {
+            hit: true,
+            bx,
+            by: by - 1,
+            bz,
+            px: bx,
+            py: by,
+            pz: bz,
+            nx: 0,
+            ny: 1,
+            nz: 0,
+        };
+        g.save.player.stock.slots[0] = ItemStack::new(crate::RAIL, 16);
+        g.save.player.stock.set_selected(0);
+        g.save.player.hotbar_sync();
+        g.mouse[3] = true;
+        g.mouse_prev[3] = false;
+        g.use_or_place();
+        assert_eq!(g.world.get(0, bx, by, bz), bstate::rail(3));
+        assert_eq!(g.save.player.inv_count(crate::RAIL), 15);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
 }
 
 impl Player {
@@ -7010,4 +7349,5 @@ impl Player {
             crate::ARMOR_DUR[0][0],
         );
     }
+
 }

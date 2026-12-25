@@ -1,8 +1,8 @@
 # PC 1:1 parity plan
 
-Status: planning document (2026-12-24). PC is currently described as
-experimental on `pc-port`; 1.0 requires it to present the same VoXide Deluxe
-game as the PS1 build.
+Status: tracking document (updated 2026-12-25 for 1.1.0). PC lives on
+`pc-port`; 1.1 gameplay/saves are in sync and remaining parity work is tracked
+below.
 
 ## Definition of parity
 
@@ -30,21 +30,22 @@ These are the concrete reasons PC still feels like a half-baked
 reimplementation rather than a port:
 
 - **Rendering**: PC now draws species-specific multi-box mob silhouettes
-  (bipeds, quadrupeds, chickens, spiders, flyers, dragon) with gait, shadows
-  and hurt/priming/charged flashes, but its models are still flat-coloured
-  rather than PS1's face/body-textured models and distance LOD. Dropped items
-  and particles are also simpler on PC.
-- **UI**: PC now uses the PS1-style slot inventory/chest/furnace screens and
-  held-item grammar; its recipe book and creative catalogue are still PC-local
-  tables rather than loaded `LAYOUT<n>.DAT` revisions, and the full UI pass
-  remains.
-- **Content tables**: PC now reads the shared `layoutfile.rs` format and the
-  compiled-in `LAYOUT0.DAT` revision for recipes/creative tabs; per-demo
-  `LAYOUT<n>.DAT` loading arrives with VXDM demo playback.
+  with gait, shadows and hurt/priming/charged flashes, and dropped items as
+  textured bobbing/spinning sprite quads; mobs are still flat-coloured rather
+  than PS1's face/body-textured models with distance LOD, and particles are
+  simpler on PC.
+- **UI**: PC uses the PS1-style slot inventory/chest/furnace screens and
+  held-item grammar and reads the shared compiled-in `LAYOUT1.DAT` revision for
+  recipes/creative tabs; the full screen-geometry/prompt pass and mouse/keyboard
+  wording alignment remain.
+- **Content tables**: PC reads the shared `layoutfile.rs` format and the
+  compiled-in `LAYOUT1.DAT` revision; per-demo `LAYOUT<n>.DAT` loading arrives
+  with VXDM demo playback.
 - **PS1 features absent on PC**: VXDM demo recording / playback / DEMO list,
   continuous attract mode, title attract behavior, some demo/layout
-  compatibility rules, optical CD audio. (The Purring Cat boot intro now
-  matches PS1.)
+  compatibility rules, optical CD audio. Boats/minecarts/rails (including 1.1
+  slopes and the VOXS v26 vehicle tail), world copy/delete, keyboard shortcut
+  equivalents and the Purring Cat boot intro now match PS1.
 - **Input**: keyboard/mouse plus an SDL gamepad path with PS1-style semantics,
   deadzone settings and resting-centre calibration; remaining work is parity
   polish/remapping rather than a missing path.
@@ -95,21 +96,25 @@ Those must not leak into shared gameplay code.
 
 ### 1. Save and format parity
 
-- [x] VOXS v25 slot-inventory save/load byte-compatible on PS1 and PC.
-- [x] PC uses the same rolling window as PS1: reads v23/v24/v25 and migrates
-      v23/v24 identically through the shared slot inventory model; pre-v23
-      saves go through `docs/SAVE-CONVERSION.md` (0.9.1 first).
-- [ ] Card files, settings, titles and preflight rules match byte-for-byte.
-- [ ] Save tests: round-trip and old-version fixtures shared across PS1 host
-      tests and PC tests; a PS1 save loads on PC and vice versa. (PC has a
-      v24-to-v25 migration fixture and v25 round-trip coverage; the PC runtime
-      now speaks slots directly.)
+- [x] VOXS v26 slot-inventory + sloped-rail save/load byte-compatible on PS1
+      and PC, including the vehicle tail after signs.
+- [x] PC uses the same rolling window as PS1: reads v24/v25/v26 and migrates
+      v24 identically through the shared slot inventory model; v23 and older
+      saves go through `docs/SAVE-CONVERSION.md`.
+- [x] Card files, titles and grass-block card icons match; settings use the
+      shared `psx-settings` profile. Split-world preflight rules are tracked
+      below.
+- [x] Save tests: v24 migration, v26 round-trip with vehicles and rail states;
+      PS1 v26 slope fixtures and v25 rail-world cards load on PC, and a
+      PC-written v26 card validates in the PS1 host tools. Cross-play fixtures
+      remain worth extending for every new format field.
 
 ### 2. Inventory and UI parity
 
 - [x] PC uses the same 36-slot + armor/off-hand model, tool/durability rules,
       held-item action rules, chest slots and furnace/off-hand behavior.
-- [x] PC reads the same frozen `LAYOUT0.DAT` recipe/catalogue tables as PS1.
+- [x] PC reads the same frozen `LAYOUT1.DAT` recipe/catalogue tables as PS1
+      (boats, minecarts, rails).
 - [ ] PC loads a demo's `LAYOUT<n>.DAT` revision from disc/assets during demo
       playback.
 - [ ] Shared screen geometry and prompt language for inventory, crafting,
@@ -120,17 +125,22 @@ Those must not leak into shared gameplay code.
 
 ### 3. Entity and world presentation parity
 
-- [ ] Both platforms draw the same species-specific mob models, textures,
-      face directions, animations, hurt/priming/charged flashes and shadows.
-- [ ] Held items, dropped items, arrows, TNT, particles, sky/sun/moon/clouds,
-      lighting/fog and weather effects share descriptors and match visually at
-      320x240.
+- [ ] Both platforms draw the same species-specific mob models with textured
+      faces/bodies; shapes, proportions, gait, hurt/priming/charged flashes and
+      shadows already match.
+- [x] Dropped items render as textured bobbing/spinning sprites on PC.
+- [ ] Held items, arrows, particles, sky/sun/moon/clouds, lighting/fog and
+      weather effects share descriptors and match visually at 320x240.
 - [ ] PS1 performance remains within 30 fps and RAM gates; PC renderer can be
       simpler internally but must match the logical frame.
 
 ### 4. PS1 features on PC
 
 - [x] Boot intro: Purring Cat Studios timeline/audio and skip behavior.
+- [x] Boats, minecarts and flat/sloped rails with the same fixed-point physics,
+      placement auto-shaping, drops and VOXS v26 vehicle tail as PS1.
+- [x] World copy (first free slot) and delete on the world list, with card
+      validation and grass-block icons.
 - [ ] VXDM v2 demo playback and recording on PC using the same semantic input
       codec; PC keyboard/mouse/gamepad input maps into the same actions.
 - [ ] Card DEMOS list, CD `DEMO*.VXD` discovery/loading from the repo assets,
@@ -161,18 +171,19 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
 
 | Area | PS1 | PC | Source of truth / test | Notes |
 | --- | --- | --- | --- | --- |
-| Saves/card/settings | v25 + v24/v23 | v25 + v24/v23 | shared payload tests | byte-compatible v25 layout; both runtimes use slots |
+| Saves/card/settings | v26 + v25/v24 | v26 + v25/v24 | shared payload tests | byte-compatible v26 layout incl. vehicle tail; both runtimes use slots |
 | Terrain/worldgen/edits | working | working | shared modules + tests | verify parity scenarios |
-| Blocks/items/recipes/layouts | working | partial | `LAYOUT<n>.DAT`, shared tables | remove PC copy |
-| Player/inventory/tools | 36-slot model | 36-slot model | `SLOT-INVENTORY.md` + PC tests | runtime/UI live; shared layout tables pending |
+| Blocks/items/recipes/layouts | working | match | `LAYOUT1.DAT`, shared tables | boats/minecarts/rails in revision 1; per-demo revision loading pending |
+| Player/inventory/tools | 36-slot model | 36-slot model | `SLOT-INVENTORY.md` + PC tests | runtime/UI live; shared `LAYOUT1.DAT` tables live |
 | Mobs/AI/combat | shared rules | shared rules | shared `mob.rs` | rendering differs |
+| Vehicle/rails | flat + sloped (v26 tail) | flat + sloped (v26 tail) | shared rail states + PC vehicle tests | boats, minecarts, auto-shaping, gravity, cornering |
 | Fluid/fire/TNT/redstone/weather | working | working | shared/shims | add state compare |
 | UI screens | PS1 layout | compact PC UI | shared specs | full pass needed |
-| Mobs/entity rendering | textured cuboids + LOD | species box silhouettes + gait/shadows | shared mob rules; model pass pending | textured faces/bodies still needed on PC |
+| Mobs/entity rendering | textured cuboids + LOD | species box silhouettes + gait/shadows; textured drops | shared mob rules; model pass pending | mob faces/bodies still needed on PC |
 | Audio/music/jukebox | disc/XA + CD | decoded XA + mixer | shared plan/data | no audio-CD swap |
 | Boot intro | Purring Cat | missing | shared intro assets | add |
-| Demos/attract | VXDM + CD/card | missing | demo format + layout revisions | add + cross-play |
-| Input | DualShock | keyboard/mouse + SDL gamepad | shared actions | gamepad semantics + resting calibration live |
+| Demos/attract | VXDM + CD/card | missing | demo format + layout revisions | add + cross-play (next major parity item) |
+| Input | DualShock | keyboard/mouse + SDL gamepad | shared actions | gamepad semantics + resting calibration live; shortcuts mirrored |
 | Map editor/CLI | n/a | extra | PC tools | keep compatible |
 
 ## Definition of done for PC
@@ -181,5 +192,5 @@ Keep this table updated as work lands. Status values: `shared`, `match`,
       compared with PS1.
 - [ ] Every feature listed in `pc/README.md` is either matched on PC or in the
       documented intentional-exceptions list.
-- [ ] `pc/README.md` no longer calls the port experimental when 1.0 ships.
+- [x] `pc/README.md` no longer calls the port experimental; remaining gaps are listed explicitly.
 - [ ] Cross-platform replay and save fixtures pass consistently.

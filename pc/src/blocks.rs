@@ -9,11 +9,11 @@ use crate::{
     FURNACE, GLASS, GOLD_ORE, GRASS, GUNPOWDER, IRON_INGOT, IRON_ORE, JUKEBOX, LADDER, LAVA, LEAVES,
     LEVER, LUMISTONE, OBSIDIAN, PISTON, PISTON_HEAD, PLANK, RAW_MEAT, RSTORCH, SAND, SAPLING, SIGN,
     SLAB, SNOW, STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, STONE, STRING, TALL_GRASS, TNT, TORCH,
-    VOID_STONE, WATER, WHEAT, WHEAT_RIPE, WIRE, WOOD, WOOL, ARMOR0,
+    VOID_STONE, WATER, WHEAT, WHEAT_RIPE, WIRE, WOOD, WOOL, ARMOR0, BOAT, MINECART, RAIL,
 };
 
 /// Blocks the hotbar lets you place (same order as game/src/main.rs).
-pub const PLACEABLE: [u8; 67] = [
+pub const PLACEABLE: [u8; 68] = [
     GRASS,
     DIRT,
     STONE,
@@ -81,6 +81,7 @@ pub const PLACEABLE: [u8; 67] = [
     crate::GREEN_WOOL,
     crate::RED_WOOL,
     crate::BLACK_WOOL,
+    RAIL,
 ];
 
 const TAB_MATERIALS: [u8; 18] = [
@@ -94,7 +95,7 @@ pub fn is_material(item: u8) -> bool {
 }
 
 pub fn in_placeable(item: u8) -> bool {
-    PLACEABLE.contains(&item)
+    PLACEABLE.contains(&item) || item == BOAT || item == MINECART
 }
 
 pub fn holdable(item: u8) -> bool {
@@ -216,6 +217,9 @@ pub fn block_name(block: u8) -> &'static str {
         BRICK => "BRICK",
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
+        BOAT => "BOAT",
+        MINECART => "CART",
+        RAIL => "RAIL",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
         _ if crate::inventory::tool_item_info(block).is_some() => {
             match crate::inventory::tool_item_info(block).unwrap().0 {
@@ -250,7 +254,7 @@ pub fn block_hardness100(block: u8) -> i32 {
         | TALL_GRASS | FIRE | crate::SUGAR_CANE | TNT | crate::EMBER_CAP => 0,
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
-        LADDER | CACTUS | crate::CINDERSTONE => 40,
+        LADDER | RAIL | CACTUS | crate::CINDERSTONE => 40,
         LEVER => 50,
         DIRT | SAND | crate::SINK_SAND => 50,
         GRASS | CLAY => 60,
@@ -454,6 +458,7 @@ pub fn face_tile(block: u8, dir: usize) -> u8 {
         }
         LADDER => tex::T_LADDER,
         COBBLE => tex::T_COBBLE,
+        RAIL => tex::T_WOOD_SIDE,
         ENCHANT => tex::T_DIAMOND,
         FLOWER_R => tex::T_FLOWER_R,
         FLOWER_Y => tex::T_FLOWER_Y,
@@ -512,6 +517,9 @@ pub fn icon_tile(item: u8) -> u8 {
         crate::MAGMA_PASTE => tex::T_I_MAGMA_PASTE,
         crate::VOID_PEARL => tex::T_I_VOID_PEARL,
         crate::VOID_EYE => tex::T_I_VOID_EYE,
+        BOAT => tex::T_I_BOAT,
+        MINECART => tex::T_I_MINECART,
+        RAIL => tex::T_I_RAIL,
         FURNACE => tex::T_I_FURNACE,
         BED => tex::T_I_BED,
         PISTON => tex::T_I_PISTON,

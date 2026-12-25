@@ -34,7 +34,7 @@ help:
 	@echo "  make compile    - build PSX-EXE only -> $(EXE) (PGO_VARIANT=off for no PGO)"
 	@echo "  make music      - cook assets/music/tracks.txt (MUSIC_SRC=dir PSX_AUDIO_COOK=path)"
 	@echo "  make layout-check - verify assets/layouts/LAYOUT*.DAT match their .txt sources"
-	@echo "  make pc         - build the experimental native PC port -> pc/target/release/voxide-pc"
+	@echo "  make pc         - build the native PC port -> pc/target/release/voxide-pc"
 	@echo "  make pc-test    - run the PC port unit + CLI tests"
 	@echo "  make pc-run     - build and launch the PC port"
 	@echo "  make pc-map-editor - build the PC GUI map editor -> pc/target/release/voxide-map-editor"

@@ -1,6 +1,6 @@
 [package]
 name = "voxide-pc"
-version = "0.9.1"
+version = "1.1.0"
 edition = "2021"
 description = "Native PC port of VoXide Deluxe with PlayStation memory-card compatible saves"
 license = "GPL-2.0-or-later"

@@ -94,6 +94,7 @@ pub mod sleep {
 }
 pub mod terrain;
 pub mod tnt;
+pub mod vehicle;
 pub mod weather;
 pub mod world;
 pub mod xa;
@@ -149,6 +150,9 @@ pub const SAPLING: u8 = 42;
 pub const RAW_MEAT: u8 = 43;
 pub const COOKED_MEAT: u8 = 44;
 pub const RAW_FISH: u8 = 122;
+pub const BOAT: u8 = 123;
+pub const MINECART: u8 = 124;
+pub const RAIL: u8 = 125;
 pub const GUNPOWDER: u8 = 45;
 pub const DOOR_C: u8 = 46;
 pub const DOOR_O: u8 = 47;

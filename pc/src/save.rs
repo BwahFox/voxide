@@ -1,9 +1,10 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 25, then the player, 36 slot stacks + armor
-//! + off-hand, containers, packed world-box/line/ribbon edits and signs.
-//! Versions 23..=25 are read; v23/v24 migrate the old count-per-kind inventory
-//! and chest tables into v25 slots exactly like the PS1 build.
+//! Payload: `VOXS` + u16 version 26, then the player, 36 slot stacks + armor
+//! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
+//! optional vehicle tail. Versions 24..=26 are read (the rolling window matches
+//! PS1); v24 migrates the old count-per-kind inventory and chest tables into
+//! slots exactly like the PS1 build.
 
 use crate::card::CardFile;
 use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
@@ -11,7 +12,7 @@ use crate::signs::Signs;
 use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 25;
+pub const VERSION: u16 = 26;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const FILE_TITLE: &str = "VOXIDE DELUXE";
@@ -144,7 +145,7 @@ impl Furnace {
 fn normalize_item(item: u8) -> u8 {
     if inventory::is_tool_item(item) {
         item
-    } else if (item as usize) < crate::bstate::EXT0 as usize + crate::bstate::EXT_USED {
+    } else if crate::bstate::valid(item) {
         crate::kind_of(item)
     } else {
         AIR
@@ -391,6 +392,7 @@ pub struct WorldSave {
     pub furnaces: Vec<Furnace>,
     pub edits: Edits,
     pub signs: Signs,
+    pub vehicles: Vec<crate::vehicle::Vehicle>,
 }
 
 impl WorldSave {
@@ -419,6 +421,7 @@ impl WorldSave {
             furnaces: Vec::new(),
             edits: Edits::new(),
             signs: Signs::new(),
+            vehicles: Vec::new(),
         }
     }
 }
@@ -616,7 +619,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 25), max capacity 32 KiB.
+/// Encode a save payload in the current format (version 26), max capacity 32 KiB.
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
     let mut buf = vec![0u8; MAX_PAYLOAD];
@@ -728,6 +731,7 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
         off += 2;
     }
     off += ws.signs.encode(&mut buf[off..]);
+    off += crate::vehicle::encode_tail(&ws.vehicles, &mut buf[off..]);
     buf.truncate(off);
     buf
 }
@@ -738,7 +742,7 @@ pub fn readable_seq(buf: &[u8]) -> Option<u32> {
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(23..=VERSION).contains(&ver) {
+    if !(24..=VERSION).contains(&ver) {
         return None;
     }
     let l = layout(ver);
@@ -961,8 +965,11 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         .unwrap_or(0);
         if l.signs {
             let mut s = Signs::new();
+            let sign_len = Signs::validate(&src[n..]).unwrap_or(0);
             s.decode(&src[n..]);
             ws.signs = s;
+            let tail = src.get(n + sign_len..).unwrap_or(&[]);
+            ws.vehicles = crate::vehicle::decode_tail(tail);
         }
     } else {
         let n = edit_total.min(FLAT_MAX_EDITS).min((buf.len() - off) / EDIT_STRIDE);
@@ -1149,6 +1156,59 @@ pub fn save_world(
     }
 }
 
+/// Copy a saved world into the first free slot, preserving the original
+/// payload bytes and card icon (PS1 Select on the WORLDS screen).
+pub fn copy_world(card: &mut CardFile, slot: u8) -> Result<u8, &'static str> {
+    let formatted = match card.is_formatted() {
+        Ok(true) => true,
+        Ok(false) => false,
+        Err(psx_mc::Error::NoCard) => return Err("NO MEMORY CARD IN SLOT 1"),
+        Err(_) => return Err("COPY FAILED"),
+    };
+    if !formatted {
+        return Err("COPY FAILED");
+    }
+    let src_name = world_name(slot);
+    let src_name = std::str::from_utf8(&src_name).map_err(|_| "COPY FAILED")?;
+    let payload = card.read(src_name).map_err(|e| match e {
+        psx_mc::Error::NoCard => "NO MEMORY CARD IN SLOT 1",
+        _ => "COPY FAILED",
+    })?;
+    let parsed = deserialize(&payload).ok_or("COPY FAILED")?;
+    if parsed.regions > 1 {
+        return Err("SPLIT WORLD");
+    }
+    let used: Vec<u8> = card
+        .list()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| world_slot_of(e.name()))
+        .collect();
+    let target = (0u8..MAX_WORLD_SLOTS as u8)
+        .find(|s| !used.contains(s))
+        .ok_or("MEMORY CARD FULL")?;
+    let name_bytes = world_name(target);
+    let name = std::str::from_utf8(&name_bytes).map_err(|_| "COPY FAILED")?;
+    card.write(name, FILE_TITLE, &payload).map_err(|e| match e {
+        psx_mc::Error::NoSpace => "MEMORY CARD FULL",
+        _ => "COPY FAILED",
+    })?;
+    card.save().map_err(|_| "COPY FAILED")?;
+    Ok(target)
+}
+
+/// Delete a world slot (PS1 Square + confirm).
+pub fn delete_world(card: &mut CardFile, slot: u8) -> Result<(), &'static str> {
+    let name_bytes = world_name(slot);
+    let name = std::str::from_utf8(&name_bytes).map_err(|_| "DELETE FAILED")?;
+    card.delete(name).map_err(|e| match e {
+        psx_mc::Error::NoCard => "NO MEMORY CARD IN SLOT 1",
+        _ => "DELETE FAILED",
+    })?;
+    card.save().map_err(|_| "DELETE FAILED")?;
+    Ok(())
+}
+
 pub fn load_world(card: &mut CardFile, slot: u8) -> Result<WorldSave, &'static str> {
     let name_bytes = world_name(slot);
     let name = std::str::from_utf8(&name_bytes).unwrap();
@@ -1285,6 +1345,22 @@ mod tests {
         ws.edits.record(1, 1, 20, 1, crate::bstate::door(false, 2, true));
         ws.edits.record(2, 13, 44, -7, crate::SIGN);
         ws.signs.set(3, b"HELLO PC\nLINE TWO");
+        ws.vehicles.push(crate::vehicle::Vehicle::new(
+            0,
+            crate::vehicle::KIND_BOAT,
+            32,
+            40 * crate::BLOCK,
+            96,
+            1024,
+        ));
+        ws.vehicles.push(crate::vehicle::Vehicle::new(
+            0,
+            crate::vehicle::KIND_CART,
+            96,
+            41 * crate::BLOCK + 32,
+            128,
+            0,
+        ));
         ws
     }
 
@@ -1412,6 +1488,14 @@ mod tests {
             Some(crate::bstate::door(false, 2, true))
         );
         assert_eq!(d.signs.get(3), Some(&b"HELLO PC\nLINE TWO"[..]));
+        assert_eq!(d.vehicles.len(), 2);
+        assert_eq!(d.vehicles[0].kind, crate::vehicle::KIND_BOAT);
+        assert_eq!(d.vehicles[0].x, 32);
+        assert_eq!(d.vehicles[0].y, 40 * crate::BLOCK);
+        assert_eq!(d.vehicles[0].z, 96);
+        assert_eq!(d.vehicles[0].yaw, 1024);
+        assert_eq!(d.vehicles[1].kind, crate::vehicle::KIND_CART);
+        assert_eq!(d.vehicles[1].y, 41 * crate::BLOCK + 32);
         assert_eq!(d.name, *b"MYWORLD1");
         assert_eq!(d.flags, 3);
         // The decoded session remembers the payload's sequence number; the

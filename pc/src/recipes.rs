@@ -1,5 +1,5 @@
 //! Crafting recipes and layout helpers backed by the shared frozen
-//! `LAYOUT0.DAT` revision (`game/src/layout.rs` on PS1).
+//! `LAYOUT1.DAT` revision (`game/src/layout.rs` on PS1).
 
 use crate::*;
 

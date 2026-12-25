@@ -1,4 +1,4 @@
-//! Frozen UI layout revisions shared with PS1 (`assets/layouts/LAYOUT0.DAT`).
+//! Frozen UI layout revisions shared with PS1 (`assets/layouts/LAYOUT1.DAT`).
 //!
 //! The PC port currently compiles in the current revision; demo playback will
 //! load a demo's named revision from `assets/layouts/LAYOUT<n>.DAT` when the
@@ -8,12 +8,12 @@
 use crate::layoutfile::{self, RecipeRec};
 
 /// Layout revision compiled into this build.
-pub const CURRENT_ID: u8 = 0;
+pub const CURRENT_ID: u8 = 1;
 /// Maximum recipes a layout revision can hold.
 pub const RECIPE_CAP: usize = layoutfile::MAX_RECIPES;
 
 static BUILTIN: &[u8; layoutfile::FILE_LEN] =
-    include_bytes!("../../assets/layouts/LAYOUT0.DAT");
+    include_bytes!("../../assets/layouts/LAYOUT1.DAT");
 
 const TAB_NAMES: [&str; layoutfile::TAB_COUNT] = ["BLOCKS", "ITEMS", "FOOD", "MATERIALS"];
 const CRAFT_NAMES: [&str; layoutfile::CRAFT_TAB_COUNT] = ["BLOCKS", "GEAR", "ITEMS", "FOOD"];

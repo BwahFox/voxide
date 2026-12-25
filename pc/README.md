@@ -1,9 +1,10 @@
-# VoXide Deluxe — PC port (experimental)
+# VoXide Deluxe — PC port
 
-Experimental native desktop port of VoXide Deluxe, kept on the `pc-port`
-branch. The PlayStation 1 build remains the main version; this port shares the
-PS1 world format, terrain generator, save payloads and gameplay rules, but is
-still treated as experimental and may differ in feel from the console game.
+Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. It shares
+the PS1 world format, terrain generator, save payloads and gameplay rules,
+including the 1.1.0 sloped-rail/minecart/boat systems, VOXS v26 saves and
+layout revision 1. VXDM demo recording/playback/attract mode and some render/UI
+polish remain to be ported for full 1:1 parity (see `docs/PC-PARITY.md`).
 
 The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
 software renderer and SDL2 for windowing, input and sound.
@@ -45,13 +46,14 @@ made on either version can be copied to the other:
 - World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
   `VOXIDE DELUXE`.
 - Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 25, byte-for-byte the same layout as
-  `game/src/save.rs`. Versions 23, 24 and 25 are read (the rolling two-format
-  window matches PS1; pre-v23 saves convert through 0.9.1 first, see
-  `docs/SAVE-CONVERSION.md`). New saves write the v25 slot-inventory player
-  and 27-slot chest records via the shared `inventory.rs` model, and the PC
-  runtime uses the same real 36-slot pack, armor slots, off-hand stack, held
-  tools with per-stack durability and 27-slot chests as PS1.
+- Payload: `VOXS` version 26, byte-for-byte the same layout as
+  `game/src/save.rs`. Versions 24, 25 and 26 are read (the rolling two-format
+  window matches PS1; v23 and older convert through `docs/SAVE-CONVERSION.md`).
+  New saves write the v26 slot-inventory player, 27-slot chest records, signs
+  and the vehicle tail (boats/minecarts) via the shared `inventory.rs` model and
+  `vehicle.rs` layout, and the PC runtime uses the same 36-slot pack, armor
+  slots, off-hand stack, held tools with per-stack durability, chests and
+  vehicles as PS1.
 
 Default card path, in order:
 
@@ -74,6 +76,12 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
 - `Space` jump / swim / fly up, `Shift` sneak / fly down, `Ctrl` sprint
 - `1`–`9` / `0` or mouse wheel hotbar, `Q` drop one item, `Shift+Q` drop the
   whole held stack, `R` sort the hotbar by name
+- Boats and minecarts: right-click a boat item on water or a minecart item on a
+  rail to place it; right-click near a boat/minecart to ride it and again to
+  step off. While riding, `WASD`/sticks drive it; Shift/gamepad B also
+  dismounts. Left-click a boat/minecart to break it back into its item. Rails
+  craft from 6 iron ingots + 1 stick (16 rails); minecarts from 5 iron ingots;
+  boats from 5 planks.
 - `E` opens the slot inventory: `Tab` / `Shift+Tab` cycle pages (storage,
   player, recipe book, plus the sorted creative catalogue tabs in creative),
   `WASD`/arrows move the slot cursor, `Enter`/`Space` takes/places/swaps a
@@ -87,7 +95,7 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   back into the main hand while holding a tool or empty hand.
 - The recipe book is the third inventory page: `W/S` recipe, `A/D` tab,
   `Enter` craft, `Shift+Enter` craft max, `C` filter recipes. PC recipes and
-  creative tabs come from the shared frozen `LAYOUT0.DAT` revision.
+  creative tabs come from the shared frozen `LAYOUT1.DAT` revision.
 - **Display**: the window auto-fits the monitor at an integer scale by
   default. `F11` toggles borderless fullscreen; `--scale N` (1..16, or `auto`)
   and `--fullscreen`/`--windowed` override at launch. OPTIONS has `WINDOW
@@ -99,7 +107,9 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   pause / back, `F3` debug overlay,
   `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
 - World list shows mode, world type, difficulty, day, edits, dimension, health
-  and version for the highlighted save, and opens on the last world used
+  and version for the highlighted save, and opens on the last world used.
+  `C` copies the selected save into the first free slot; `Delete` twice erases
+  it (same card/icon rules as PS1's Select and Square).
 - Loading a world with unsaved changes (or quitting to desktop) asks for a
   second Enter; options add LOOK SPEED Y, TOGGLE SPRINT/SNEAK and a 30 FPS CAP
   for smoother chunk streaming on slower machines. Fresh profiles default UI
@@ -135,9 +145,17 @@ Implemented on the PC port:
   iron ingot, diamond ore, obsidian, clay, dirt, cactus, brick, coal ore).
   Placing a block over a dropped item pushes the drop up onto the block's top
   surface (and past solid blocks above it) instead of burying it.
+- Flat and sloped rails (legacy state-0, NS/EW and four ramps), boats and
+  minecarts: auto-shaped rails around height steps, port-matched carts with
+  slope gravity/downhill momentum/auto-cornering/corner rider turn, boats with
+  drag/wake particles, mount/dismount/break and item drops, rendered in 3D and
+  saved in the VOXS v26 vehicle tail. PS1 saves (v26 sloped-rail fixtures and
+  v25 rail worlds) load directly on PC.
+- World copy/delete on the WORLDS/list screen with grass-block card icons.
+- Dropped items render as textured, bobbing, spinning sprite quads.
 - Diagonal stair-step lines of one block (horizontal and 3D), and thickness
   2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
-  saved in VOXS v25 (v23/v24 still load); adjacent same-wall doors share their
+  saved in VOXS v26 (v24/v25 still load); adjacent same-wall doors share their
   facing and get mirrored hinge sides so they form real double doors (each leaf
   opens independently). Tall grass, flowers and saplings pop off when the block
   underneath them is broken, and generated meadow foliage is kept light to
@@ -148,11 +166,12 @@ Implemented on the PC port:
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
   and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
 
-Not included on PC: the PS1 system-area logo/license screen, the PS1 demo
-recording/playback and continuous attract mode, and optical-drive audio CD
-playback (the jukebox lists the built-in soundtrack only). The inventory/chest/furnace screens follow the
-PS1 slot layout and grammar, with keyboard controls laid over the same actions
-(a shared frozen layout revision and gamepad input are still pending).
+Not included on PC yet: the PS1 system-area logo/license screen, the PS1 demo
+recording/playback and continuous attract mode (VXDM / CD DEMO*.VXD / DEMOS
+list), and optical-drive audio CD playback (the jukebox lists the built-in
+soundtrack only). The inventory/chest/furnace screens follow the PS1 slot
+layout and grammar, with keyboard controls laid over the same actions; gamepad
+input and the shared frozen layout revision are live.
 
 ## Music
 
@@ -175,7 +194,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v25 edit list as the game, so saved maps load directly on PS1 or
+the same VOXS v26 edit list as the game, so saved maps load directly on PS1 or
 PC. Save to a PS1 memory-card image with `Ctrl+S`; changes are stored as
 seed + edits, exactly like a normal save.
 
@@ -239,6 +258,9 @@ pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
   `units.rs`, `music_plan.rs`, `musicdata.rs`, `card_icon.rs`
 - gameplay rule modules shared directly: `blast.rs`, `flame.rs`, `redstone.rs`,
   `mob.rs`, `sleep.rs`, `bow.rs`
+- `vehicle.rs` is a host port of the PS1 vehicle fixed-point physics and VOXS
+  v26 tail layout (`pc/src/vehicle.rs`), sharing `bstate.rs`/`shape.rs` rail
+  states and shapes.
 
 The generated copies strip MIPS-only `#[optimize]` attributes and inner doc
 comments, and append a host-only texel accessor to `tex.rs`. The PS1 source

@@ -574,6 +574,28 @@ impl Fb {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Camera-facing textured sprite quad (dropped items), lit and fogged like
+    /// a world face. Corners/uvs are in world block units / tile-local 0..16.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_sprite_quad(
+        &mut self,
+        cache: &TileCache,
+        tile: u8,
+        corners: [(f32, f32, f32); 4],
+        uvs: [(f32, f32); 4],
+        cam: &Camera,
+        basis: &[(f32, f32, f32); 3],
+        center: (f32, f32, f32),
+        normal: (f32, f32, f32),
+        lights: &[(f32, f32, f32, u8)],
+        fl: &FrameLight,
+        shade: f32,
+    ) {
+        self.emit_quad(
+            cache, tile, corners, uvs, cam, basis, center, normal, lights, 1.0, shade, 1.0, fl,
+        );
+    }
+
     fn emit_box(
         &mut self,
         cache: &TileCache,
@@ -863,6 +885,54 @@ impl Fb {
     }
 }
 
+
+/// Draw boats and minecarts in the current dimension (PS1 vehicle::render box
+/// proportions, using the PC solid-box path).
+pub fn render_vehicles(
+    fb: &mut Fb,
+    cam: &Camera,
+    day: u32,
+    vehicles: &[crate::vehicle::Vehicle],
+    dim: u8,
+) {
+    let basis = cam.basis();
+    let fl = sky_light(day);
+    for v in vehicles {
+        if v.dim != dim {
+            continue;
+        }
+        let x = v.x as f32 / BLOCK as f32;
+        let y = v.y as f32 / BLOCK as f32;
+        let z = v.z as f32 / BLOCK as f32;
+        if (x - cam.x).abs() + (z - cam.z).abs() > 40.0 || (y - cam.y).abs() > 24.0 {
+            continue;
+        }
+        if v.kind == crate::vehicle::KIND_BOAT {
+            let wood = (150, 105, 62);
+            let dark = (105, 72, 42);
+            let along_x = (v.yaw as f32 * std::f32::consts::TAU / 4096.0).sin().abs()
+                >= (v.yaw as f32 * std::f32::consts::TAU / 4096.0).cos().abs();
+            if along_x {
+                fb.emit_solid_box(cam, &basis, (x - 0.5, y + 0.03, z - 0.31), (x + 0.5, y + 0.22, z + 0.31), wood, 1.0, &fl, false);
+                fb.emit_solid_box(cam, &basis, (x - 0.375, y + 0.16, z - 0.22), (x + 0.375, y + 0.25, z + 0.22), dark, 1.0, &fl, false);
+            } else {
+                fb.emit_solid_box(cam, &basis, (x - 0.31, y + 0.03, z - 0.5), (x + 0.31, y + 0.22, z + 0.5), wood, 1.0, &fl, false);
+                fb.emit_solid_box(cam, &basis, (x - 0.22, y + 0.16, z - 0.375), (x + 0.22, y + 0.25, z + 0.375), dark, 1.0, &fl, false);
+            }
+        } else {
+            let iron = (156, 160, 168);
+            let dark = (78, 82, 90);
+            fb.emit_solid_box(cam, &basis, (x - 0.34, y + 0.06, z - 0.34), (x + 0.34, y + 0.31, z + 0.34), iron, 1.0, &fl, false);
+            fb.emit_solid_box(cam, &basis, (x - 0.23, y + 0.22, z - 0.23), (x + 0.23, y + 0.31, z + 0.23), dark, 1.0, &fl, false);
+            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let cx = x + sx * 0.30;
+                let cz = z + sz * 0.27;
+                fb.emit_solid_box(cam, &basis, (cx - 0.09, y, cz - 0.09), (cx + 0.09, y + 0.11, cz + 0.09), dark, 1.0, &fl, false);
+            }
+        }
+    }
+}
+
 pub fn render_entities(
     fb: &mut Fb,
     cache: &TileCache,
@@ -952,21 +1022,35 @@ pub fn render_entities(
         }
     }
 
-    // Dropped items.
+    // Dropped items: camera-facing textured sprite quads that bob and spin
+    // like PS1's render_drops, instead of flat-coloured cubes.
     for d in &sim.drops {
         let (x, y, z) = d.render_pos();
         let tile = blocks::icon_tile(d.item);
-        let flat = *cache.flat.get(tile as usize).unwrap_or(&rgb(180, 180, 180));
-        let bob = ((d.age as f32) * 0.08).sin() * 0.05;
-        fb.emit_solid_box(
+        let bob = ((d.age as f32) * 0.08).sin() * 0.045;
+        let spin = ((d.age as f32) * 0.16).sin().abs();
+        let half_w = 0.075 + 0.135 * spin;
+        let half_h = 0.21;
+        let (rx, ry, rz) = basis[0];
+        let (ux, uy, uz) = basis[1];
+        let center = (x, y + 0.02 + bob, z);
+        let tl = (center.0 - rx * half_w + ux * half_h, center.1 - ry * half_w + uy * half_h, center.2 - rz * half_w + uz * half_h);
+        let tr = (center.0 + rx * half_w + ux * half_h, center.1 + ry * half_w + uy * half_h, center.2 + rz * half_w + uz * half_h);
+        let br = (center.0 + rx * half_w - ux * half_h, center.1 + ry * half_w - uy * half_h, center.2 + rz * half_w - uz * half_h);
+        let bl = (center.0 - rx * half_w - ux * half_h, center.1 - ry * half_w - uy * half_h, center.2 - rz * half_w - uz * half_h);
+        let normal = (-basis[2].0, -basis[2].1, -basis[2].2);
+        fb.emit_sprite_quad(
+            cache,
+            tile,
+            [tl, tr, br, bl],
+            [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
             cam,
             &basis,
-            (x - 0.12, y - 0.12 + bob, z - 0.12),
-            (x + 0.12, y + 0.12 + bob, z + 0.12),
-            (red(flat), green(flat), blue(flat)),
-            1.0,
+            center,
+            normal,
+            &[],
             &fl,
-            false,
+            0.95,
         );
     }
 
