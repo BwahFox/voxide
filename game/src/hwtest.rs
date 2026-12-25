@@ -162,7 +162,7 @@ fn present_page(
     foot: &str,
     qr_text: &str,
 ) {
-    gpu::draw_rect_flat(0, 0, 320, 240, 12, 14, 22);
+    gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 12, 14, 22);
     font.draw_text(4, 2, head, (232, 236, 244));
     let ok = draw_qr(qr_text, 18);
     if !ok {

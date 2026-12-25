@@ -3108,7 +3108,7 @@ fn chunk_in_view(cx: i32, cz: i32) -> bool {
     let xc = (dx * cy - dz * sy) >> 12;
     zc >= -chunk_r
         && zc - chunk_r <= crate::FAR_Z
-        && (zc <= 0 || (xc.abs() - chunk_r) <= zc * 160 / crate::PROJ_H)
+        && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / crate::PROJ_H)
 }
 
 /// The marked chunks the player can see and that still wait for a new mesh,
@@ -6291,14 +6291,14 @@ fn plane_in_frustum(
     if (c.y.abs() - r) * PROJ_H > zf * 200 {
         return 0;
     }
-    if (c.x.abs() - r) * PROJ_H > zf * 160 {
+    if (c.x.abs() - r) * PROJ_H > zf * crate::proj_cx() as i32 {
         return 0;
     }
     let zn = c.z - r;
     if zn > 0
         && c.z + r <= far_lim
         && (c.y.abs() + r) * PROJ_H <= zn * 200
-        && (c.x.abs() + r) * PROJ_H <= zn * 160
+        && (c.x.abs() + r) * PROJ_H <= zn * crate::proj_cx() as i32
     {
         2
     } else {
@@ -6354,7 +6354,7 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
             let visible = zc >= -chunk_r
                 && zc - chunk_r <= FAR_Z
-                && (zc <= 0 || (xc.abs() - chunk_r) <= zc * 160 / PROJ_H);
+                && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H);
             // A far-LOD chunk holds only its top plates and the skirts between
             // height steps: few faces, and the skirts ARE its silhouette, so
             // they draw to the far plane. A near chunk's terrain sides stop at
@@ -6634,7 +6634,7 @@ fn chunk_faces(
                     if (c.y.abs() - r) * PROJ_H > zs * 200 {
                         continue;
                     }
-                    if (c.x.abs() - r) * PROJ_H > zs * 160 {
+                    if (c.x.abs() - r) * PROJ_H > zs * crate::proj_cx() as i32 {
                         continue;
                     }
                 }
@@ -6692,7 +6692,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
                                                                   // Near, ahead, and within the horizontal FOV cone (+ chunk half-extent).
                 if zc >= -chunk_r
                     && zc - chunk_r <= PLANT_FAR
-                    && (zc <= 0 || (xc.abs() - chunk_r) <= zc * 160 / PROJ_H)
+                    && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H)
                 {
                     let ox = cx * CW * BLOCK;
                     let oz = cz * CW * BLOCK;

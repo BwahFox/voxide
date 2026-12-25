@@ -133,7 +133,9 @@ pub fn draw_notice(font: &FontAtlas) {
         if NOTICE_LEFT == 0 {
             return;
         }
-        NOTICE_LEFT -= 1;
+        if !crate::render_only_frame() {
+            NOTICE_LEFT -= 1;
+        }
         for (i, line) in NOTICE.iter().enumerate() {
             let x = (SCREEN_W as i16 - line.len() as i16 * 8) / 2;
             crate::text_now(font, x, 40 + i as i16 * 10, line, (0xFF, 0xD0, 0x60));

@@ -732,7 +732,7 @@ fn block_prompt(
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         crate::immediate_text(font, 28, "RECORD DEMO", white);
         let mut ln = 0usize;
         crate::push_bytes(&mut buf, &mut ln, b"RECORDING SIZE: ");
@@ -944,7 +944,7 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         crate::immediate_text(
             font,
             28,

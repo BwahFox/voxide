@@ -216,7 +216,7 @@ fn view_pending(p: &Player) -> i32 {
             let (zc, xc) = (dz, dx);
             let seen = zc >= -chunk_r
                 && zc - chunk_r <= FAR_Z
-                && (zc <= 0 || (xc.abs() - chunk_r) <= zc * 160 / PROJ_H);
+                && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H);
             if seen && world::lab_chunk_pending(cx, cz) {
                 n += 1;
             }
