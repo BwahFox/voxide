@@ -41,6 +41,8 @@ mod fixture;
 mod flame;
 mod grid;
 mod hand;
+#[cfg(feature = "hwtest")]
+mod hwtest;
 mod inv;
 mod inventory;
 mod jukebox;
@@ -2938,6 +2940,11 @@ fn main() {
     // After the intro, not before: it reads the disc twice, which would shift
     // the splash's timing, and the splash is checked at a fixed tick.
     music::init();
+    #[cfg(feature = "hwtest")]
+    {
+        hwtest::run(&mut fb, &font);
+        return;
+    }
 
     unsafe {
         let mut z = 1usize;

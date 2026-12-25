@@ -91,6 +91,9 @@ storm-snow = ["storm-calm"]
 # delay between songs is 5 to 10 seconds and every song is cut at 12 seconds,
 # so a journey can walk several songs across several contexts. Never ship.
 music-lab = []
+# Real-console hardware test disc (src/hwtest.rs): runs a small autonomous
+# card/disc/pad/demo-save suite and shows each result as QR text. Never ship.
+hwtest = ["dep:qrcodegen-no-heap"]
 
 [dependencies]
 psx-telemetry = { path = "../.psoxide/sdk/crates/psx-telemetry" }
@@ -114,3 +117,4 @@ psx-pack = { path = "../.psoxide/sdk/crates/psx-pack" }
 psx-mc   = { path = "../.psoxide/sdk/crates/psx-mc" }
 psx-settings = { path = "../.psoxide/sdk/crates/psx-settings" }
 psx-fx   = { path = "../.psoxide/sdk/crates/psx-fx" }
+qrcodegen-no-heap = { version = "1.8.1", optional = true }
