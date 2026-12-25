@@ -116,6 +116,17 @@ pub fn host_tile_texel(tile: u8, x: usize, y: usize) -> Option<(u8, u8, u8)> {
 
 /// PC port helper: RGB colour of a texel in a material row (a tile or one of
 /// the extra colored-wool rows past TILE_COUNT).
+/// PC port helper: a texel of the shared T_HIDE mob-body tile coloured by a
+/// mob kind's face-tile palette (indices 0..3 are its skin ramp).
+pub fn host_hide_texel(face_tile: u8, x: usize, y: usize) -> Option<(u8, u8, u8)> {
+    let idx = (texel(T_HIDE, x, y) & 0x0F) as usize;
+    let pal = palette_for(face_tile);
+    if idx == 0 && pal[0] == (0, 0, 0) {
+        return None;
+    }
+    Some(pal[idx])
+}
+
 pub fn host_material_texel(material: u8, x: usize, y: usize) -> Option<(u8, u8, u8)> {
     let tile = material_tile(material);
     let idx = (texel(tile, x, y) & 0x0F) as usize;

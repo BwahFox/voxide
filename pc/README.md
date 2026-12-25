@@ -152,9 +152,10 @@ Implemented on the PC port:
   saved in the VOXS v26 vehicle tail. PS1 saves (v26 sloped-rail fixtures and
   v25 rail worlds) load directly on PC.
 - World copy/delete on the WORLDS/list screen with grass-block card icons.
-- Dropped items render as textured, bobbing, spinning sprite quads; mob heads
-  wear the shared species face textures (pig, cow, sheep, chicken, zombie,
-  skeleton, spider, sapper, wraith, ember, wailer, charred, villager, wolf).
+- Dropped items render as textured, bobbing, spinning sprite quads; mobs
+  reuse the shared PS1 face tiles, palette-tinted body-hide texture and
+  distance leg LOD (pig, cow, sheep, chicken, zombie, skeleton, spider,
+  sapper, wraith, ember, wailer, charred, villager, wolf).
 - Diagonal stair-step lines of one block (horizontal and 3D), and thickness
   2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
   saved in VOXS v26 (v24/v25 still load); adjacent same-wall doors share their

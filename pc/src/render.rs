@@ -36,9 +36,15 @@ pub struct TileCache {
     pub flat: Vec<u32>,
 }
 
+pub const HIDE_TILE_BASE: usize = tex::MATERIAL_COUNT;
+
 impl TileCache {
+    pub fn hide_tile(face_tile: u8) -> u8 {
+        (HIDE_TILE_BASE + face_tile as usize).min(255) as u8
+    }
+
     pub fn new() -> Self {
-        let n = tex::MATERIAL_COUNT;
+        let n = HIDE_TILE_BASE + 64;
         let mut px = vec![[0u32; 256]; n];
         let mut alpha = vec![[false; 256]; n];
         let mut flat = vec![rgb(120, 120, 120); n];
@@ -50,7 +56,12 @@ impl TileCache {
             for y in 0..16 {
                 for x in 0..16 {
                     let i = y * 16 + x;
-                    if let Some((r, g, b)) = tex::host_material_texel(t as u8, x, y) {
+                    let texel = if t >= HIDE_TILE_BASE {
+                        tex::host_hide_texel((t - HIDE_TILE_BASE) as u8, x, y)
+                    } else {
+                        tex::host_material_texel(t as u8, x, y)
+                    };
+                    if let Some((r, g, b)) = texel {
                         px[t][i] = rgb(r, g, b);
                         alpha[t][i] = true;
                         rs += r as u32;
@@ -903,6 +914,65 @@ impl Fb {
             self.emit_solid_quad(faces[d], cam, basis, base, shade, alpha, fl.fog, 10.0);
         }
     }
+
+    /// Textured world-space box wearing the shared mob hide tile through the
+    /// kind's face palette (PS1 emit_body_box parity).
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_hide_box(
+        &mut self,
+        cache: &TileCache,
+        cam: &Camera,
+        basis: &[(f32, f32, f32); 3],
+        min: (f32, f32, f32),
+        max: (f32, f32, f32),
+        face_tile: u8,
+        fl: &FrameLight,
+    ) {
+        let (ax, ay, az) = min;
+        let (bx, by, bz) = max;
+        let faces: [[(f32, f32, f32); 4]; 6] = [
+            [(bx, by, bz), (bx, by, az), (bx, ay, az), (bx, ay, bz)],
+            [(ax, by, az), (ax, by, bz), (ax, ay, bz), (ax, ay, az)],
+            [(ax, by, az), (bx, by, az), (bx, by, bz), (ax, by, bz)],
+            [(ax, ay, bz), (bx, ay, bz), (bx, ay, az), (ax, ay, az)],
+            [(ax, by, bz), (bx, by, bz), (bx, ay, bz), (ax, ay, bz)],
+            [(bx, by, az), (ax, by, az), (ax, ay, az), (bx, ay, az)],
+        ];
+        let uvs: [[(f32, f32); 4]; 6] = [
+            [(16.0, 0.0), (0.0, 0.0), (0.0, 16.0), (16.0, 16.0)],
+            [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            [(0.0, 16.0), (16.0, 16.0), (16.0, 0.0), (0.0, 0.0)],
+            [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            [(16.0, 0.0), (0.0, 0.0), (0.0, 16.0), (16.0, 16.0)],
+        ];
+        let normals = [
+            (1.0, 0.0, 0.0),
+            (-1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, -1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.0, 0.0, -1.0),
+        ];
+        let shades = [0.82f32, 0.55, 1.0, 0.42, 0.68, 0.46];
+        let tile = TileCache::hide_tile(face_tile);
+        let cx = (ax + bx) * 0.5;
+        let cy = (ay + by) * 0.5;
+        let cz = (az + bz) * 0.5;
+        for d in 0..6 {
+            let fc = match d {
+                0 => (bx, cy, cz),
+                1 => (ax, cy, cz),
+                2 => (cx, by, cz),
+                3 => (cx, ay, cz),
+                4 => (cx, cy, bz),
+                _ => (cx, cy, az),
+            };
+            self.emit_quad(
+                cache, tile, faces[d], uvs[d], cam, basis, fc, normals[d], &[], 1.0, shades[d], 1.0, fl,
+            );
+        }
+    }
 }
 
 
@@ -1150,6 +1220,30 @@ fn mob_box(
     fb.emit_solid_box(cam, basis, (x0, y0, z0), (x1, y1, z1), col, alpha, fl, hurt);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn mob_hide_box(
+    fb: &mut Fb,
+    cache: &TileCache,
+    cam: &Camera,
+    basis: &[(f32, f32, f32); 3],
+    fl: &FrameLight,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    base: (u8, u8, u8),
+    face_tile: u8,
+    flash: bool,
+) {
+    if flash {
+        fb.emit_solid_box(cam, basis, (x0, y0, z0), (x1, y1, z1), base, 1.0, fl, true);
+    } else {
+        fb.emit_hide_box(cache, cam, basis, (x0, y0, z0), (x1, y1, z1), face_tile, fl);
+    }
+}
+
 fn draw_dragon_model(
     fb: &mut Fb,
     cam: &Camera,
@@ -1259,6 +1353,8 @@ fn draw_mob_model(
         m.y as f32 / BLOCK as f32,
         m.z as f32 / BLOCK as f32,
     );
+    let face_tile = mob_face_tile(m.kind);
+    let flash = m.priming || m.hurt || m.charged;
     // Ground shadow decal (thin translucent box just above the floor).
     if !crate::mob::is_flyer(m.kind) {
         let r = (hw * 1.5).clamp(0.28, 0.66);
@@ -1292,7 +1388,7 @@ fn draw_mob_model(
         }
         let body_y0 = if legs { y + leg_h } else { y };
         let body_y1 = y + h * 13.0 / 16.0;
-        mob_box(fb, cam, basis, fl, x - hw, body_y0, z - lw, x + hw, body_y1, z + lw, base, 1.0, hurt);
+        mob_hide_box(fb, cache, cam, basis, fl, x - hw, body_y0, z - lw, x + hw, body_y1, z + lw, base, face_tile, flash);
         if m.kind != crate::mob::SAPPER {
             let aw = hw / 3.0;
             let arm_y1 = body_y1 - h / 16.0;
@@ -1326,7 +1422,7 @@ fn draw_mob_model(
         let long_z = hw * (1.0 + fz.abs() * 0.25);
         let body_y0 = if legs { y + leg_h } else { y };
         let body_y1 = y + h * 0.72;
-        mob_box(fb, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, 1.0, hurt);
+        mob_hide_box(fb, cache, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, face_tile, flash);
         let wing = mob_scale(base, 86, 100);
         let wx = hw * 0.35;
         mob_box(fb, cam, basis, fl, x - long_x - wx, body_y0 + h * 0.1, z - long_z * 0.6, x - long_x, body_y1 - h * 0.1, z + long_z * 0.6, wing, 1.0, hurt);
@@ -1374,7 +1470,7 @@ fn draw_mob_model(
         let body = base;
         let wing = mob_scale(base, 78, 100);
         let bob = mob_gait(m.walk, h * 0.08, false);
-        mob_box(fb, cam, basis, fl, x - hw * 0.7, y + h * 0.25 + bob, z - hw * 0.9, x + hw * 0.7, y + h * 0.78 + bob, z + hw * 0.9, body, 1.0, hurt);
+        mob_hide_box(fb, cache, cam, basis, fl, x - hw * 0.7, y + h * 0.25 + bob, z - hw * 0.9, x + hw * 0.7, y + h * 0.78 + bob, z + hw * 0.9, body, face_tile, flash);
         let flare = if m.kind == crate::mob::WAILER { 2.1 } else { 1.7 };
         mob_box(fb, cam, basis, fl, x - hw * flare, y + h * 0.42 + bob, z - hw * 0.55, x - hw * 0.6, y + h * 0.60 + bob, z + hw * 0.55, wing, 1.0, hurt);
         mob_box(fb, cam, basis, fl, x + hw * 0.6, y + h * 0.42 + bob, z - hw * 0.55, x + hw * flare, y + h * 0.60 + bob, z + hw * 0.55, wing, 1.0, hurt);
@@ -1404,7 +1500,7 @@ fn draw_mob_model(
         }
         let body_y0 = if legs && !sitting { y + leg_h } else { y };
         let body_y1 = if sitting { y + h * 0.75 } else { y + h };
-        mob_box(fb, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, 1.0, hurt);
+        mob_hide_box(fb, cache, cam, basis, fl, x - long_x, body_y0, z - long_z, x + long_x, body_y1, z + long_z, base, face_tile, flash);
         // Sitting wolf keeps its tail flat behind and head up.
         if sitting {
             let (tx, tz) = (-fx * (long_x + hw * 0.6), -fz * (long_z + hw * 0.6));
