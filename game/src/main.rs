@@ -9851,6 +9851,30 @@ fn plant_tile(blk: u8) -> u8 {
     }
 }
 
+/// The cross plants' sphere-vs-frustum test, for a whole shaped cell.
+#[inline(never)]
+fn cell_in_view(cam: &Camera, wx: i32, wy: i32, wz: i32) -> bool {
+    let c = scene::transform_vertex_scheduled(Vec3I16::new(
+        (wx + BLOCK / 2 - cam.x) as i16,
+        (wy + BLOCK / 2 - cam.y) as i16,
+        (wz + BLOCK / 2 - cam.z) as i16,
+    ));
+    let zs = c.z + BLOCK;
+    zs >= 0
+        && (c.y.abs() - BLOCK) * PROJ_H <= zs * 200
+        && (c.x.abs() - BLOCK) * PROJ_H <= zs * 160
+}
+
+/// Shaped blocks this close (in all three axes) get the quad budget first.
+const NEAR_SHAPE: i32 = 6 * BLOCK;
+
+#[inline]
+fn near_shape(cam: &Camera, wx: i32, wy: i32, wz: i32) -> bool {
+    (wx + BLOCK / 2 - cam.x).abs() < NEAR_SHAPE
+        && (wy + BLOCK / 2 - cam.y).abs() < NEAR_SHAPE
+        && (wz + BLOCK / 2 - cam.z).abs() < NEAR_SHAPE
+}
+
 /// Draw cross-sprite plants as depth-sorted X-billboards: two diagonal textured
 /// quads per cell with a transparent (texel-0) background. Runs after the world
 /// pass (so it resets TR = 0) and before OT.submit, so terrain occludes plants.
@@ -9866,12 +9890,24 @@ fn render_plants(cam: &Camera, tick: u32) {
     let bt = unsafe { BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
     let mut cross_n = 0usize;
+    // Pass 0: nearby shapes only. Pass 1: everything else.
+    let mut pass = 0;
+    while pass < 2 {
     world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
+        if pass == 0 && !(is_small_block(blk) && near_shape(cam, wx, wy, wz)) {
+            return;
+        }
         let cdx = wx + BLOCK / 2 - cam.x;
         let cdz = wz + BLOCK / 2 - cam.z;
         if is_small_block(blk) {
             // Solid shapes, not billboards: no near-cull (you can stand on one)
             // and they draw as far as the terrain does.
+            if pass == 1 && near_shape(cam, wx, wy, wz) {
+                return;
+            }
+            if !cell_in_view(cam, wx, wy, wz) {
+                return;
+            }
             if kind_of(blk) == WIRE {
                 emit_wire(cam, wx, wy, wz);
             } else {
@@ -9981,6 +10017,8 @@ fn render_plants(cam: &Camera, tick: u32) {
             c += 1;
         }
     });
+        pass += 1;
+    }
     unsafe { PLANT_CROSS_N = cross_n };
 }
 
@@ -10334,6 +10372,9 @@ fn push_world_quad(
     if depth <= 0 || depth >= FAR_Z {
         return;
     }
+    if off_screen(&q) {
+        return;
+    }
     let (tux, tuy) = tex::tile_uv(tile);
     let mat = {
         let bt = unsafe { BLOCK_TEX };
@@ -10361,6 +10402,16 @@ fn push_world_quad(
         );
         PLANT_N = n + 1;
     }
+}
+
+/// True when all four corners are past the same screen edge.
+#[inline]
+fn off_screen(q: &[Proj; 4]) -> bool {
+    let (w, h) = (SCREEN_W as i16, SCREEN_H as i16);
+    (q[0].x < 0 && q[1].x < 0 && q[2].x < 0 && q[3].x < 0)
+        || (q[0].x >= w && q[1].x >= w && q[2].x >= w && q[3].x >= w)
+        || (q[0].y < 0 && q[1].y < 0 && q[2].y < 0 && q[3].y < 0)
+        || (q[0].y >= h && q[1].y >= h && q[2].y >= h && q[3].y >= h)
 }
 
 /// Redstone dust: a dot and an arm to each side it joins, lying on the floor,

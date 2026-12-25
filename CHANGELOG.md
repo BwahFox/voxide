@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Shaped-block rendering no longer starves the per-frame 256-quad plant/shape pool: shaped blocks and wire now pass a whole-cell frustum test before projecting, nearby shapes (within 6 blocks on every axis) draw first, and world quads wholly past a screen edge no longer take a packet. This fixes flickering/missing stairs, doors, beds and fences in dense builds (817 shaped blocks: 9.8 -> 15.6 fps in the headless PSoXide replay) without changing the pool budget.
+
 ## 1.1.0 | 2026-12-25
 
 - Sloped rails and minecart travel: rails now carry seven block states (legacy state 0 unoriented flat, flat NS, flat EW, and four ascending slopes toward +Z/+X/-Z/-X). Placing, breaking or losing the support under a rail re-evaluates the rail and its same-level/lower neighbours, so a rail beside a rail at `y+1` becomes a slope toward it, corners/crossings keep a four-way flat cell, and straight flat runs orient along their line. The extra states use palette ids 233..238 after the reserved tool item ids 217..232, leaving every old cell id unchanged; 1.0 flat-only saves load and behave as before. Sloped rails render as five-part stepped ramps (flat rails still three parts).
