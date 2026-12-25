@@ -12070,20 +12070,12 @@ fn emit_clipped_cell(
         if area != 0 {
             #[cfg(not(target_arch = "mips"))]
             {
-                // Publish the exact post-seal triangle vertex group so the PC
-                // GPU renderer can use these float positions/depths instead of
-                // ambiguous per-vertex screen-key lookups (near cells collide
-                // after the 11-bit projection and T-junction seal).
-                let (q0x, q0y) = clip_quantized(&c0);
-                let (q1x, q1y) = clip_quantized(&c1);
-                let (q2x, q2y) = clip_quantized(&c2);
+                // Publish the exact post-seal triangle vertex group for
+                // matching, with the true unsealed float projection for the
+                // PC renderer's smooth vertices + depths (no per-vertex key
+                // lookup, and no whole-pixel seal snapping in PC mode).
                 psx_io::ui::pgxp_record_tri(
                     [(p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y)],
-                    [
-                        (p0.x - q0x, p0.y - q0y),
-                        (p1.x - q1x, p1.y - q1y),
-                        (p2.x - q2x, p2.y - q2y),
-                    ],
                     [
                         (c0.x, c0.y, c0.z),
                         (c1.x, c1.y, c1.z),
