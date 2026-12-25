@@ -2,7 +2,7 @@
 //! actual PS1 game source (`voxide-game`) unchanged.
 
 use std::path::PathBuf;
-use voxide_host::Config;
+use voxide_host::{Config, RenderMode};
 
 pub fn usage(prog: &str) {
     eprintln!(
@@ -10,13 +10,17 @@ pub fn usage(prog: &str) {
 
 USAGE:
   {prog} [--card PATH] [--skip-intro] [--scale N|auto] [--res N] [--texture-filter]
-        [--geometry-correction|--no-geometry-correction] [--fullscreen|--windowed] [play]
+        [--renderer pc|ps1] [--geometry-correction|--no-geometry-correction]
+        [--fullscreen|--windowed] [play]
   {prog} --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
         [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
-  --res N (1..4) selects internal rendering resolution (default 2, 640x480).
+  --renderer pc (default) draws through the modern OpenGL renderer at the
+  window's framebuffer resolution (window resizing scales the framebuffer);
+  --renderer ps1 uses the faithful PS1 software rasterizer (with --res N for
+  enhanced internal resolution and geometry correction).
   Geometry correction (subpixel vertices + perspective-correct affine-texture
-  fix) is on by default; use --no-geometry-correction for the faithful PS1 path.
-  --texture-filter enables bilinear enhanced texture sampling.
+  fix) applies to the PS1 renderer; use --no-geometry-correction for faithful.
+  --texture-filter enables bilinear enhanced/PC texture sampling.
   --widescreen enables true 16:9 wide FOV (426x240) with centred UI;
   --no-mouse-flick uses stick look.
   --fps N caps render rate while simulation stays fixed at 60 Hz
@@ -45,6 +49,10 @@ pub fn run_cli(args: &[String], prog: &str) {
     let mut cfg = Config::default();
     voxide_host::load_saved_settings(&mut cfg);
     let mut headless_flag = false;
+    let mut renderer_explicit = false;
+    let mut res_explicit = false;
+    let mut geo_explicit = false;
+    let mut filter_explicit = false;
     let mut auto_new = false;
     let mut auto_seed: Option<i32> = None;
     let mut auto_flat = false;
@@ -149,31 +157,84 @@ pub fn run_cli(args: &[String], prog: &str) {
                 if i < args.len() {
                     if let Some(v) = parse_res(&args[i]) {
                         cfg.res_scale = v;
+                        res_explicit = true;
                     }
                 }
             }
             a if a.starts_with("--res=") => {
                 if let Some(v) = parse_res(&a[6..]) {
                     cfg.res_scale = v;
+                    res_explicit = true;
                 }
             }
             a if a.starts_with("--resolution=") => {
                 if let Some(v) = parse_res(&a[13..]) {
                     cfg.res_scale = v;
+                    res_explicit = true;
                 }
             }
             a if a.starts_with("--render-scale=") => {
                 if let Some(v) = parse_res(&a[15..]) {
                     cfg.res_scale = v;
+                    res_explicit = true;
                 }
             }
-            "--geometry-correction" => cfg.geometry_correction = true,
-            "--no-geometry-correction" => cfg.geometry_correction = false,
+            "--geometry-correction" => {
+                cfg.geometry_correction = true;
+                geo_explicit = true;
+            }
+            "--no-geometry-correction" => {
+                cfg.geometry_correction = false;
+                geo_explicit = true;
+            }
             "--no-mouse-ui" => cfg.mouse_ui = false,
             "--mouse-ui" => cfg.mouse_ui = true,
-            "--texture-filter" => cfg.texture_filter = true,
-            "--no-texture-filter" => cfg.texture_filter = false,
+            "--texture-filter" => {
+                cfg.texture_filter = true;
+                filter_explicit = true;
+            }
+            "--no-texture-filter" => {
+                cfg.texture_filter = false;
+                filter_explicit = true;
+            }
+            "--renderer" => {
+                i += 1;
+                if i < args.len() {
+                    match args[i].to_ascii_lowercase().as_str() {
+                        "pc" | "gpu" | "gl" | "modern" => {
+                            cfg.render_mode = RenderMode::Pc;
+                            renderer_explicit = true;
+                        }
+                        "ps1" | "psx" | "software" | "native" => {
+                            cfg.render_mode = RenderMode::Ps1;
+                            renderer_explicit = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            a if a.starts_with("--renderer=") => match a[11..].to_ascii_lowercase().as_str() {
+                "pc" | "gpu" | "gl" | "modern" => {
+                    cfg.render_mode = RenderMode::Pc;
+                    renderer_explicit = true;
+                }
+                "ps1" | "psx" | "software" | "native" => {
+                    cfg.render_mode = RenderMode::Ps1;
+                    renderer_explicit = true;
+                }
+                _ => {}
+            },
+            "--pc-renderer" => {
+                cfg.render_mode = RenderMode::Pc;
+                renderer_explicit = true;
+            }
+            "--ps1-renderer" => {
+                cfg.render_mode = RenderMode::Ps1;
+                renderer_explicit = true;
+            }
             "--native-res" => {
+                cfg.render_mode = RenderMode::Ps1;
+                renderer_explicit = true;
                 cfg.res_scale = 1;
                 cfg.geometry_correction = false;
                 cfg.texture_filter = false;
@@ -237,12 +298,26 @@ pub fn run_cli(args: &[String], prog: &str) {
         }
         i += 1;
     }
+    if cfg.render_mode == RenderMode::Ps1
+        && renderer_explicit
+        && !res_explicit
+        && !geo_explicit
+        && !filter_explicit
+    {
+        // Plain --renderer ps1 means the faithful console look; explicit
+        // enhancement flags are needed to turn software scaling/filtering on.
+        cfg.res_scale = 1;
+        cfg.geometry_correction = false;
+        cfg.texture_filter = false;
+    }
     if auto_new {
         cfg.new_world = Some((auto_seed.unwrap_or(0), auto_flat, auto_sky));
     }
     if headless_flag || cfg.shot.is_some() {
         cfg.headless = true;
-        std::env::set_var("SDL_VIDEODRIVER", "dummy");
+        if cfg.render_mode == RenderMode::Ps1 {
+            std::env::set_var("SDL_VIDEODRIVER", "dummy");
+        }
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
     if cfg.shot.is_some() || (headless_flag && cfg.agent_listen.is_none()) {

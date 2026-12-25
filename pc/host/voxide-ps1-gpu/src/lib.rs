@@ -18,6 +18,7 @@ macro_rules! env_flag {
 
 pub mod gpu;
 pub mod hardware_target;
+pub mod pc;
 pub mod vram;
 
 pub use gpu::*;

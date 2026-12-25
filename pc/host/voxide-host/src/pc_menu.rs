@@ -2,14 +2,14 @@
 //! controls/mouse settings, and keyboard rebinding. Drawn over the last
 //! presented frame while the game thread is paused at the frame boundary.
 
-use crate::{Config, KEY_ACTIONS, KEY_ACTION_NAMES, DEFAULT_BINDINGS};
+use crate::{Config, RenderMode, KEY_ACTIONS, KEY_ACTION_NAMES, DEFAULT_BINDINGS};
 
 pub const PAGES: usize = 3;
 pub const PAGE_VIDEO: usize = 0;
 pub const PAGE_CONTROLS: usize = 1;
 pub const PAGE_KEYS: usize = 2;
 
-pub const VIDEO_ROWS: usize = 7;
+pub const VIDEO_ROWS: usize = 8;
 pub const CONTROL_ROWS: usize = 4;
 pub const KEY_ROWS: usize = KEY_ACTIONS + 1;
 const KEY_VIS_ROWS: usize = 14;
@@ -151,31 +151,54 @@ fn activate(menu: &mut PcMenu, cfg: &mut Config, dir: i32) -> MenuResult {
     match page {
         PAGE_VIDEO => match sel {
             0 => {
-                let cur = cfg.res_scale.clamp(1, 4) as i32;
-                cfg.res_scale = wrap_add(cur - 1, dir, 4) as u8 + 1;
+                cfg.render_mode = match cfg.render_mode {
+                    RenderMode::Pc => RenderMode::Ps1,
+                    RenderMode::Ps1 => RenderMode::Pc,
+                };
+                if cfg.render_mode == RenderMode::Ps1 {
+                    // The PS1 option starts as the faithful 320x240 affine
+                    // console look; the rows below can re-enable enhanced
+                    // software resolution/geometry/filter if wanted.
+                    cfg.res_scale = 1;
+                    cfg.geometry_correction = false;
+                    cfg.texture_filter = false;
+                }
                 changed = true;
             }
             1 => {
+                if cfg.render_mode == RenderMode::Ps1 {
+                    let cur = cfg.res_scale.clamp(1, 4) as i32;
+                    cfg.res_scale = wrap_add(cur - 1, dir, 4) as u8 + 1;
+                    changed = true;
+                } else {
+                    redraw = false;
+                }
+            }
+            2 => {
                 cfg.texture_filter = !cfg.texture_filter;
                 changed = true;
             }
-            2 => {
-                cfg.geometry_correction = !cfg.geometry_correction;
-                changed = true;
-            }
             3 => {
+                if cfg.render_mode == RenderMode::Ps1 {
+                    cfg.geometry_correction = !cfg.geometry_correction;
+                    changed = true;
+                } else {
+                    redraw = false;
+                }
+            }
+            4 => {
                 cfg.widescreen = !cfg.widescreen;
                 changed = true;
             }
-            4 => {
+            5 => {
                 cycle_opt(&mut cfg.scale, dir);
                 changed = true;
             }
-            5 => {
+            6 => {
                 cfg.fullscreen = !cfg.fullscreen;
                 changed = true;
             }
-            6 => {
+            7 => {
                 const RATES: [u16; 6] = [60, 90, 120, 144, 240, 0];
                 let cur = cfg.fps_limit;
                 let idx = RATES.iter().position(|&r| r == cur).unwrap_or(0) as i32;
@@ -521,8 +544,8 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
     if argb.is_empty() || w == 0 || h == 0 {
         return;
     }
-    let sx = (w / 320).max(1);
     let sy = (h / 240).max(1);
+    let sx = sy;
     let ox = ((w as i32 - 320 * sx as i32) / 2).max(0) as i16;
     let oy = ((h as i32 - 240 * sy as i32) / 2).max(0) as i16;
     // Dim the frozen game frame.
@@ -577,12 +600,22 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
         PAGE_VIDEO => {
             let rows = [
                 (
+                    "RENDERER",
+                    match cfg.render_mode {
+                        RenderMode::Pc => "PC GPU".to_string(),
+                        RenderMode::Ps1 => "PS1".to_string(),
+                    },
+                ),
+                (
                     "RESOLUTION",
-                    match cfg.res_scale.clamp(1, 4) {
-                        1 => "1X  320X240".to_string(),
-                        2 => "2X  640X480".to_string(),
-                        3 => "3X  960X720".to_string(),
-                        _ => "4X 1280X960".to_string(),
+                    match cfg.render_mode {
+                        RenderMode::Pc => "WINDOW".to_string(),
+                        RenderMode::Ps1 => match cfg.res_scale.clamp(1, 4) {
+                            1 => "1X  320X240".to_string(),
+                            2 => "2X  640X480".to_string(),
+                            3 => "3X  960X720".to_string(),
+                            _ => "4X 1280X960".to_string(),
+                        },
                     },
                 ),
                 (
@@ -591,7 +624,12 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                 ),
                 (
                     "GEOMETRY CORRECTION",
-                    if cfg.geometry_correction { "ON" } else { "OFF" }.to_string(),
+                    match cfg.render_mode {
+                        RenderMode::Pc => "BUILT-IN".to_string(),
+                        RenderMode::Ps1 => {
+                            if cfg.geometry_correction { "ON" } else { "OFF" }.to_string()
+                        }
+                    },
                 ),
                 (
                     "WIDESCREEN 16:9",
@@ -802,19 +840,27 @@ mod tests {
         cfg.fps_limit = 60;
         let mut menu = PcMenu::new();
         menu.open_menu();
-        // Resolution row: right cycles 2x -> 3x.
+        // Renderer row (0): right switches PC -> PS1.
         let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
         assert!(r.changed);
-        assert_eq!(cfg.res_scale, 3);
+        assert_eq!(cfg.render_mode, RenderMode::Ps1);
+        // Switching to PS1 resets to the faithful 320x240 affine look;
+        // resolution row (1) can then cycle 1x -> 2x.
+        assert_eq!(cfg.res_scale, 1);
+        assert!(!cfg.geometry_correction);
+        menu.sel[PAGE_VIDEO] = 1;
+        let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
+        assert!(r.changed);
+        assert_eq!(cfg.res_scale, 2);
         // Widescreen row toggles true 16:9 on/off.
-        menu.sel[PAGE_VIDEO] = 3;
+        menu.sel[PAGE_VIDEO] = 4;
         let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
         assert!(r.changed);
         assert!(cfg.widescreen);
         handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_LEFT], false, false, 0);
         assert!(!cfg.widescreen);
         // Jump to FRAME RATE row and cycle 60 -> 90.
-        menu.sel[PAGE_VIDEO] = 6;
+        menu.sel[PAGE_VIDEO] = 7;
         let r = handle_input(&mut menu, &mut cfg, &[crate::sdl::SC_RIGHT], false, false, 0);
         assert!(r.changed);
         assert_eq!(cfg.fps_limit, 90);

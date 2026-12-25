@@ -1591,7 +1591,11 @@ enum QuadMode {
 
 impl Gpu {
     pub fn set_enhanced(&mut self, scale: u32, geometry: bool, filter: bool, wide: bool) {
-        self.enhanced.configure(scale, geometry, filter, wide);
+        if self.pc_mode {
+            self.enhanced.configure(1, false, false, false);
+        } else {
+            self.enhanced.configure(scale, geometry, filter, wide);
+        }
     }
 
     #[inline]

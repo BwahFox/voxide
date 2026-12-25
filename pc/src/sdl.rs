@@ -34,6 +34,8 @@ const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
 const SDL_WINDOW_SHOWN: u32 = 0x0000_0004;
 const SDL_WINDOW_RESIZABLE: u32 = 0x0000_0020;
 const SDL_WINDOW_ALLOW_HIGHDPI: u32 = 0x0000_2000;
+const SDL_WINDOW_OPENGL: u32 = 0x0000_0002;
+const SDL_WINDOW_HIDDEN: u32 = 0x0000_0008;
 const SDL_RENDERER_ACCELERATED: u32 = 0x0000_0002;
 const SDL_RENDERER_PRESENTVSYNC: u32 = 0x0000_0004;
 const SDL_RENDERER_SOFTWARE: u32 = 0x0000_0001;
@@ -111,6 +113,14 @@ extern "C" {
     fn SDL_GetMouseState(x: *mut c_int, y: *mut c_int) -> u32;
     fn SDL_ShowCursor(toggle: c_int) -> c_int;
     fn SDL_GetScancodeName(scancode: c_int) -> *const c_char;
+    fn SDL_GL_SetAttribute(attr: c_int, value: c_int) -> c_int;
+    fn SDL_GL_CreateContext(window: *mut SdlWindow) -> *mut c_void;
+    fn SDL_GL_DeleteContext(context: *mut c_void);
+    fn SDL_GL_MakeCurrent(window: *mut SdlWindow, context: *mut c_void) -> c_int;
+    fn SDL_GL_GetProcAddress(name: *const c_char) -> *mut c_void;
+    fn SDL_GL_SetSwapInterval(interval: c_int) -> c_int;
+    fn SDL_GL_GetDrawableSize(window: *mut SdlWindow, w: *mut c_int, h: *mut c_int);
+    fn SDL_GL_SwapWindow(window: *mut SdlWindow);
 }
 
 // SDL_GameController axes/buttons (SDL2 values).
@@ -277,6 +287,7 @@ pub struct Sdl {
     pub window: *mut SdlWindow,
     pub renderer: *mut SdlRenderer,
     pub texture: *mut SdlTexture,
+    pub gl_context: *mut c_void,
     pub w: usize,
     pub h: usize,
     tex_w: usize,
@@ -366,6 +377,7 @@ impl Sdl {
                 window,
                 renderer,
                 texture,
+                gl_context: std::ptr::null_mut(),
                 w,
                 h,
                 tex_w: w,
@@ -376,6 +388,115 @@ impl Sdl {
                 headless: headless || window.is_null() || renderer.is_null(),
                 ctrl,
             })
+        }
+    }
+
+    /// Create a window with an OpenGL 3.3 core context instead of an
+    /// SDL_Renderer. `hidden` creates an off-screen window (headless capture).
+    pub fn new_gl(
+        title: &str,
+        w: usize,
+        h: usize,
+        scale: usize,
+        hidden: bool,
+    ) -> Result<Self, String> {
+        unsafe {
+            if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0 {
+                let _ = SDL_Init(SDL_INIT_VIDEO);
+            }
+            // OpenGL 3.3 core context.
+            SDL_GL_SetAttribute(17, 3); // SDL_GL_CONTEXT_MAJOR_VERSION
+            SDL_GL_SetAttribute(18, 3); // SDL_GL_CONTEXT_MINOR_VERSION
+            SDL_GL_SetAttribute(21, 1); // SDL_GL_CONTEXT_PROFILE_MASK = CORE
+            SDL_GL_SetAttribute(5, 1); // SDL_GL_DOUBLEBUFFER
+            let title_c = CString::new(title).unwrap();
+            let ww = (w.max(1) * scale.max(1)) as c_int;
+            let hh = (h.max(1) * scale.max(1)) as c_int;
+            let mut flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI;
+            if hidden {
+                flags |= SDL_WINDOW_HIDDEN;
+            } else {
+                flags |= SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+            }
+            let window = SDL_CreateWindow(title_c.as_ptr(), -1, -1, ww, hh, flags);
+            if window.is_null() {
+                let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
+                return Err(format!("SDL_CreateWindow(GL) failed: {err}"));
+            }
+            let gl_context = SDL_GL_CreateContext(window);
+            if gl_context.is_null() {
+                let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
+                SDL_DestroyWindow(window);
+                return Err(format!("SDL_GL_CreateContext failed: {err}"));
+            }
+            SDL_GL_MakeCurrent(window, gl_context);
+            // The host paces frames itself (fixed 60 Hz sim / render fps cap).
+            SDL_GL_SetSwapInterval(0);
+            let mut ctrl: *mut SdlGameController = std::ptr::null_mut();
+            let n = SDL_NumJoysticks();
+            for i in 0..n {
+                if SDL_IsGameController(i) != 0 {
+                    ctrl = SDL_GameControllerOpen(i);
+                    if !ctrl.is_null() {
+                        break;
+                    }
+                }
+            }
+            Ok(Self {
+                window,
+                renderer: std::ptr::null_mut(),
+                texture: std::ptr::null_mut(),
+                gl_context,
+                w,
+                h,
+                tex_w: 0,
+                tex_h: 0,
+                aspect_w: w.max(1),
+                aspect_h: h.max(1),
+                window_scale: scale.max(1),
+                headless: hidden,
+                ctrl,
+            })
+        }
+    }
+
+    pub fn has_gl(&self) -> bool {
+        !self.gl_context.is_null() && !self.window.is_null()
+    }
+
+    /// Resolve a GL function pointer through SDL (the GL context must be current).
+    pub fn gl_proc_address(name: &str) -> *const c_void {
+        let Ok(c) = CString::new(name) else {
+            return std::ptr::null();
+        };
+        unsafe { SDL_GL_GetProcAddress(c.as_ptr()) as *const c_void }
+    }
+
+    pub fn drawable_size(&self) -> (i32, i32) {
+        if self.window.is_null() {
+            return (0, 0);
+        }
+        let (mut w, mut h) = (0, 0);
+        unsafe {
+            if !self.gl_context.is_null() {
+                SDL_GL_GetDrawableSize(self.window, &mut w, &mut h);
+            }
+            if w <= 0 || h <= 0 {
+                SDL_GetWindowSize(self.window, &mut w, &mut h);
+            }
+        }
+        (w, h)
+    }
+
+    pub fn gl_swap_window(&self) {
+        if !self.window.is_null() && !self.gl_context.is_null() {
+            unsafe { SDL_GL_SwapWindow(self.window) };
+        }
+    }
+
+    pub fn gl_make_current(&self) {
+        if !self.window.is_null() && !self.gl_context.is_null() {
+            unsafe { SDL_GL_MakeCurrent(self.window, self.gl_context) };
         }
     }
 
@@ -702,6 +823,10 @@ impl Drop for Sdl {
             }
             if !self.renderer.is_null() {
                 SDL_DestroyRenderer(self.renderer);
+            }
+            if !self.gl_context.is_null() {
+                SDL_GL_DeleteContext(self.gl_context);
+                self.gl_context = std::ptr::null_mut();
             }
             if !self.window.is_null() {
                 SDL_DestroyWindow(self.window);

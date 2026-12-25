@@ -99,11 +99,11 @@ Window and display options:
 
 - **F2 in-game PC settings menu**: a host-rendered overlay (pauses the game
   while open) with three pages:
-  - **VIDEO**: resolution (1x 320x240 .. 4x 1280x960; widescreen adds 106
-    native columns, e.g. 2x = 852x480), texture filter, geometry correction
-    (subpixel vertices + perspective-correct affine-texture fix), true
-    widescreen 16:9 (426x240 native framebuffer, wider horizontal FOV and
-    centred 320x240 UI - not a stretched 4:3 image), window scale
+  - **VIDEO**: **renderer** (PC GPU = default modern OpenGL renderer;
+    PS1 = faithful 320x240 software rasterizer), resolution (PS1 renderer
+    only: 1x 320x240 .. 4x 1280x960; widescreen adds 106 native columns),
+    texture filter, geometry correction (PS1 renderer; PC GPU is always
+    geometry-corrected), true widescreen 16:9 (PS1 renderer), window scale
     (Auto/1x..6x), fullscreen, and **frame rate** (render rate cap: 60 = PS1
     speed; 90/120/144/240 or UNLIMITED). Simulation always runs on a fixed
     60 Hz tick clock; higher rates render interpolated frames between ticks,
@@ -121,25 +121,29 @@ Window and display options:
 - The window auto-fits at an integer scale by default; `--scale N` (1..16, or
   `auto`) and `--fullscreen`/`--windowed` are launch options. F11-style
   display settings also live in the in-game OPTIONS tree (the PS1 UI).
-- **PC-enhanced rendering**: `--res N` (1..=4) selects internal rendering
-  resolution (default 2 = 640x480; 4 = 1280x960). Geometry correction
-  (floating-point GTE quad vertex positions + depth, standard homogeneous
-  perspective-correct texture interpolation and the PS1 affine-warp fix, on
-  by default; `--no-geometry-correction` disables it) drives the enhanced
-  rasterizer; quads are matched as whole float vertex groups so large walls
-  with GTE-saturated corners and software-projected clipped/near faces stay
-  perspective-correct, while pure 2D UI/text keeps PS1 native-pixel sampling.
-  The enhanced rasterizer is scanline-specialized and multithreaded over row
-  chunks; SDL2's accelerated renderer uploads and presents the finished
-  framebuffer through the GPU (PS1 command rasterization itself is
-  CPU-side). 1280x960/960p holds 60 Hz on a multi-core CPU.
-  `--texture-filter` enables bilinear enhanced texture sampling.
-  `--widescreen` renders a true 426x240 16:9 framebuffer with wider
-  horizontal FOV and centred 320x240 UI. `--fps N` caps the render rate
-  (60 = PS1 speed default; 90/120/144/240 or 0/unlimited render extra
-  interpolated frames while the 60 Hz simulation stays fixed).
-  `--native-res` selects the exact 320x240 affine PS1 path
-  (`--res 1 --no-geometry-correction --no-texture-filter`).
+- **PC GPU renderer (default)**: `--renderer pc` (also `--pc-renderer`) draws
+  the game through OpenGL 3.3 in a framebuffer that follows the window's
+  drawable size, so a 5120x1440 window renders at 5120x1440 (not a fixed 320x240
+  or 1280x960 buffer). The native 240-line width is derived from the window
+  aspect (853 native pixels at 32:9) with a matching wider horizontal FOV and
+  centred 320x240 UI, so resizing/ultrawide works edge-to-edge. Primitives are
+  recorded from the shared game's GPU calls as floating-point vertices with
+  homogeneous camera depth (PGXP quad groups for projected faces), and the
+  fragment shader decodes the PS1 VRAM texture pages + CLUTs into modern
+  perspective-correct GPU triangles; `--texture-filter` enables bilinear
+  filtering (nearest/crisp by default, matching Minecraft's default look).
+- **PS1 renderer option**: `--renderer ps1` (also `--ps1-renderer` or
+  `--native-res`) uses the faithful PS1 software rasterizer at 320x240 with
+  affine textures; `--res N` (1..=4), `--geometry-correction`,
+  `--no-geometry-correction` and `--texture-filter` can re-enable the
+  enhanced software resolution/geometry-corrected path. `--widescreen` adds a
+  true 426x240 16:9 framebuffer with wider FOV and centred UI.
+- **Headless captures**: PC-renderer `--shot` still renders through the GL
+  path into an off-screen framebuffer at native size × `--res` (640x480
+  default), then reads back to PPM; if OpenGL is unavailable it falls back to
+  the PS1 software renderer. `--fps N` caps the render rate (60 = PS1 speed
+  default; 90/120/144/240 or 0/unlimited render extra interpolated frames
+  while the 60 Hz simulation stays fixed).
 - **Mouse UI**: in menus/inventory the software cursor hovers slots and rows;
   left click acts as Cross (take/place/swap, activate), right click acts as
   Square in slot grids or Circle/Back in option/craft/cheat/controls menus,
@@ -308,9 +312,10 @@ possible too.
 ```
 voxide-pc [--card PATH] [play]
 voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
+          [--renderer pc|ps1] [--texture-filter] [--fps N] [--widescreen]
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
           [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
-          [--mouse-sensitivity PCT]
+          [--mouse-sensitivity PCT] [--res N]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image

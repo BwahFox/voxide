@@ -18,17 +18,16 @@ console cannot share with a desktop computer:
   from the repository's cooked assets (root files, `WORLD.PAK` SFX chunk,
   `MUSIC<n>.XA`, `INTRO.XA`, `DEMO<n>.VXD`, `LAYOUT<n>.DAT`). The built-in
   soundtrack and jukebox work through the host audio path.
-- Presentation is a native window (or headless PPM capture) showing the PS1
-  GPU's VRAM output. PC-exclusive enhancements render the PS1 command stream
-  at a higher internal resolution (default 2x = 640x480; `--res 1..4` up to
-  1280x960), with optional PGXP-style geometry correction (subpixel vertices
-  from a high-precision GTE projection side channel + perspective-correct
-  affine-texture fix) and bilinear texture filtering (`--texture-filter`).
-  Widescreen is a real 426x240 16:9 framebuffer with wider horizontal FOV and
-  centred 320x240 UI, not a stretched 4:3 image. The faithful 320x240
-  affine/integer PS1 path remains selectable (`--native-res` or
-  `--res 1 --no-geometry-correction --no-texture-filter`). Integer window
-  scaling/fullscreen and 4:3 pillarboxing are host window features.
+- Presentation is a native window (or headless PPM capture). The default PC
+  renderer draws the shared game's primitives through OpenGL 3.3 at the
+  window drawable resolution: resizing to 5120x1440 renders at 5120x1440,
+  the native 240-line width follows the window aspect (853 at 32:9) with a
+  matching wider FOV and centred 320x240 UI, and vertices/textures use modern
+  GPU perspective-correct interpolation from floating-point PGXP positions +
+  camera depth (optional bilinear `--texture-filter`). The PS1 graphics option
+  remains selectable (`--renderer ps1` / `--native-res`): a faithful 320x240
+  affine PS1 software framebuffer (with optional `--res 1..4` enhanced
+  software scaling/geometry correction; 16:9 via `--widescreen`).
 - PS1 pad input is mapped to PC keyboard/mouse and SDL gamepads; the game
   itself only sees `psx_pad::PadState` as on a console except for PC-only
   extensions: uncapped direct mouse look for live play (the PS1 stick path is
@@ -129,43 +128,37 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   projections for `voxide-pgxp` while keeping the bit-exact software GTE.
 - **`voxide-agent`** — `no_std` snapshot types shared by the game and the host
   agent server.
+- **PC GPU renderer** — `voxide-ps1-gpu::pc` records primitives/state and
+  `voxide-host` (`gl_gpu.rs`, via SDL2 OpenGL 3.3 + glow) renders them at the
+  window drawable resolution; PS1 VRAM is uploaded as a 1024x512 R16UI texture
+  and sampled by the fragment shader for 4bpp/8bpp CLUT and 15bpp pages.
 - **`voxide-native`** — CLI parsing and entry point used by both
   `voxide-native` and `voxide-pc`.
 
 ### PC-exclusive enhancements
 
-- **Increased resolution**: default internal scale 2 (640x480), `--res N`
-  (1..=4, up to 1280x960). The enhanced path rasterizes the same GP0 commands
-  into a scaled 15-bit mirror of the VRAM screen region while VRAM remains the
-  native 1 MiB texture store. Fills/uploads/VRAM copies are mirrored so
-  loading frames and clears stay coherent. `--texture-filter` enables bilinear
-  enhanced texture sampling.
-- **Geometry correction**: default on, `--no-geometry-correction` disables.
-  The host GTE wrapper records a floating-point screen position + camera
-  depth for every RTPS/RTPT alongside the exact integer SXY, and groups each
-  RTPT+RTPS corner batch as a complete quad. The enhanced rasterizer matches
-  quads collectively (tolerating the game's 3 px T-junction seal, without
-  ambiguous single-vertex SXY collisions), renders triangles from those true
-  float positions instead of the PS1's fixed-point screen registers, and
-  interpolates texture UVs perspective-correctly using homogeneous 1/z depth
-  (the standard modern GPU/Minecraft perspective model; the PS1 affine warp
-  fix is part of this geometry-correction path). Software-projected
-  clipped/near-block/hand vertices publish float positions + depth too, so
-  angled walls and close faces stay perspective-correct. Pure 2D HUD/menu/
-  logo quads stay screen-space. The enhanced rasterizer is a CPU scanline
-  fast path (incremental edge/UV/tint interpolation, precomputed tint dither
-  LUTs, specialized 4bpp sampling) parallelised over horizontal row chunks
-  with a persistent worker pool; SDL2's accelerated renderer uploads and
-  presents the completed framebuffer through the GPU. 1280x960/960p and
-  widescreen 4x stay at the 60 Hz cap on multi-core CPUs. `--native-res`
-  selects the exact PS1 path.
+- **PC GPU renderer (default, `--renderer pc`)**: records every draw primitive
+  as float vertices + homogeneous depth and renders via OpenGL at the window
+  drawable size (no fixed 1280x960 cap; 5120x1440 renders at 5120x1440). The
+  shader decodes the 1 MiB PS1 VRAM texture pages and CLUTs directly, giving
+  perspective-correct modern GPU texturing with optional bilinear filtering;
+  2D HUD/menu/logo quads remain screen-space. Dynamic native width/FOV gives
+  true ultrawide support with a centred 320x240 UI.
+- **PS1 renderer option (`--renderer ps1` / `--native-res`)**: faithful
+  320x240 software PS1 rasterizer. Its optional `--res N` (1..=4, up to
+  1280x960), `--geometry-correction`/`--no-geometry-correction` and
+  `--texture-filter` re-enable the enhanced software path: PGXP float vertex
+  quads + homogeneous perspective UVs (the same geometry-correction model),
+  CPU scanline fast path parallelised over row chunks, and true 426x240
+  16:9 widescreen via `--widescreen`.
 - **Mouse UI**: in menus/inventory a software cursor (captured in headless
   screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
   click acts as Square in slot grids or Circle/Back in option menus, wheel
   pages lists/tabs. `--no-mouse-ui` disables it.
 - **F2 PC settings overlay**: host-rendered menu pausing the game while open,
-  with VIDEO (internal resolution, texture filter, geometry correction,
-  true widescreen 16:9, window scale, fullscreen, render frame-rate cap),
+  with VIDEO (renderer PC GPU / PS1, internal resolution for PS1, texture
+  filter, geometry correction for PS1, true widescreen 16:9, window scale,
+  fullscreen, render frame-rate cap),
   CONTROLS (mouse sensitivity, mouse UI, flick look, reset bindings) and KEYS
   (rebind 20 actions). Settings persist in
   `$VOXIDE_CONFIG` / `$XDG_CONFIG_HOME/voxide-pc/settings.conf`. CLI flags
@@ -227,9 +220,11 @@ addressing layer.
 ### Presentation and audio
 
 - The game still builds PS1 ordering tables and sends them through the same
-  `psx_gpu`/`psx_rt::present` calls as on console; the host DMA walker pushes
-  the exact packet words into the PS1 GPU rasterizer. Visual output is the
-  console GPU software path rather than a separate PC renderer.
+  `psx_gpu`/`psx_rt::present` calls as on console; the host DMA walker decodes
+  the exact packet words. In PC mode `voxide-ps1-gpu` records float primitives
+  instead of rasterizing them and `voxide-host::gl_gpu` draws them with
+  OpenGL at the window drawable resolution; in PS1 mode the vendored PS1
+  software rasterizer produces the faithful 320x240 framebuffer.
 - SPU ADPCM samples are decoded from the host SPU RAM when a voice is keyed on
   and played through SDL2_mixer with the PS1 voice pitch/volume. XA music
   channels are decoded from `assets/music/MUSIC<n>.XA` / `assets/intro/INTRO.XA`
@@ -242,7 +237,7 @@ addressing layer.
 
 | PS1 hardware / SDK | Host implementation |
 | --- | --- |
-| GPU GP0/GP1/VRAM | `voxide-ps1-gpu` PS1 GPU rasterizer + optional enhanced scaled/perspective rasterizer; 320x240 or 2x..4x RGBA to SDL texture/PPM |
+| GPU GP0/GP1/VRAM | `voxide-ps1-gpu` command decoder + PC command recorder and PS1 software rasterizer; `voxide-host` OpenGL 3.3 renderer at window drawable size (PC mode) or 320x240/2x..4x software framebuffer (PS1 mode) to GL window/PPM |
 | GPU DMA linked lists | `psx-io` linked-list walker over low-address OT/packet chains |
 | SPU registers/RAM/ADPCM | `psx-io::host_spu` register file + RAM + ADPCM decode; SDL2_mixer |
 | CD-ROM / ISO / XA | virtual disc of repo assets + synthesized WORLD.PAK; timeline XA player + decoded WAV music |
@@ -263,7 +258,7 @@ addressing layer.
 | Terrain/worldgen/edits | shared | shared | `game/src/world.rs`, `edits.rs` | identical code path |
 | Player/inventory/tools/UI | shared | shared | `game/src/main.rs`, `inv.rs`, `layout.rs` | identical code path + `LAYOUT<n>.DAT` |
 | Mobs/AI/combat/vehicles | shared | shared | `game/src/mob.rs`, `vehicle.rs` | identical code path |
-| Rendering | PS1 GPU commands | PS1 GPU commands rasterized on host | `voxide-ps1-gpu` | GPU state/texture/OT path, not a separate renderer |
+| Rendering | PS1 GPU commands | PC GPU renderer (default, window-res OpenGL) or PS1 software rasterizer | `voxide-ps1-gpu::pc`, `voxide-host::gl_gpu`, `voxide-ps1-gpu` | shared game/shader code + save/demo compat; PS1 graphics an option |
 | Audio/music/jukebox | SPU + CD-XA | decoded ADPCM voices + decoded XA WAVs | `psx-io::host_spu`, `voxide-host::xa` | no audio-CD drive |
 | Boot intro | Purring Cat | Purring Cat (same PS1 code/assets) | `game/src/intro.rs`, `assets/intro` | `--skip-intro` host option |
 | Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start for tests |

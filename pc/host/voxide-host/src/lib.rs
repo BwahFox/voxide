@@ -10,6 +10,7 @@
 #[path = "../../../src/sdl.rs"]
 pub mod sdl;
 mod agent;
+mod gl_gpu;
 mod pc_menu;
 pub mod xa;
 
@@ -108,6 +109,16 @@ pub const DEFAULT_BINDINGS: [i32; KEY_ACTIONS] = [
     sdl::SC_X,
 ];
 
+/// PC-exclusive renderer selection. `Pc` is the modern OpenGL renderer
+/// (window-resolution framebuffer, perspective-correct textured triangles);
+/// `Ps1` is the faithful PS1 software rasterizer (with the optional enhanced
+/// resolution/geometry-correction paths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderMode {
+    Pc,
+    Ps1,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub headless: bool,
@@ -124,8 +135,10 @@ pub struct Config {
     pub res_scale: u8,
     /// PGXP-style subpixel geometry + perspective-correct texturing.
     pub geometry_correction: bool,
-    /// Bilinear texture filtering in the enhanced renderer.
+    /// Bilinear texture filtering in the enhanced/PC renderer.
     pub texture_filter: bool,
+    /// Which renderer to use (PC modern GPU vs PS1 software).
+    pub render_mode: RenderMode,
     /// True widescreen: 426x240 framebuffer, wider FOV, centred 320x240 UI.
     pub widescreen: bool,
     /// Render frame-rate cap in Hz (`60` = PS1 speed; `0` = unlimited).
@@ -164,6 +177,7 @@ impl Default for Config {
             res_scale: 2,
             geometry_correction: true,
             texture_filter: false,
+            render_mode: RenderMode::Pc,
             widescreen: false,
             fps_limit: 60,
             mouse_ui: true,
@@ -252,6 +266,11 @@ pub fn load_saved_settings(cfg: &mut Config) {
                     cfg.texture_filter = b;
                 }
             }
+            "renderer" => match v.to_ascii_lowercase().as_str() {
+                "pc" | "gpu" | "gl" | "modern" => cfg.render_mode = RenderMode::Pc,
+                "ps1" | "psx" | "software" | "native" => cfg.render_mode = RenderMode::Ps1,
+                _ => {}
+            },
             "geometry_correction" => {
                 if let Some(b) = parse_bool_text(v) {
                     cfg.geometry_correction = b;
@@ -319,6 +338,13 @@ fn save_settings(cfg: &Config) {
     out.push_str("# VoXide Deluxe PC settings (F2 in-game)\n");
     out.push_str(&format!("res_scale={}\n", cfg.res_scale.clamp(1, 4)));
     out.push_str(&format!("texture_filter={}\n", cfg.texture_filter as u8));
+    out.push_str(&format!(
+        "renderer={}\n",
+        match cfg.render_mode {
+            RenderMode::Pc => "pc",
+            RenderMode::Ps1 => "ps1",
+        }
+    ));
     out.push_str(&format!(
         "geometry_correction={}\n",
         cfg.geometry_correction as u8
@@ -625,6 +651,11 @@ struct Host {
     cfg: Config,
     start: Instant,
     sdl: Option<Sdl>,
+    /// Hidden GL window/context used for headless PC-renderer captures.
+    hidden_sdl: Option<Sdl>,
+    /// Modern PC GPU renderer (GL context lives in `sdl` / `hidden_sdl`).
+    pc_gl: Option<crate::gl_gpu::PcGl>,
+    last_display_y: u16,
     keys: [bool; 512],
     mouse_buttons: u8,
     mouse_dx: f64,
@@ -783,7 +814,7 @@ fn parse_tape(path: &Path) -> (Vec<TapePoint>, Vec<MousePoint>) {
     (out, mouse)
 }
 
-pub fn init(cfg: Config) {
+pub fn init(mut cfg: Config) {
     let assets = cfg.assets_dir.clone().or_else(find_assets_dir);
     let disc = build_disc(assets.as_deref());
     let card = CardState::open(cfg.card_path.clone());
@@ -792,31 +823,77 @@ pub fn init(cfg: Config) {
         .as_deref()
         .map(parse_tape)
         .unwrap_or_default();
-    let sdl = if cfg.headless {
-        None
-    } else {
-        let scale = Sdl::scale_value(cfg.scale.unwrap_or(3), 320, 240);
-        if cfg.res_scale > 1 || cfg.widescreen {
-            Sdl::set_scale_quality(1);
-        }
-        match Sdl::new_scaled("VoXide Deluxe - PC Port", 320, 240, false, scale) {
-            Ok(mut s) => {
-                if cfg.widescreen {
-                    s.set_display_aspect(16, 9);
+    let scale = Sdl::scale_value(cfg.scale.unwrap_or(3), 320, 240);
+    let mut sdl: Option<Sdl> = None;
+    let mut hidden_sdl: Option<Sdl> = None;
+    let mut pc_gl: Option<crate::gl_gpu::PcGl> = None;
+    if !cfg.headless {
+        let mut made_gl = false;
+        match Sdl::new_gl("VoXide Deluxe - PC Port", 320, 240, scale, false) {
+            Ok(mut s) => match crate::gl_gpu::PcGl::new() {
+                Ok(gl) => {
+                    if cfg.render_mode == RenderMode::Ps1 && cfg.widescreen {
+                        s.set_display_aspect(16, 9);
+                    }
+                    if cfg.fullscreen {
+                        s.set_fullscreen(true);
+                    }
+                    s.set_relative_mouse(true);
+                    s.show_cursor(false);
+                    pc_gl = Some(gl);
+                    sdl = Some(s);
+                    made_gl = true;
                 }
-                if cfg.fullscreen {
-                    s.set_fullscreen(true);
+                Err(e) => {
+                    eprintln!("voxide-host: GL renderer init failed ({e}); using SDL renderer");
                 }
-                s.set_relative_mouse(true);
-                s.show_cursor(false);
-                Some(s)
-            }
+            },
             Err(e) => {
-                eprintln!("voxide-host: window init failed ({e}); running headless");
-                None
+                eprintln!("voxide-host: GL window init failed ({e}); using SDL renderer");
             }
         }
-    };
+        if !made_gl {
+            // Without an OpenGL context the PC renderer cannot run.
+            cfg.render_mode = RenderMode::Ps1;
+            if cfg.res_scale > 1 || cfg.widescreen {
+                Sdl::set_scale_quality(1);
+            }
+            let (aw, ah) = if cfg.widescreen { (16, 9) } else { (4, 3) };
+            match Sdl::new_scaled("VoXide Deluxe - PC Port", 320, 240, false, scale) {
+                Ok(mut s) => {
+                    if cfg.widescreen {
+                        s.set_display_aspect(aw, ah);
+                    }
+                    if cfg.fullscreen {
+                        s.set_fullscreen(true);
+                    }
+                    s.set_relative_mouse(true);
+                    s.show_cursor(false);
+                    sdl = Some(s);
+                }
+                Err(e) => {
+                    eprintln!("voxide-host: window init failed ({e}); running headless");
+                }
+            }
+        }
+    } else if cfg.render_mode == RenderMode::Pc {
+        match Sdl::new_gl("VoXide Deluxe - PC Port", 320, 240, 1, true) {
+            Ok(s) => match crate::gl_gpu::PcGl::new() {
+                Ok(gl) => {
+                    hidden_sdl = Some(s);
+                    pc_gl = Some(gl);
+                }
+                Err(e) => {
+                    eprintln!("voxide-host: headless GL init failed ({e}); using PS1 renderer");
+                    cfg.render_mode = RenderMode::Ps1;
+                }
+            },
+            Err(e) => {
+                eprintln!("voxide-host: headless GL window failed ({e}); using PS1 renderer");
+                cfg.render_mode = RenderMode::Ps1;
+            }
+        }
+    }
     let mixer = if cfg.headless { None } else { Some(sdl::Mixer::new()) };
     let audio_dir = std::env::temp_dir().join(format!("voxide-pc-audio-{}", std::process::id()));
     let _ = fs::create_dir_all(&audio_dir);
@@ -837,6 +914,9 @@ pub fn init(cfg: Config) {
         cfg,
         start: Instant::now(),
         sdl,
+        hidden_sdl,
+        pc_gl,
+        last_display_y: 0,
         keys: [false; 512],
         mouse_buttons: 0,
         mouse_dx: 0.0,
@@ -916,13 +996,73 @@ pub fn enhance_config() -> (u32, bool, bool, bool) {
     }
 }
 
-/// Logical game framebuffer width in native pixels: 320 (4:3) or 426 (16:9).
-pub fn game_width() -> u16 {
+/// True when the modern PC OpenGL renderer is active and usable.
+pub fn pc_renderer() -> bool {
     let h = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() };
     match h {
-        Some(h) if h.cfg.widescreen => 426,
-        _ => 320,
+        Some(h) => h.cfg.render_mode == RenderMode::Pc && h.pc_gl.is_some(),
+        None => false,
     }
+}
+
+/// Output framebuffer size for the PC renderer. Interactive: the window's
+/// drawable size (so resizing the window resizes the framebuffer). Headless:
+/// native size * resolution multiplier for deterministic captures.
+fn pc_output_size(h: &Host) -> (usize, usize) {
+    if let Some(sdl) = h.sdl.as_ref() {
+        let (w, hh) = sdl.drawable_size();
+        if w > 0 && hh > 0 {
+            return (w as usize, hh as usize);
+        }
+    }
+    let s = h.cfg.res_scale.clamp(1, 4) as usize;
+    let nw = if h.cfg.widescreen { 426 } else { 320 };
+    (nw * s, 240 * s)
+}
+
+/// Display aspect ratio currently used for presentation and mouse mapping.
+fn active_aspect(h: &Host) -> (usize, usize) {
+    if h.cfg.render_mode == RenderMode::Pc {
+        (game_width() as usize, 240)
+    } else if h.cfg.widescreen {
+        (16, 9)
+    } else {
+        (4, 3)
+    }
+}
+
+/// Native 240-line framebuffer width matching an output drawable aspect.
+/// Clamped to PS1 command/coordinate limits (320..1023).
+fn pc_native_width(ow: u64, oh: u64) -> u16 {
+    if ow == 0 || oh == 0 {
+        return 320;
+    }
+    ((ow * 240) / oh).clamp(320, 1023) as u16
+}
+
+/// Logical game framebuffer width in native pixels. PS1/4:3 mode uses 320,
+/// PS1 widescreen uses 426; PC mode derives it from the window aspect so the
+/// game renders edge-to-edge at any window size (e.g. 32:9 -> 853x240).
+pub fn game_width() -> u16 {
+    let h = unsafe { (*std::ptr::addr_of!(HOST)).as_ref() };
+    let Some(h) = h else {
+        return 320;
+    };
+    if h.cfg.render_mode == RenderMode::Pc {
+        if h.sdl.is_some() {
+            let (ow, oh) = pc_output_size(h);
+            if ow > 0 && oh > 0 {
+                return pc_native_width(ow as u64, oh as u64);
+            }
+        }
+        return if h.cfg.widescreen { 426 } else { 320 };
+    }
+    if h.cfg.widescreen { 426 } else { 320 }
+}
+
+/// Horizontal offset that centres the 320px logical UI in the active frame.
+fn ui_offset_x() -> f32 {
+    (f32::from(game_width()) - 320.0) * 0.5
 }
 
 fn host_clock_rate(h: &Host) -> f64 {
@@ -1039,8 +1179,43 @@ pub fn wait_next_vblank() {
     build_pad();
 }
 
+/// Present a software-rendered ARGB frame through the GL window when
+/// available (or the SDL renderer fallback), with aspect-correct scaling.
+fn present_argb_to_sdl(h: &mut Host, argb: &[u32], w: usize, hh: usize) {
+    let drawable = h.sdl.as_ref().and_then(|s| {
+        if s.has_gl() {
+            let (ow, oh) = s.drawable_size();
+            (ow > 0 && oh > 0).then_some((ow as usize, oh as usize))
+        } else {
+            None
+        }
+    });
+    if let Some((ow, oh)) = drawable {
+        let (aw, ah) = active_aspect(h);
+        let linear = h.cfg.render_mode == RenderMode::Pc
+            || h.cfg.res_scale > 1
+            || h.cfg.widescreen;
+        if let (Some(gl), Some(sdl)) = (h.pc_gl.as_mut(), h.sdl.as_ref()) {
+            gl.present_argb(argb, w, hh, aw, ah, ow, oh, linear);
+            sdl.gl_swap_window();
+            return;
+        }
+    }
+    if let Some(sdl) = h.sdl.as_mut() {
+        sdl.present_sized(argb, w, hh);
+    }
+}
+
 fn open_pc_menu(h: &mut Host) {
     h.pc_menu.open_menu();
+    if h.cfg.render_mode == RenderMode::Pc && h.sdl.is_some() && h.pc_gl.is_some() {
+        let dy = h.last_display_y;
+        if let Some((argb, w, hh)) = h.pc_gl.as_mut().and_then(|gl| gl.read_display_argb(dy)) {
+            h.last_frame = argb;
+            h.last_w = w;
+            h.last_h = hh;
+        }
+    }
     if let Some(sdl) = h.sdl.as_mut() {
         sdl.set_relative_mouse(false);
         sdl.show_cursor(false);
@@ -1058,14 +1233,9 @@ fn open_pc_menu(h: &mut Host) {
         let (mx, my) = sdl.mouse_state();
         h.menu_win_pos = Some((mx as f32, my as f32));
         let win = sdl.window_size();
-        let (aw, ah) = if h.cfg.widescreen {
-            (16usize, 9usize)
-        } else {
-            (4usize, 3usize)
-        };
         h.menu_mouse = h
             .menu_win_pos
-            .and_then(|(x, y)| map_window_to_menu(x, y, win, aw, ah));
+            .and_then(|(x, y)| map_window_to_menu(x, y, win));
     }
 }
 
@@ -1086,29 +1256,48 @@ fn close_pc_menu(h: &mut Host) {
     h.menu_left_clicks = 0;
     h.menu_right_clicks = 0;
     h.menu_wheel = 0;
-    let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
-    let want_w = if h.cfg.widescreen { 426 } else { 320 } * scale;
-    let want_h = 240 * scale;
-    if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 && (h.last_w != want_w || h.last_h != want_h) {
-        let fitted = fit_frame_to_size(&h.last_frame, h.last_w, h.last_h, want_w, want_h);
-        h.last_frame = fitted;
-        h.last_w = want_w;
-        h.last_h = want_h;
+    if h.cfg.render_mode == RenderMode::Ps1 {
+        let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+        let want_w = if h.cfg.widescreen { 426 } else { 320 } * scale;
+        let want_h = 240 * scale;
+        if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 && (h.last_w != want_w || h.last_h != want_h) {
+            let fitted = fit_frame_to_size(&h.last_frame, h.last_w, h.last_h, want_w, want_h);
+            h.last_frame = fitted;
+            h.last_w = want_w;
+            h.last_h = want_h;
+        }
     }
-    if let Some(sdl) = h.sdl.as_mut() {
+    if let Some(sdl) = h.sdl.as_ref() {
         sdl.set_relative_mouse(!h.ui_active);
         sdl.show_cursor(false);
-        if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 {
-            let frame = h.last_frame.clone();
-            sdl.present_sized(&frame, h.last_w, h.last_h);
-        }
+    }
+    if !h.last_frame.is_empty() && h.last_w > 0 && h.last_h > 0 {
+        let frame = h.last_frame.clone();
+        let (lw, lh) = (h.last_w, h.last_h);
+        present_argb_to_sdl(h, &frame, lw, lh);
     }
 }
 
 fn render_pc_menu(h: &mut Host) {
-    let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
-    let w = if h.cfg.widescreen { 426 } else { 320 } * scale;
-    let hh = 240 * scale;
+    let (w, hh) = if h.cfg.render_mode == RenderMode::Pc {
+        if let Some(sdl) = h.sdl.as_ref() {
+            let (ow, oh) = sdl.drawable_size();
+            if ow > 0 && oh > 0 {
+                (ow as usize, oh as usize)
+            } else {
+                let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+                (320 * scale, 240 * scale)
+            }
+        } else {
+            let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+            let nw = if h.cfg.widescreen { 426 } else { 320 };
+            (nw * scale, 240 * scale)
+        }
+    } else {
+        let scale = usize::from(h.cfg.res_scale.clamp(1, 4));
+        let nw = if h.cfg.widescreen { 426 } else { 320 };
+        (nw * scale, 240 * scale)
+    };
     let base = if h.last_frame.is_empty() || h.last_w == 0 || h.last_h == 0 {
         vec![0u32; w * hh]
     } else if h.last_w == w && h.last_h == hh {
@@ -1118,9 +1307,7 @@ fn render_pc_menu(h: &mut Host) {
     };
     let mut argb = base;
     pc_menu::draw_overlay(&mut argb, w, hh, &h.cfg, &h.pc_menu);
-    if let Some(sdl) = h.sdl.as_mut() {
-        sdl.present_sized(&argb, w, hh);
-    }
+    present_argb_to_sdl(h, &argb, w, hh);
 }
 
 /// Resample a frozen game frame to a new display size for the F2 overlay,
@@ -1172,7 +1359,12 @@ fn pc_menu_run() {
         };
         let old_display = {
             let h = host();
-            (h.cfg.widescreen, h.cfg.scale, h.cfg.fullscreen)
+            (
+                h.cfg.widescreen,
+                h.cfg.scale,
+                h.cfg.fullscreen,
+                h.cfg.render_mode,
+            )
         };
         let res = {
             let h = host();
@@ -1186,21 +1378,51 @@ fn pc_menu_run() {
                 h.mouse_dx = 0.0;
                 h.mouse_dy = 0.0;
             }
-            let new_display = (h.cfg.widescreen, h.cfg.scale, h.cfg.fullscreen);
+            if h.cfg.render_mode == RenderMode::Pc && h.pc_gl.is_none() {
+                h.cfg.render_mode = RenderMode::Ps1;
+            }
+            let new_display = (
+                h.cfg.widescreen,
+                h.cfg.scale,
+                h.cfg.fullscreen,
+                h.cfg.render_mode,
+            );
             if new_display != old_display {
                 Sdl::set_scale_quality(if h.cfg.res_scale > 1 || h.cfg.widescreen {
                     1
                 } else {
                     0
                 });
+                let mode_changed = new_display.3 != old_display.3;
+                let scale_changed = new_display.1 != old_display.1;
+                let fs_changed = new_display.2 != old_display.2;
+                let wide_changed = new_display.0 != old_display.0;
                 if let Some(sdl) = h.sdl.as_mut() {
-                    let (aw, ah) = if h.cfg.widescreen {
-                        (16, 9)
+                    if h.cfg.render_mode == RenderMode::Ps1 {
+                        let (aw, ah) = if h.cfg.widescreen {
+                            (16, 9)
+                        } else {
+                            (4, 3)
+                        };
+                        if wide_changed || mode_changed {
+                            sdl.set_display_aspect(aw, ah);
+                        }
+                        if scale_changed || fs_changed || mode_changed {
+                            sdl.apply_display(h.cfg.scale.unwrap_or(3), h.cfg.fullscreen);
+                        }
                     } else {
-                        (320, 240)
-                    };
-                    sdl.set_display_aspect(aw, ah);
-                    sdl.apply_display(h.cfg.scale.unwrap_or(3), h.cfg.fullscreen);
+                        if fs_changed || mode_changed {
+                            sdl.set_fullscreen(h.cfg.fullscreen);
+                        }
+                        if scale_changed && !h.cfg.fullscreen {
+                            sdl.apply_display(h.cfg.scale.unwrap_or(3), false);
+                        }
+                    }
+                }
+                if mode_changed {
+                    h.last_frame.clear();
+                    h.last_w = 0;
+                    h.last_h = 0;
                 }
             }
             save_settings(&h.cfg);
@@ -1459,34 +1681,42 @@ fn pump_events() {
         }
     }
     if h.ui_active && h.sdl.is_some() && !h.pc_menu.open {
-        let wide = h.cfg.widescreen;
         h.ui_pos = h
             .ui_win_pos
-            .and_then(|(x, y)| map_window_to_game(x, y, win_size, wide));
+            .and_then(|(x, y)| map_window_to_game(x, y, win_size));
     }
     if h.pc_menu.open {
-        let (aw, ah) = if h.cfg.widescreen {
-            (16usize, 9usize)
-        } else {
-            (4usize, 3usize)
-        };
         h.menu_mouse = h
             .menu_win_pos
-            .and_then(|(x, y)| map_window_to_menu(x, y, win_size, aw, ah));
+            .and_then(|(x, y)| map_window_to_menu(x, y, win_size));
     }
 }
 
-fn map_window_to_menu(
-    x: f32,
-    y: f32,
-    win: (i32, i32),
-    aw: usize,
-    ah: usize,
-) -> Option<(f32, f32)> {
+fn map_window_to_menu(x: f32, y: f32, win: (i32, i32)) -> Option<(f32, f32)> {
+    let h = host();
     let (ww, wh) = win;
     if ww <= 0 || wh <= 0 {
         return None;
     }
+    if h.cfg.render_mode == RenderMode::Pc {
+        // In PC mode the F2 menu buffer is the window drawable itself and
+        // draw_overlay uses an integer 320x240 UI scale centred in it.
+        let (dw, dh) = h
+            .sdl
+            .as_ref()
+            .map(|s| s.drawable_size())
+            .unwrap_or((ww, wh));
+        if dw <= 0 || dh <= 0 {
+            return None;
+        }
+        let px = x * dw as f32 / ww as f32;
+        let py = y * dh as f32 / wh as f32;
+        let sy = (dh / 240).max(1) as f32;
+        let ox = ((dw as f32 - 320.0 * sy) * 0.5).max(0.0);
+        let oy = ((dh as f32 - 240.0 * sy) * 0.5).max(0.0);
+        return Some(((px - ox) / sy, (py - oy) / sy));
+    }
+    let (aw, ah) = active_aspect(h);
     let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, aw, ah);
     if dw <= 0 || dh <= 0 {
         return None;
@@ -1494,18 +1724,19 @@ fn map_window_to_menu(
     if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
         return None;
     }
-    let gw = if aw * 9 == ah * 16 { 426.0 } else { 320.0 };
+    let gw = f32::from(game_width());
     let gx = (x - dx as f32) * gw / dw as f32;
     let gy = (y - dy as f32) * 240.0 / dh as f32;
     Some((gx - (gw - 320.0) / 2.0, gy))
 }
 
-fn map_window_to_game(x: f32, y: f32, win: (i32, i32), wide: bool) -> Option<(f32, f32)> {
+fn map_window_to_game(x: f32, y: f32, win: (i32, i32)) -> Option<(f32, f32)> {
+    let h = host();
     let (ww, wh) = win;
     if ww <= 0 || wh <= 0 {
         return None;
     }
-    let (aw, ah) = if wide { (16usize, 9usize) } else { (4usize, 3usize) };
+    let (aw, ah) = active_aspect(h);
     let (dx, dy, dw, dh) = sdl::fit_aspect_rect(ww, wh, aw, ah);
     if dw <= 0 || dh <= 0 {
         return None;
@@ -1513,7 +1744,7 @@ fn map_window_to_game(x: f32, y: f32, win: (i32, i32), wide: bool) -> Option<(f3
     if x < dx as f32 || x >= (dx + dw) as f32 || y < dy as f32 || y >= (dy + dh) as f32 {
         return None;
     }
-    let gw = if wide { 426.0 } else { 320.0 };
+    let gw = f32::from(game_width());
     Some((
         (x - dx as f32) * gw / dw as f32,
         (y - dy as f32) * 240.0 / dh as f32,
@@ -1584,10 +1815,9 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
                 let (mx, my) = sdl.mouse_state();
                 h.ui_win_pos = Some((mx as f32, my as f32));
                 let win = sdl.window_size();
-                let wide = h.cfg.widescreen;
                 h.ui_pos = h
                     .ui_win_pos
-                    .and_then(|(x, y)| map_window_to_game(x, y, win, wide));
+                    .and_then(|(x, y)| map_window_to_game(x, y, win));
             }
         } else {
             h.ui_pos = None;
@@ -1619,7 +1849,7 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
             }
         }
         if let Some((x, y)) = cur_pos {
-            let off = if h.cfg.widescreen { 53.0 } else { 0.0 };
+            let off = ui_offset_x();
             h.ui_pos = Some((x as f32 + off, y as f32));
         }
         let pressed = cur_buttons & !h.ui_virtual_buttons;
@@ -1635,7 +1865,7 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
     }
     if h.sdl.is_none() {
         if let Some((x, y)) = h.agent_mouse_pos {
-            let off = if h.cfg.widescreen { 53.0 } else { 0.0 };
+            let off = ui_offset_x();
             h.ui_pos = Some((x as f32 + off, y as f32));
         }
         let clicks_l = core::mem::take(&mut h.agent_mouse_clicks_left);
@@ -1645,8 +1875,7 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
         let wheel = core::mem::take(&mut h.agent_mouse_wheel);
         h.ui_wheel += wheel;
     }
-    let wide = h.cfg.widescreen;
-    let max_x = if wide { 425.0 } else { 319.0 };
+    let max_x = f32::from(game_width()) - 1.0;
     let pos = h.ui_pos.map(|(x, y)| {
         (
             x.round().clamp(0.0, max_x) as i16,
@@ -1968,8 +2197,8 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
     hst.last_w = w;
     hst.last_h = h;
     hst.present_count += 1;
-    if let Some(sdl) = hst.sdl.as_mut() {
-        sdl.present_sized(&argb, w, h);
+    if hst.sdl.is_some() {
+        present_argb_to_sdl(hst, &argb, w, h);
     }
     if let Some(path) = hst.cfg.shot.clone() {
         if !hst.shot_written && hst.present_count >= hst.cfg.frames.max(1) {
@@ -1983,6 +2212,79 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
     if hst.cfg.exit_after_frames
         && hst.cfg.shot.is_none()
         && hst.present_count >= hst.cfg.frames.max(1)
+    {
+        cleanup_and_exit(0);
+    }
+}
+
+/// Present a PC-renderer frame from the recorded GPU command primitives.
+/// Interactive runs render directly to the window-sized FBO and swap the GL
+/// window; headless captures read the FBO back into the normal screenshot path.
+pub fn present_pc_frame(draws: &[voxide_ps1_gpu::pc::PcDraw], vram: &[u16], display_y: u16) {
+    pump_events();
+    let h = host();
+    h.last_display_y = display_y;
+    let interactive = h.sdl.is_some();
+    let (out_w, out_h) = pc_output_size(h);
+    let native_w = game_width();
+    let cursor = if interactive && h.ui_active {
+        h.ui_pos.map(|(gx, gy)| (gx as f32, gy as f32))
+    } else {
+        None
+    };
+    let result = if let Some(gl) = h.pc_gl.as_mut() {
+        gl.render_frame(
+            draws,
+            vram,
+            out_w,
+            out_h,
+            native_w,
+            display_y,
+            cursor,
+            !interactive,
+        )
+    } else {
+        None
+    };
+    if interactive {
+        if let Some(sdl) = h.sdl.as_ref() {
+            sdl.gl_swap_window();
+        }
+        h.present_count += 1;
+        if h.cfg.exit_after_frames
+            && h.cfg.shot.is_none()
+            && h.present_count >= h.cfg.frames.max(1)
+        {
+            cleanup_and_exit(0);
+        }
+        return;
+    }
+    let Some((mut argb, w, hh)) = result else {
+        return;
+    };
+    if h.ui_active {
+        if let Some((gx, gy)) = h.ui_pos {
+            let gw = game_width() as f32;
+            let scale = (w as f32 / gw).round().max(1.0) as i32;
+            draw_ui_cursor_px(&mut argb, w, hh, gx * scale as f32, gy * scale as f32, scale);
+        }
+    }
+    h.last_frame = argb.clone();
+    h.last_w = w;
+    h.last_h = hh;
+    h.present_count += 1;
+    if let Some(path) = h.cfg.shot.clone() {
+        if !h.shot_written && h.present_count >= h.cfg.frames.max(1) {
+            let _ = write_ppm(&path, w, hh, &argb);
+            h.shot_written = true;
+            if h.cfg.exit_after_frames {
+                cleanup_and_exit(0);
+            }
+        }
+    }
+    if h.cfg.exit_after_frames
+        && h.cfg.shot.is_none()
+        && h.present_count >= h.cfg.frames.max(1)
     {
         cleanup_and_exit(0);
     }
@@ -2212,6 +2514,17 @@ pub fn set_music_audio_volume(pct: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_framebuffer_width_follows_window_aspect() {
+        assert_eq!(pc_native_width(5120, 1440), 853);
+        assert_eq!(pc_native_width(1920, 1080), 426);
+        assert_eq!(pc_native_width(1280, 720), 426);
+        assert_eq!(pc_native_width(1024, 768), 320);
+        assert_eq!(pc_native_width(800, 600), 320);
+        // Ultra-wide beyond 11-bit command coordinates clamps safely.
+        assert_eq!(pc_native_width(7680, 1080), 1023);
+    }
 
     #[test]
     fn mouse_look_is_linear_around_center_and_signed_right() {

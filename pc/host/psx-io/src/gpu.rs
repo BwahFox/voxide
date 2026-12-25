@@ -14,6 +14,7 @@ fn gpu() -> &'static mut voxide_ps1_gpu::Gpu {
         if slot.is_none() {
             let mut g = voxide_ps1_gpu::Gpu::new();
             let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+            g.set_pc_render(voxide_host::pc_renderer(), filter);
             g.set_enhanced(scale, geometry, filter, wide);
             *slot = Some(g);
         }
@@ -34,12 +35,24 @@ fn push_gp1(word: u32) {
 }
 
 fn present_now() {
+    if voxide_host::pc_renderer() {
+        let g = gpu();
+        let display_y = g.display_area().y;
+        voxide_host::present_pc_frame(g.pc_draws(), g.vram.words(), display_y);
+        g.pc_clear_draws();
+        let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+        g.set_pc_render(voxide_host::pc_renderer(), filter);
+        g.set_enhanced(scale, geometry, filter, wide);
+        voxide_pgxp::begin_frame();
+        return;
+    }
     let (rgba, w, h) = gpu().display_rgba8();
     voxide_host::present_frame(&rgba, w as usize, h as usize);
     // Apply any changed PC video settings after presenting this frame so the
     // currently drawn enhanced buffer is not cleared before it is shown; the
     // next frame's GPU commands use the new resolution/geometry/filter state.
     let (scale, geometry, filter, wide) = voxide_host::enhance_config();
+    gpu().set_pc_render(voxide_host::pc_renderer(), filter);
     gpu().set_enhanced(scale, geometry, filter, wide);
     // The GPU has consumed this frame's primitives; start a fresh PGXP
     // vertex cache for the next frame's projections.
@@ -51,7 +64,9 @@ fn present_now() {
 /// every frame; it only reallocates when the framebuffer size changes.
 pub fn sync_enhanced_config() {
     let (scale, geometry, filter, wide) = voxide_host::enhance_config();
-    gpu().set_enhanced(scale, geometry, filter, wide);
+    let g = gpu();
+    g.set_pc_render(voxide_host::pc_renderer(), filter);
+    g.set_enhanced(scale, geometry, filter, wide);
 }
 
 pub const LOADING_FRAME: (u16, u16, u16, u16) = (0, 0, 320, 240);

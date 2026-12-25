@@ -12,3 +12,5 @@ path = "src/lib.rs"
 
 [dependencies]
 voxide-agent = { path = "../voxide-agent" }
+voxide-ps1-gpu = { path = "../voxide-ps1-gpu" }
+glow = "0.16"

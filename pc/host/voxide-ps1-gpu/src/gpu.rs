@@ -335,6 +335,12 @@ pub struct Gpu {
     /// PC-exclusive enhanced rendering state (resolution scale, geometry
     /// correction, filtering). Inactive on the faithful PS1 path.
     enhanced: Enhanced,
+    /// PC-exclusive modern GPU renderer command recording. When enabled the
+    /// software PS1 rasterizer is skipped and primitives are recorded for the
+    /// host OpenGL/Vulkan-style rasterizer at window resolution.
+    pc_mode: bool,
+    pc_filter: bool,
+    pc_draws: Vec<crate::pc::PcDraw>,
 
     /// Active polyline receive state. `None` when no polyline is in
     /// flight; `Some(...)` between a polyline start packet and its
@@ -802,6 +808,9 @@ impl Gpu {
             tex_rect_flip_x: false,
             tex_rect_flip_y: false,
             enhanced: Enhanced::new(),
+            pc_mode: false,
+            pc_filter: false,
+            pc_draws: Vec::with_capacity(4096),
             polyline: None,
             polyline_cmd_log_index: None,
             wireframe_enabled: false,
@@ -875,6 +884,332 @@ impl Gpu {
         if self.dma_direction_seen_three {
             self.dma_direction_full_delay = true;
         }
+    }
+
+    /// Enable/disable the PC-exclusive modern GPU renderer and choose its
+    /// world texture filtering. When enabled, primitives are recorded for the
+    /// host GPU instead of being rasterized by the software PS1 GPU.
+    pub fn set_pc_render(&mut self, enabled: bool, filter: bool) {
+        self.pc_mode = enabled;
+        self.pc_filter = filter;
+        if enabled {
+            self.enhanced.configure(1, false, false, false);
+        }
+    }
+
+    #[inline]
+    pub fn pc_mode_enabled(&self) -> bool {
+        self.pc_mode
+    }
+
+    pub fn pc_draws(&self) -> &[crate::pc::PcDraw] {
+        &self.pc_draws
+    }
+
+    pub fn pc_clear_draws(&mut self) {
+        self.pc_draws.clear();
+    }
+
+    #[inline]
+    fn pc_target(&self) -> u8 {
+        if self.draw_offset_y >= 120 { 1 } else { 0 }
+    }
+
+    #[inline]
+    fn pc_clip(&self) -> [i16; 4] {
+        [
+            (self.draw_area_left as i32 - self.draw_offset_x).clamp(-2048, 2047) as i16,
+            (self.draw_area_top as i32 - self.draw_offset_y).clamp(-2048, 2047) as i16,
+            (self.draw_area_right as i32 - self.draw_offset_x).clamp(-2048, 2047) as i16,
+            (self.draw_area_bottom as i32 - self.draw_offset_y).clamp(-2048, 2047) as i16,
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pc_make_state(
+        &self,
+        tex: bool,
+        clut: (u16, u16),
+        raw: bool,
+        semi: bool,
+        blend: BlendMode,
+        filter: bool,
+        clip: [i16; 4],
+        target: u8,
+    ) -> crate::pc::PcState {
+        crate::pc::PcState {
+            tex,
+            depth: self.tex_depth,
+            page_x: self.tex_page_x as i16,
+            page_y: self.tex_page_y as i16,
+            clut_x: clut.0 as i16,
+            clut_y: clut.1 as i16,
+            mask_x: self.tex_window_mask_x as i16,
+            mask_y: self.tex_window_mask_y as i16,
+            off_x: self.tex_window_offset_x as i16,
+            off_y: self.tex_window_offset_y as i16,
+            raw,
+            semi,
+            blend: crate::pc::blend_bits(blend),
+            filter,
+            clip,
+            target,
+        }
+    }
+
+    #[inline]
+    fn pc_vertex(x: f32, y: f32, u: f32, v: f32, color: (f32, f32, f32), w: f32) -> crate::pc::PcVertex {
+        crate::pc::PcVertex {
+            x,
+            y,
+            u,
+            v,
+            r: color.0,
+            g: color.1,
+            b: color.2,
+            w,
+        }
+    }
+
+    fn pc_push_tri(&mut self, v: [crate::pc::PcVertex; 3], state: crate::pc::PcState) {
+        let draw = crate::pc::PcDraw {
+            verts: [v[0], v[1], v[2], v[2]],
+            count: 3,
+            state,
+        };
+        self.pc_draws.push(draw);
+    }
+
+    fn pc_push_quad(&mut self, v: [crate::pc::PcVertex; 4], state: crate::pc::PcState) {
+        let draw = crate::pc::PcDraw {
+            verts: v,
+            count: 4,
+            state,
+        };
+        self.pc_draws.push(draw);
+    }
+
+    fn pc_record_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: (f32, f32, f32), blend: BlendMode) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let lx = (x - self.draw_offset_x) as f32;
+        let ly = (y - self.draw_offset_y) as f32;
+        let wf = w as f32;
+        let hf = h as f32;
+        let st = self.pc_make_state(false, (0, 0), false, false, blend, false, self.pc_clip(), self.pc_target());
+        let vs = [
+            Self::pc_vertex(lx, ly, 0.0, 0.0, col, 1.0),
+            Self::pc_vertex(lx + wf, ly, 0.0, 0.0, col, 1.0),
+            Self::pc_vertex(lx, ly + hf, 0.0, 0.0, col, 1.0),
+            Self::pc_vertex(lx + wf, ly + hf, 0.0, 0.0, col, 1.0),
+        ];
+        self.pc_push_quad(vs, st);
+    }
+
+    fn pc_record_textured_quad(
+        &mut self,
+        v: [(i32, i32); 4],
+        uvs: [(u16, u16); 4],
+        colors: [(f32, f32, f32); 4],
+        raw: bool,
+        semi: bool,
+        blend: BlendMode,
+        clut_word: u16,
+    ) {
+        let ox = self.draw_offset_x;
+        let oy = self.draw_offset_y;
+        let keys = [
+            (v[0].0 - ox, v[0].1 - oy),
+            (v[1].0 - ox, v[1].1 - oy),
+            (v[2].0 - ox, v[2].1 - oy),
+            (v[3].0 - ox, v[3].1 - oy),
+        ];
+        let axis_aligned =
+            v[0].1 == v[1].1 && v[2].1 == v[3].1 && v[0].0 == v[2].0 && v[1].0 == v[3].0;
+        let resolved = if let Some(q) = voxide_pgxp::lookup_quad(keys) {
+            Some(q.map(|p| (p.x as f32, p.y as f32, if p.depth > 1.0 { p.depth as f32 } else { 1.0 })))
+        } else if axis_aligned {
+            // Screen-axis-aligned textured quads without a projected quad
+            // group are 2D UI/text/sprites; keep them out of world geometry.
+            None
+        } else {
+            let mut out = [(0.0f32, 0.0f32, 1.0f32); 4];
+            let mut all = true;
+            let mut all_depth = true;
+            for i in 0..4 {
+                if let Some((hx, hy, d)) = voxide_pgxp::lookup(keys[i].0, keys[i].1) {
+                    out[i] = (hx as f32, hy as f32, if d > 1.0 { d as f32 } else { 1.0 });
+                    if d <= 1.0 {
+                        all_depth = false;
+                    }
+                } else {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                if !all_depth {
+                    for p in out.iter_mut() {
+                        p.2 = 1.0;
+                    }
+                }
+                Some(out)
+            } else {
+                None
+            }
+        };
+        let (px, py, w): ([f32; 4], [f32; 4], [f32; 4]) = match resolved {
+            Some(r) => {
+                let is_3d = r.iter().all(|p| p.2 > 1.0);
+                let ws = if is_3d {
+                    [r[0].2, r[1].2, r[2].2, r[3].2]
+                } else {
+                    [1.0; 4]
+                };
+                ([r[0].0, r[1].0, r[2].0, r[3].0], [r[0].1, r[1].1, r[2].1, r[3].1], ws)
+            }
+            None => (
+                [keys[0].0 as f32, keys[1].0 as f32, keys[2].0 as f32, keys[3].0 as f32],
+                [keys[0].1 as f32, keys[1].1 as f32, keys[2].1 as f32, keys[3].1 as f32],
+                [1.0; 4],
+            ),
+        };
+        let is_3d = w.iter().any(|&x| x > 1.0);
+        let c = Self::pc_clut_addr(clut_word);
+        let st = self.pc_make_state(
+            true,
+            c,
+            raw,
+            semi,
+            blend,
+            self.pc_filter && is_3d,
+            self.pc_clip(),
+            self.pc_target(),
+        );
+        let vs = [
+            Self::pc_vertex(px[0], py[0], uvs[0].0 as f32, uvs[0].1 as f32, colors[0], w[0]),
+            Self::pc_vertex(px[1], py[1], uvs[1].0 as f32, uvs[1].1 as f32, colors[1], w[1]),
+            Self::pc_vertex(px[2], py[2], uvs[2].0 as f32, uvs[2].1 as f32, colors[2], w[2]),
+            Self::pc_vertex(px[3], py[3], uvs[3].0 as f32, uvs[3].1 as f32, colors[3], w[3]),
+        ];
+        self.pc_push_quad(vs, st);
+    }
+
+    fn pc_record_textured_tri(
+        &mut self,
+        v: [(i32, i32); 3],
+        uvs: [(u16, u16); 3],
+        colors: [(f32, f32, f32); 3],
+        raw: bool,
+        semi: bool,
+        blend: BlendMode,
+        clut_word: u16,
+    ) {
+        let ox = self.draw_offset_x;
+        let oy = self.draw_offset_y;
+        let keys = [
+            (v[0].0 - ox, v[0].1 - oy),
+            (v[1].0 - ox, v[1].1 - oy),
+            (v[2].0 - ox, v[2].1 - oy),
+        ];
+        let mut resolved = [(0.0f32, 0.0f32, 1.0f32); 3];
+        let mut all = true;
+        let mut all_depth = true;
+        for i in 0..3 {
+            if let Some((hx, hy, d)) = voxide_pgxp::lookup(keys[i].0, keys[i].1) {
+                resolved[i] = (hx as f32, hy as f32, if d > 1.0 { d as f32 } else { 1.0 });
+                if d <= 1.0 {
+                    all_depth = false;
+                }
+            } else {
+                all = false;
+                break;
+            }
+        }
+        let (px, py, w): ([f32; 3], [f32; 3], [f32; 3]) = if all {
+            let ws = if all_depth {
+                [resolved[0].2, resolved[1].2, resolved[2].2]
+            } else {
+                [1.0; 3]
+            };
+            (
+                [resolved[0].0, resolved[1].0, resolved[2].0],
+                [resolved[0].1, resolved[1].1, resolved[2].1],
+                ws,
+            )
+        } else {
+            (
+                [keys[0].0 as f32, keys[1].0 as f32, keys[2].0 as f32],
+                [keys[0].1 as f32, keys[1].1 as f32, keys[2].1 as f32],
+                [1.0; 3],
+            )
+        };
+        let is_3d = w.iter().any(|&x| x > 1.0);
+        let c = Self::pc_clut_addr(clut_word);
+        let st = self.pc_make_state(
+            true,
+            c,
+            raw,
+            semi,
+            blend,
+            self.pc_filter && is_3d,
+            self.pc_clip(),
+            self.pc_target(),
+        );
+        let vs = [
+            Self::pc_vertex(px[0], py[0], uvs[0].0 as f32, uvs[0].1 as f32, colors[0], w[0]),
+            Self::pc_vertex(px[1], py[1], uvs[1].0 as f32, uvs[1].1 as f32, colors[1], w[1]),
+            Self::pc_vertex(px[2], py[2], uvs[2].0 as f32, uvs[2].1 as f32, colors[2], w[2]),
+        ];
+        self.pc_push_tri(vs, st);
+    }
+
+    fn pc_record_line(&mut self, v0: (i32, i32), v1: (i32, i32), c0: (f32, f32, f32), c1: (f32, f32, f32), blend: BlendMode) {
+        let ox = self.draw_offset_x as f32;
+        let oy = self.draw_offset_y as f32;
+        let ax = v0.0 as f32 - ox;
+        let ay = v0.1 as f32 - oy;
+        let bx = v1.0 as f32 - ox;
+        let by = v1.1 as f32 - oy;
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len = (dx * dx + dy * dy).sqrt();
+        let (nx, ny) = if len > 1e-5 { (-dy / len * 0.5, dx / len * 0.5) } else { (0.5, 0.5) };
+        let st = self.pc_make_state(false, (0, 0), false, false, blend, false, self.pc_clip(), self.pc_target());
+        let vs = [
+            Self::pc_vertex(ax + nx, ay + ny, 0.0, 0.0, c0, 1.0),
+            Self::pc_vertex(ax - nx, ay - ny, 0.0, 0.0, c0, 1.0),
+            Self::pc_vertex(bx + nx, by + ny, 0.0, 0.0, c1, 1.0),
+            Self::pc_vertex(bx - nx, by - ny, 0.0, 0.0, c1, 1.0),
+        ];
+        self.pc_push_quad(vs, st);
+    }
+
+    #[inline]
+    fn pc_clut_addr(clut_word: u16) -> (u16, u16) {
+        (((clut_word & 0x3f) * 16), (clut_word >> 6) & 0x1ff)
+    }
+
+    #[inline]
+    fn pc_rgb24(c: u32) -> (f32, f32, f32) {
+        (
+            (c & 0xff) as f32,
+            ((c >> 8) & 0xff) as f32,
+            ((c >> 16) & 0xff) as f32,
+        )
+    }
+
+    #[inline]
+    fn pc_rgb15(c: u16) -> (f32, f32, f32) {
+        let r5 = (c & 0x1f) as u32;
+        let g5 = ((c >> 5) & 0x1f) as u32;
+        let b5 = ((c >> 10) & 0x1f) as u32;
+        (
+            ((r5 << 3) | (r5 >> 2)) as f32,
+            ((g5 << 3) | (g5 >> 2)) as f32,
+            ((b5 << 3) | (b5 >> 2)) as f32,
+        )
     }
 
     /// Distinct display-start corners the BIOS has written to. Useful
@@ -3412,6 +3747,19 @@ impl Gpu {
         let v0 = self.decode_vertex(self.gp0_fifo[1]);
         let v1 = self.decode_vertex(self.gp0_fifo[2]);
         let v2 = self.decode_vertex(self.gp0_fifo[3]);
+        if self.pc_mode {
+            let col = Self::pc_rgb24(cmd & 0x00ff_ffff);
+            let ox = self.draw_offset_x as f32;
+            let oy = self.draw_offset_y as f32;
+            let st = self.pc_make_state(false, (0, 0), false, false, mode, false, self.pc_clip(), self.pc_target());
+            let vs = [
+                Self::pc_vertex(v0.0 as f32 - ox, v0.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(v1.0 as f32 - ox, v1.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(v2.0 as f32 - ox, v2.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+            ];
+            self.pc_push_tri(vs, st);
+            return;
+        }
         self.rasterize_triangle(v0, v1, v2, color, mode);
     }
 
@@ -3426,6 +3774,20 @@ impl Gpu {
         let v1 = self.decode_vertex(self.gp0_fifo[2]);
         let v2 = self.decode_vertex(self.gp0_fifo[3]);
         let v3 = self.decode_vertex(self.gp0_fifo[4]);
+        if self.pc_mode {
+            let col = Self::pc_rgb24(cmd & 0x00ff_ffff);
+            let ox = self.draw_offset_x as f32;
+            let oy = self.draw_offset_y as f32;
+            let st = self.pc_make_state(false, (0, 0), false, false, mode, false, self.pc_clip(), self.pc_target());
+            let vs = [
+                Self::pc_vertex(v0.0 as f32 - ox, v0.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(v1.0 as f32 - ox, v1.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(v2.0 as f32 - ox, v2.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(v3.0 as f32 - ox, v3.1 as f32 - oy, 0.0, 0.0, col, 1.0),
+            ];
+            self.pc_push_quad(vs, st);
+            return;
+        }
         if self.enhanced.enabled() {
             self.enh_draw_mono_quad([v0, v1, v2, v3], color, mode);
             return;
@@ -3446,6 +3808,18 @@ impl Gpu {
         let v1 = self.decode_vertex(self.gp0_fifo[3]);
         let c2 = self.gp0_fifo[4] & 0x00ff_ffff;
         let v2 = self.decode_vertex(self.gp0_fifo[5]);
+        if self.pc_mode {
+            let ox = self.draw_offset_x as f32;
+            let oy = self.draw_offset_y as f32;
+            let st = self.pc_make_state(false, (0, 0), false, false, mode, false, self.pc_clip(), self.pc_target());
+            let vs = [
+                Self::pc_vertex(v0.0 as f32 - ox, v0.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c0), 1.0),
+                Self::pc_vertex(v1.0 as f32 - ox, v1.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c1), 1.0),
+                Self::pc_vertex(v2.0 as f32 - ox, v2.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c2), 1.0),
+            ];
+            self.pc_push_tri(vs, st);
+            return;
+        }
         self.rasterize_shaded_triangle(v0, v1, v2, c0, c1, c2, mode);
     }
 
@@ -3463,6 +3837,19 @@ impl Gpu {
         let v2 = self.decode_vertex(self.gp0_fifo[5]);
         let c3 = self.gp0_fifo[6] & 0x00ff_ffff;
         let v3 = self.decode_vertex(self.gp0_fifo[7]);
+        if self.pc_mode {
+            let ox = self.draw_offset_x as f32;
+            let oy = self.draw_offset_y as f32;
+            let st = self.pc_make_state(false, (0, 0), false, false, mode, false, self.pc_clip(), self.pc_target());
+            let vs = [
+                Self::pc_vertex(v0.0 as f32 - ox, v0.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c0), 1.0),
+                Self::pc_vertex(v1.0 as f32 - ox, v1.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c1), 1.0),
+                Self::pc_vertex(v2.0 as f32 - ox, v2.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c2), 1.0),
+                Self::pc_vertex(v3.0 as f32 - ox, v3.1 as f32 - oy, 0.0, 0.0, Self::pc_rgb24(c3), 1.0),
+            ];
+            self.pc_push_quad(vs, st);
+            return;
+        }
         if self.enhanced.enabled() {
             self.enh_draw_shaded_quad([v0, v1, v2, v3], [c0, c1, c2, c3], mode);
             return;
@@ -3483,6 +3870,10 @@ impl Gpu {
         let y = sign_extend_11(((pos >> 16) & 0x7ff) as i32) + self.draw_offset_y;
         let w = (size & 0xffff) as i32;
         let h = ((size >> 16) & 0xffff) as i32;
+        if self.pc_mode {
+            self.pc_record_rect(x, y, w, h, Self::pc_rgb24(cmd & 0x00ff_ffff), mode);
+            return;
+        }
         self.maybe_trace_mono_rect("var", cmd, pos, Some(size), x, y, w, h, color, mode);
         self.paint_rect(x, y, w, h, color, mode);
     }
@@ -3495,6 +3886,10 @@ impl Gpu {
         let pos = self.gp0_fifo[1];
         let x = sign_extend_11((pos & 0x7ff) as i32) + self.draw_offset_x;
         let y = sign_extend_11(((pos >> 16) & 0x7ff) as i32) + self.draw_offset_y;
+        if self.pc_mode {
+            self.pc_record_rect(x, y, w, h, Self::pc_rgb24(cmd & 0x00ff_ffff), mode);
+            return;
+        }
         self.maybe_trace_mono_rect("fixed", cmd, pos, None, x, y, w, h, color, mode);
         self.paint_rect(x, y, w, h, color, mode);
     }
@@ -3625,6 +4020,35 @@ impl Gpu {
         tint: (u32, u32, u32),
     ) {
         if w <= 0 || h <= 0 {
+            return;
+        }
+        if self.pc_mode {
+            let lx = (x - self.draw_offset_x) as f32;
+            let ly = (y - self.draw_offset_y) as f32;
+            let wf = w as f32;
+            let hf = h as f32;
+            let (u_l, u_r) = if self.tex_rect_flip_x {
+                (u0 as f32 + 2.0, u0 as f32 + 2.0 - wf)
+            } else {
+                (u0 as f32, u0 as f32 + wf)
+            };
+            let (v_t, v_b) = if self.tex_rect_flip_y {
+                (v0 as f32 + 1.0, v0 as f32 + 1.0 - hf)
+            } else {
+                (v0 as f32, v0 as f32 + hf)
+            };
+            let raw = tint == RAW_TEXTURE_TINT;
+            let col = (tint.0 as f32, tint.1 as f32, tint.2 as f32);
+            let tpage_mode = self.tex_blend_mode;
+            let c = Self::pc_clut_addr(clut_word);
+            let st = self.pc_make_state(true, c, raw, semi_trans, tpage_mode, false, self.pc_clip(), self.pc_target());
+            let vs = [
+                Self::pc_vertex(lx, ly, u_l, v_t, col, 1.0),
+                Self::pc_vertex(lx + wf, ly, u_r, v_t, col, 1.0),
+                Self::pc_vertex(lx, ly + hf, u_l, v_b, col, 1.0),
+                Self::pc_vertex(lx + wf, ly + hf, u_r, v_b, col, 1.0),
+            ];
+            self.pc_push_quad(vs, st);
             return;
         }
         self.update_clut_if_needed(clut_word);
@@ -3984,6 +4408,25 @@ impl Gpu {
         } else {
             split_tint(cmd & 0x00ff_ffff)
         };
+        if self.pc_mode {
+            let blend = self.tex_blend_mode;
+            let raw = tint == RAW_TEXTURE_TINT;
+            let col = if raw {
+                (128.0, 128.0, 128.0)
+            } else {
+                (tint.0 as f32, tint.1 as f32, tint.2 as f32)
+            };
+            self.pc_record_textured_quad(
+                [v0, v1, v2, v3],
+                [t0, t1, t2, t3],
+                [col; 4],
+                raw,
+                semi,
+                blend,
+                clut_word,
+            );
+            return;
+        }
         if self.enhanced.enabled() {
             let blend = self.tex_blend_mode;
             let raw = tint == RAW_TEXTURE_TINT;
@@ -4079,6 +4522,24 @@ impl Gpu {
         // flag is bit 0 of the opcode byte (= bit 24 of the cmd word),
         // not bit 0 of the full cmd word.
         let raw = (cmd >> 24) & 1 != 0;
+        if self.pc_mode {
+            let blend = self.tex_blend_mode;
+            let cols = if raw {
+                [(128.0, 128.0, 128.0); 4]
+            } else {
+                [Self::pc_rgb24(c0), Self::pc_rgb24(c1), Self::pc_rgb24(c2), Self::pc_rgb24(c3)]
+            };
+            self.pc_record_textured_quad(
+                [v0, v1, v2, v3],
+                [t0, t1, t2, t3],
+                cols,
+                raw,
+                semi,
+                blend,
+                clut_word,
+            );
+            return;
+        }
         if self.enhanced.enabled() {
             let blend = self.tex_blend_mode;
             self.enh_draw_textured_quad(
@@ -4303,6 +4764,24 @@ impl Gpu {
             // Silence unused-var warnings for the texture args we
             // intentionally drop in wireframe mode.
             let _ = (t0, t1, t2, clut_word, semi_trans, raw_texture);
+            return;
+        }
+        if self.pc_mode {
+            let tpage_mode = self.tex_blend_mode;
+            let cols = if raw_texture {
+                [(128.0, 128.0, 128.0); 3]
+            } else {
+                [Self::pc_rgb24(c0), Self::pc_rgb24(c1), Self::pc_rgb24(c2)]
+            };
+            self.pc_record_textured_tri(
+                [v0, v1, v2],
+                [t0, t1, t2],
+                cols,
+                raw_texture,
+                semi_trans,
+                tpage_mode,
+                clut_word,
+            );
             return;
         }
         if triangle_exceeds_hw_extent(v0, v1, v2) {
@@ -4669,6 +5148,25 @@ impl Gpu {
             let _ = (t0, t1, t2, clut_word, semi_trans);
             return;
         }
+        if self.pc_mode {
+            let tpage_mode = self.tex_blend_mode;
+            let raw = tint == RAW_TEXTURE_TINT;
+            let col = if raw {
+                (128.0, 128.0, 128.0)
+            } else {
+                (tint.0 as f32, tint.1 as f32, tint.2 as f32)
+            };
+            self.pc_record_textured_tri(
+                [v0, v1, v2],
+                [t0, t1, t2],
+                [col; 3],
+                raw,
+                semi_trans,
+                tpage_mode,
+                clut_word,
+            );
+            return;
+        }
         if triangle_exceeds_hw_extent(v0, v1, v2) {
             return;
         }
@@ -4959,6 +5457,11 @@ impl Gpu {
         mode: BlendMode,
         _interpolate: bool,
     ) {
+        if self.pc_mode {
+            let col = Self::pc_rgb15(c0);
+            self.pc_record_line(v0, v1, col, col, mode);
+            return;
+        }
         if self.enhanced.enabled() {
             self.enh_draw_line(v0, v1, 0, 0, mode, false, c0);
             return;
@@ -5005,6 +5508,10 @@ impl Gpu {
         c1: u32,
         mode: BlendMode,
     ) {
+        if self.pc_mode {
+            self.pc_record_line(v0, v1, Self::pc_rgb24(c0), Self::pc_rgb24(c1), mode);
+            return;
+        }
         if self.enhanced.enabled() {
             self.enh_draw_line(v0, v1, c0, c1, mode, true, 0);
             return;
@@ -5169,6 +5676,25 @@ impl Gpu {
             (w, h)
         };
 
+        if self.pc_mode {
+            let target = if y >= 120 { 1u8 } else { 0u8 };
+            let local_y = (y as i32) - if target == 1 { 240 } else { 0 };
+            let col = Self::pc_rgb24(color24);
+            let clip = [-2048i16, -2048, 2047, 2047];
+            let st = self.pc_make_state(false, (0, 0), false, false, BlendMode::Opaque, false, clip, target);
+            let xf = x as f32;
+            let yf = local_y as f32;
+            let wf = w as f32;
+            let hf = h as f32;
+            let vs = [
+                Self::pc_vertex(xf, yf, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(xf + wf, yf, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(xf, yf + hf, 0.0, 0.0, col, 1.0),
+                Self::pc_vertex(xf + wf, yf + hf, 0.0, 0.0, col, 1.0),
+            ];
+            self.pc_push_quad(vs, st);
+            return;
+        }
         let color15 = rgb24_to_bgr15(color24);
         // Row slices: the columns x..x+w, wrapped at the right edge of
         // VRAM (a width of 1024 covers the whole row), rows wrapped at the
