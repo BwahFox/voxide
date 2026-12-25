@@ -2909,8 +2909,8 @@ fn craft(i: usize, player: &mut Player) {
     }
 }
 
-#[no_mangle]
-fn main() {
+#[cfg_attr(target_arch = "mips", no_mangle)]
+pub fn main() {
     tty::println("voxide: boot");
 
     gpu::init(VideoMode::Ntsc, Resolution::R320X240);
@@ -2977,6 +2977,51 @@ fn main() {
     // (The body is not indented a level: the gameplay loop's source is left as
     // it was.)
     let mut skip_title = false;
+    // Host launch shortcuts: the native port's CLI can enter a world, load a
+    // save slot or start a CD demo directly instead of walking the title menu.
+    #[cfg(not(target_arch = "mips"))]
+    {
+        if let Some(slot) = psx_rt::host_start_load_slot() {
+            unsafe {
+                TITLE_LOAD = true;
+                TITLE_LOAD_SLOT = slot;
+            }
+            skip_title = true;
+        } else if let Some((seed, flat, sky)) = psx_rt::host_start_new_world() {
+            clear_world_entities();
+            save::set_world(1);
+            save::set_world_name(b"WORLD   ");
+            let mut flags = 0u8;
+            if flat {
+                flags |= mode::FLAG_FLAT;
+            } else if sky {
+                flags |= mode::FLAG_SKY;
+            }
+            mode::apply_flags(flags);
+            world::prepare_new_world(seed);
+            let (bx, bz) = if SPAWN_GREEN {
+                world::pick_spawn(SPAWN_BX, SPAWN_BZ)
+            } else {
+                (SPAWN_BX, SPAWN_BZ)
+            };
+            unsafe {
+                WORLD_BX = bx;
+                WORLD_BZ = bz;
+                RESPAWN_BX = bx;
+                RESPAWN_BZ = bz;
+            }
+            finish_world_gen(&mut fb, &font);
+            skip_title = true;
+        } else if let Some(index) = psx_rt::host_start_demo_cd() {
+            unsafe {
+                TITLE_DEMO = true;
+                TITLE_DEMO_CD = true;
+                TITLE_DEMO_INDEX = index;
+                TITLE_ATTRACT = false;
+            }
+            skip_title = true;
+        }
+    }
     loop {
         if !skip_title {
             main_menu(&mut fb, &font);
@@ -5855,6 +5900,14 @@ fn wait_vblank() {
 )))]
 #[inline(never)]
 fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
+    #[cfg(not(target_arch = "mips"))]
+    if psx_rt::host_skip_intro() {
+        return FontAtlas::upload(
+            &psx_font::fonts::BASIC,
+            TexturePage::new(320, 0, TextureDepth::Bit4),
+            Clut::new(320, 256),
+        );
+    }
     // SAFETY: the one GPU owner, as in `apply_screen_offset`.
     let mut dma = unsafe { GpuDma::steal() };
     let gpu = Gpu::from_dma_mut(&mut dma);
