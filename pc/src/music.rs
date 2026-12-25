@@ -35,6 +35,8 @@ pub struct Music {
     jb_mode: u8,
     jb_source: u8,
     jb_menu: bool,
+    title_mode: bool,
+    title_ended: bool,
     last_path: Option<PathBuf>,
 }
 
@@ -53,6 +55,8 @@ impl Music {
             jb_mode: MODE_ONCE,
             jb_source: SRC_GAME,
             jb_menu: false,
+            title_mode: true,
+            title_ended: false,
             last_path: None,
         }
     }
@@ -98,6 +102,8 @@ impl Music {
     }
 
     pub fn enter_title(&mut self, audio: &mut Audio, now: u64) {
+        self.title_mode = true;
+        self.title_ended = false;
         self.stop_current(audio);
         self.jb_active = false;
         self.jb_menu = false;
@@ -109,6 +115,8 @@ impl Music {
     }
 
     pub fn enter_world(&mut self, audio: &mut Audio, now: u64) {
+        self.title_mode = false;
+        self.title_ended = false;
         self.stop_current(audio);
         self.jb_active = false;
         self.jb_menu = false;
@@ -143,7 +151,8 @@ impl Music {
         }
     }
 
-    pub fn start(&mut self, audio: &mut Audio, now: u64, _title: bool) {
+    pub fn start(&mut self, audio: &mut Audio, now: u64, title: bool) {
+        self.title_mode = title;
         let idx = plan::pick(self.rng.next_mixed());
         if self.volume == 0 {
             let d = self.game_delay();
@@ -177,9 +186,19 @@ impl Music {
             return;
         }
         if self.phase == Phase::Playing && !audio.music_playing() {
+            if self.title_mode {
+                self.title_ended = true;
+            }
             let d = self.game_delay();
             self.wait_now(now, d);
         }
+    }
+
+    /// Take the one-shot title-song-end event that drives title attract.
+    pub fn take_title_ended(&mut self) -> bool {
+        let e = self.title_ended;
+        self.title_ended = false;
+        e
     }
 
     fn jb_loops(&self) -> bool {

@@ -18,7 +18,7 @@ fn usage() {
 
 USAGE:
   voxide-pc [--card PATH] [--skip-intro] [--scale N|auto] [--fullscreen|--windowed] [play]
-  voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N]
+  voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--load-slot N] [--demo N]
   voxide-pc card new PATH                 create a formatted 128 KiB PS1 card
   voxide-pc card list PATH                list files on a PS1 card image
   voxide-pc card extract PATH NAME OUT    extract a file payload from a card
@@ -64,6 +64,7 @@ fn main() {
     let mut auto_new = false;
     let mut auto_seed: i32 = 0;
     let mut auto_load: Option<u8> = None;
+    let mut auto_demo: Option<usize> = None;
     let mut auto_flat = false;
     let mut auto_sky = false;
     let mut headless = false;
@@ -108,6 +109,12 @@ fn main() {
                     auto_load = args[i].parse().ok().map(|v: u8| v.saturating_sub(1));
                 }
             }
+            "--demo" => {
+                i += 1;
+                if i < args.len() {
+                    auto_demo = args[i].parse::<usize>().ok().map(|v| v.saturating_sub(1));
+                }
+            }
             "--skip-intro" => skip_intro = true,
             "--scale" => {
                 i += 1;
@@ -133,7 +140,7 @@ fn main() {
         std::env::set_var("SDL_VIDEODRIVER", "dummy");
         std::env::set_var("SDL_AUDIODRIVER", "dummy");
     }
-    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_flat, auto_sky, headless, skip_intro, cli_scale, cli_fullscreen) {
+    if let Err(e) = run_game(card_path, shot, frames, auto_new, auto_seed, auto_load, auto_demo, auto_flat, auto_sky, headless, skip_intro, cli_scale, cli_fullscreen) {
         eprintln!("voxide-pc: {e}");
         std::process::exit(1);
     }
@@ -146,6 +153,7 @@ fn run_game(
     auto_new: bool,
     auto_seed: i32,
     auto_load: Option<u8>,
+    auto_demo: Option<usize>,
     auto_flat: bool,
     auto_sky: bool,
     headless: bool,
@@ -169,6 +177,10 @@ fn run_game(
         if let Err(e) = game.load_slot(slot) {
             return Err(format!("load slot {}: {e}", slot + 1));
         }
+    }
+    if let Some(idx) = auto_demo {
+        game.start_demo(voxide_pc::demo_run::AttractDemo::Cd(idx), false)
+            .map_err(|e| format!("demo {}: {e}", idx + 1))?;
     }
     game.apply_cli_display(cli_scale, cli_fullscreen);
     let start_scale = Sdl::scale_value(game.display_scale, fb.w, fb.h);

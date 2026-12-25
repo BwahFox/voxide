@@ -237,6 +237,94 @@ impl Fb {
         }
     }
 
+    /// Screen-space flat triangle (first-person held-item arm/UI polygons).
+    pub fn fill_tri(&mut self, p: [(f32, f32); 3], col: (u8, u8, u8)) {
+        let (x0, x1) = (p[0].0.min(p[1].0).min(p[2].0).floor().max(0.0) as i32,
+                        p[0].0.max(p[1].0).max(p[2].0).ceil().min(self.w as f32 - 1.0) as i32);
+        let (y0, y1) = (p[0].1.min(p[1].1).min(p[2].1).floor().max(0.0) as i32,
+                        p[0].1.max(p[1].1).max(p[2].1).ceil().min(self.h as f32 - 1.0) as i32);
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1)
+            - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
+        if area.abs() < 0.0001 {
+            return;
+        }
+        let c = rgb(col.0, col.1, col.2);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let w0 = ((p[1].0 - px) * (p[2].1 - py) - (p[2].0 - px) * (p[1].1 - py)) / area;
+                let w1 = ((p[2].0 - px) * (p[0].1 - py) - (p[0].0 - px) * (p[2].1 - py)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -0.001 && w1 >= -0.001 && w2 >= -0.001 {
+                    self.put(x, y, c);
+                }
+            }
+        }
+    }
+
+    pub fn fill_quad(&mut self, p: [(f32, f32); 4], col: (u8, u8, u8)) {
+        self.fill_tri([p[0], p[1], p[2]], col);
+        self.fill_tri([p[0], p[2], p[3]], col);
+    }
+
+    /// Screen-space textured triangle sampled from an atlas tile.
+    pub fn tex_tri(
+        &mut self,
+        cache: &TileCache,
+        tile: u8,
+        p: [(f32, f32); 3],
+        uv: [(f32, f32); 3],
+        tint: (u8, u8, u8),
+    ) {
+        let t = (tile as usize).min(cache.px.len() - 1);
+        let (x0, x1) = (p[0].0.min(p[1].0).min(p[2].0).floor().max(0.0) as i32,
+                        p[0].0.max(p[1].0).max(p[2].0).ceil().min(self.w as f32 - 1.0) as i32);
+        let (y0, y1) = (p[0].1.min(p[1].1).min(p[2].1).floor().max(0.0) as i32,
+                        p[0].1.max(p[1].1).max(p[2].1).ceil().min(self.h as f32 - 1.0) as i32);
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1)
+            - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
+        if area.abs() < 0.0001 {
+            return;
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let w0 = ((p[1].0 - px) * (p[2].1 - py) - (p[2].0 - px) * (p[1].1 - py)) / area;
+                let w1 = ((p[2].0 - px) * (p[0].1 - py) - (p[0].0 - px) * (p[2].1 - py)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -0.001 && w1 >= -0.001 && w2 >= -0.001 {
+                    let u = uv[0].0 * w0 + uv[1].0 * w1 + uv[2].0 * w2;
+                    let v = uv[0].1 * w0 + uv[1].1 * w1 + uv[2].1 * w2;
+                    let tx = (u.floor() as i32).clamp(0, 15) as usize;
+                    let ty = (v.floor() as i32).clamp(0, 15) as usize;
+                    let i = ty * 16 + tx;
+                    if !cache.alpha[t][i] {
+                        continue;
+                    }
+                    let src = cache.px[t][i];
+                    let r = (red(src) as u32 * tint.0 as u32 / 128).min(255) as u8;
+                    let g = (green(src) as u32 * tint.1 as u32 / 128).min(255) as u8;
+                    let b = (blue(src) as u32 * tint.2 as u32 / 128).min(255) as u8;
+                    self.put(x, y, rgb(r, g, b));
+                }
+            }
+        }
+    }
+
+    pub fn tex_quad(
+        &mut self,
+        cache: &TileCache,
+        tile: u8,
+        p: [(f32, f32); 4],
+        uv: [(f32, f32); 4],
+        tint: (u8, u8, u8),
+    ) {
+        self.tex_tri(cache, tile, [p[0], p[1], p[2]], [uv[0], uv[1], uv[2]], tint);
+        self.tex_tri(cache, tile, [p[0], p[2], p[3]], [uv[0], uv[2], uv[3]], tint);
+    }
+
     pub fn draw_scaled_pixel_buffer(&mut self, src: &[u32], sw: usize, sh: usize, dst: &mut [u32], dw: usize, dh: usize) {
         // nearest-neighbour blit (used by SDL texture path if needed)
         for y in 0..dh {
@@ -299,32 +387,73 @@ pub struct FrameLight {
     pub fog: (f32, f32, f32),
 }
 
+fn java_day_time(day: u32) -> i32 {
+    ((day as i64 % crate::DAY_LEN as i64) * 24_000 / crate::DAY_LEN as i64) as i32
+}
+
+/// Java's eased celestial angle as a fraction of a full turn (same curve as
+/// the PS1 `celestial_q12`).
+fn celestial_turns(j: i32) -> f32 {
+    let d_turns = ((j + 18_000).rem_euclid(24_000)) as f32 / 24_000.0;
+    let d_ang = d_turns * std::f32::consts::TAU;
+    let e_turns = 0.5 - 0.5 * (d_ang * 0.5).cos();
+    (2.0 * d_turns + e_turns) / 3.0
+}
+
+/// Sun elevation sine (-1..1), matching PS1 `sun_height_q12`.
+fn sun_elevation(day: u32) -> f32 {
+    (celestial_turns(java_day_time(day)) * std::f32::consts::TAU).cos()
+}
+
+/// PS1/Java sunrise-sunset band strength 0..1.
+fn sunset_warmth(day: u32, raining: bool) -> f32 {
+    if raining {
+        return 0.0;
+    }
+    let h = sun_elevation(day);
+    let band = 0.4f32;
+    if h.abs() >= band {
+        return 0.0;
+    }
+    let f = h / band * 0.5 + 0.5;
+    let s = (f * std::f32::consts::PI).sin();
+    let a = 1.0 - (1.0 - s) * 0.99;
+    a * a
+}
+
+/// Rendered sky light matching PS1 `day_light` (NIGHT_LIGHT=38 to 128).
 pub fn sky_light(day: u32) -> FrameLight {
-    let frac = (day % crate::DAY_LEN) as f32 / crate::DAY_LEN as f32;
-    let theta = frac * std::f32::consts::TAU;
-    let sun = theta.sin();
-    let day_f = ((sun + 0.5) / 0.9).clamp(0.0, 1.0);
-    let daylight = 0.22 + 0.78 * (day_f * day_f * (3.0 - 2.0 * day_f));
+    const NIGHT_LIGHT: f32 = 38.0;
+    let j = java_day_time(day);
+    let elev = sun_elevation_java(j);
+    let bf = (2.0 * elev + 0.5).clamp(0.0, 1.0);
+    let light = (NIGHT_LIGHT + (128.0 - NIGHT_LIGHT) * bf) / 128.0;
+    let lf = light * 128.0 - NIGHT_LIGHT;
+    let ld = 128.0 - NIGHT_LIGHT;
+    let t = (lf / ld).clamp(0.0, 1.0);
+    let lerp = |a: (f32, f32, f32), b: (f32, f32, f32), k: f32| {
+        (
+            a.0 + (b.0 - a.0) * k,
+            a.1 + (b.1 - a.1) * k,
+            a.2 + (b.2 - a.2) * k,
+        )
+    };
     let night_h = (12.0, 18.0, 58.0);
     let day_h = (120.0, 167.0, 255.0);
     let night_z = (4.0, 6.0, 28.0);
     let day_z = (58.0, 110.0, 214.0);
-    let lerp = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
-        (
-            a.0 + (b.0 - a.0) * t,
-            a.1 + (b.1 - a.1) * t,
-            a.2 + (b.2 - a.2) * t,
-        )
-    };
-    // A warm sunset tint around dawn/dusk.
-    let horizon = lerp(night_h, day_h, day_f);
-    let zenith = lerp(night_z, day_z, day_f);
+    let horizon = lerp(night_h, day_h, t);
+    let zenith = lerp(night_z, day_z, t);
     FrameLight {
-        daylight,
+        daylight: light,
         sky_horizon: horizon,
         sky_zenith: zenith,
         fog: horizon,
     }
+}
+
+fn sun_elevation_java(j: i32) -> f32 {
+    (celestial_turns(j) * std::f32::consts::TAU).cos()
 }
 
 /// Sky and terrain lighting with weather darkening and lightning flash.
@@ -1617,6 +1746,25 @@ fn is_opaque_cull(b: u8) -> bool {
 }
 
 /// Render the world and sky into `fb`. `day` is the world clock in sim ticks.
+/// Project a world-space sky direction (relative to the camera) to screen
+/// coordinates plus forward depth. None if behind the eye.
+fn sky_project(
+    basis: &[(f32, f32, f32); 3],
+    wx: f32,
+    wy: f32,
+    wz: f32,
+) -> Option<(f32, f32, f32)> {
+    let cx = wx * basis[0].0 + wy * basis[0].1 + wz * basis[0].2;
+    let cy = wx * basis[1].0 + wy * basis[1].1 + wz * basis[1].2;
+    let cz = wx * basis[2].0 + wy * basis[2].1 + wz * basis[2].2;
+    if cz <= 0.05 {
+        return None;
+    }
+    let sx = 160.0 + cx * FOCAL / cz;
+    let sy = 120.0 + cy * FOCAL / cz;
+    Some((sx, sy, cz))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_scene(
     fb: &mut Fb,
@@ -1633,45 +1781,196 @@ pub fn render_scene(
 ) {
     let fl = sky_light_weather(day, rain, thunder, flash);
     let dim = world.dim;
-    // Sky gradient.
-    for y in 0..fb.h {
-        let t = y as f32 / fb.h as f32;
-        let k = t.powf(1.4);
-        let r = (fl.sky_zenith.0 + (fl.sky_horizon.0 - fl.sky_zenith.0) * k) as u8;
-        let g = (fl.sky_zenith.1 + (fl.sky_horizon.1 - fl.sky_zenith.1) * k) as u8;
-        let b = (fl.sky_zenith.2 + (fl.sky_horizon.2 - fl.sky_zenith.2) * k) as u8;
-        let c = rgb(r, g, b);
-        let row = y * fb.w;
-        fb.px[row..row + fb.w].fill(c);
-    }
-    fb.clear_z();
-
-    // Sun and moon as billboards along the sky arc.
-    let frac = (day % crate::DAY_LEN) as f32 / crate::DAY_LEN as f32;
-    let sun_ang = frac * std::f32::consts::TAU;
-    let dirs = [(sun_ang, rgb(255, 244, 190)), (sun_ang + std::f32::consts::PI, rgb(220, 225, 240))];
     let basis = cam.basis();
-    for (ang, col) in dirs {
-        // Sun rises +X/sets -X, arcs overhead through +Y.
-        let wx = ang.cos();
-        let wy = ang.sin();
-        let wz = 0.15;
-        let dx = wx * basis[0].0 + wy * basis[0].1 + wz * basis[0].2;
-        let dy = wx * basis[1].0 + wy * basis[1].1 + wz * basis[1].2;
-        let dz = wx * basis[2].0 + wy * basis[2].1 + wz * basis[2].2;
-        if dz > 0.05 {
-            let sx = 160.0 + dx / dz * FOCAL;
-            let sy = 120.0 + dy / dz * FOCAL;
-            let r = (5.0 / dz).clamp(4.0, 18.0) as i32;
-            for yy in -r..=r {
-                for xx in -r..=r {
-                    if xx * xx + yy * yy <= r * r {
-                        fb.put(sx as i32 + xx, sy as i32 + yy, col);
+    // Horizon line from camera pitch: looking up moves the skyline down, and
+    // looking straight up/down sends it off-screen (no mid-screen pinning).
+    let cp = cam.pitch.cos();
+    let sp = cam.pitch.sin();
+    let hy = if cp > 0.25 {
+        (120.0 + sp * FOCAL / cp).clamp(-2048.0, 2048.0) as i32
+    } else if sp > 0.0 {
+        2048
+    } else {
+        -2048
+    };
+    // Sun position and sunset warmth from Java's celestial angle.
+    let j = java_day_time(day);
+    let phi = 0.25 + celestial_turns(j);
+    let phi_ang = phi * std::f32::consts::TAU;
+    let (sun_h, sun_c) = (phi_ang.sin(), phi_ang.cos());
+    let raining = rain > 0 || thunder > 0;
+    let warmth = sunset_warmth(day, raining);
+    let warm_h = (
+        fl.sky_horizon.0 + (236.0 - fl.sky_horizon.0) * warmth,
+        fl.sky_horizon.1 + (122.0 - fl.sky_horizon.1) * warmth,
+        fl.sky_horizon.2 + (60.0 - fl.sky_horizon.2) * warmth,
+    );
+    let zenith = fl.sky_zenith;
+    let mid = (
+        (zenith.0 + warm_h.0) * 0.5,
+        (zenith.1 + warm_h.1) * 0.5,
+        (zenith.2 + warm_h.2) * 0.5,
+    );
+    let l = fl.daylight * 128.0;
+    let haze = (
+        (l * 205.0 / 128.0).min(255.0),
+        (l * 192.0 / 128.0).min(255.0),
+        (l * 152.0 / 128.0).min(255.0),
+    );
+    let mix = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
+        (
+            a.0 + (b.0 - a.0) * t,
+            a.1 + (b.1 - a.1) * t,
+            a.2 + (b.2 - a.2) * t,
+        )
+    };
+    for y in 0..fb.h {
+        let yy = y as i32;
+        let c = if yy >= hy + 14 {
+            haze
+        } else if yy >= hy {
+            let t = (yy - hy) as f32 / 14.0;
+            mix(warm_h, haze, t)
+        } else if yy >= hy / 2 {
+            let den = (hy - hy / 2).max(1) as f32;
+            let t = ((yy - hy / 2) as f32 / den).clamp(0.0, 1.0);
+            mix(mid, warm_h, t)
+        } else {
+            let den = (hy / 2).max(1) as f32;
+            let t = (yy as f32 / den).clamp(0.0, 1.0);
+            mix(zenith, mid, t)
+        };
+        let col = rgb(c.0 as u8, c.1 as u8, c.2 as u8);
+        let row = y * fb.w;
+        fb.px[row..row + fb.w].fill(col);
+    }
+
+    // Night stars.
+    let nightness = 128.0 - fl.daylight * 128.0;
+    if !raining && nightness > 16.0 {
+        let a = ((nightness.min(96.0) * 255.0 / 96.0) / 255.0 * 0.75).clamp(0.0, 1.0);
+        for i in 0..36u32 {
+            let hsh = i.wrapping_mul(2_654_435_761);
+            let az = (hsh & 0x0FFF) as f32 * std::f32::consts::TAU / 4096.0;
+            let el_q = 170 + ((hsh >> 13) & 0x3FF);
+            let el = el_q as f32 * std::f32::consts::TAU / 4096.0;
+            let (wx, wy, wz) = (el.cos() * az.sin(), el.sin(), el.cos() * az.cos());
+            if let Some((sx, sy, _)) = sky_project(&basis, wx, wy, wz) {
+                if sy <= hy as f32 {
+                    let c = rgb(230, 230, 235);
+                    fb.blend(sx as i32, sy as i32, c, a);
+                    fb.blend(sx as i32 + 1, sy as i32, c, a);
+                    fb.blend(sx as i32, sy as i32 + 1, c, a);
+                }
+            }
+        }
+    }
+
+    // Square sun with halo and square moon (opposite side of the sky),
+    // arcing through the north-south vertical plane like the PS1 sky.
+    let dirs = [
+        (0.0f32, sun_h, sun_c, 0u8),
+        (0.0f32, -sun_h, -sun_c, 1u8),
+    ];
+    for (wx, wy, wz, which) in dirs {
+        let Some((sx, sy, _)) = sky_project(&basis, wx, wy, wz) else {
+            continue;
+        };
+        if which == 0 {
+            if sy - 50.0 > hy as f32 {
+                continue;
+            }
+            let c = (FOCAL * 15.0 / 100.0).round() as i32;
+            let ha = (FOCAL * 268.0 / 1000.0).round() as i32;
+            // Warm additive-looking halo layered outward from the core.
+            let halo = [
+                (ha, 0.08),
+                (ha * 3 / 4, 0.10),
+                (ha / 2, 0.12),
+                (c * 3 / 2, 0.16),
+            ];
+            for (half, alpha) in halo {
+                let col = rgb(255, 214, 140);
+                for yy in sy as i32 - half..=sy as i32 + half {
+                    if yy > hy || yy < 0 || yy >= fb.h as i32 {
+                        continue;
+                    }
+                    for xx in sx as i32 - half..=sx as i32 + half {
+                        if xx >= 0 && xx < fb.w as i32 {
+                            fb.blend(xx, yy, col, alpha);
+                        }
+                    }
+                }
+            }
+            let col = rgb(255, 244, 200);
+            for yy in sy as i32 - c..=sy as i32 + c {
+                if yy > hy || yy < 0 || yy >= fb.h as i32 {
+                    continue;
+                }
+                for xx in sx as i32 - c..=sx as i32 + c {
+                    if xx >= 0 && xx < fb.w as i32 {
+                        fb.put(xx, yy, col);
+                    }
+                }
+            }
+        } else {
+            if sy - 20.0 > hy as f32 {
+                continue;
+            }
+            let c = (FOCAL * 10.0 / 100.0).round() as i32;
+            let col = rgb(220, 225, 240);
+            for yy in sy as i32 - c..=sy as i32 + c {
+                if yy > hy || yy < 0 || yy >= fb.h as i32 {
+                    continue;
+                }
+                for xx in sx as i32 - c..=sx as i32 + c {
+                    if xx >= 0 && xx < fb.w as i32 {
+                        fb.put(xx, yy, col);
                     }
                 }
             }
         }
     }
+
+    // Drifting opaque cloud band on a flat deck overhead (same 34-puff layout
+    // and drift as the PS1 sky).
+    const CLOUD_H: f32 = 300.0;
+    const CLOUD_SPAN: i32 = 4096;
+    let drift = (day as i32 * 3) % CLOUD_SPAN;
+    let lit = fl.daylight;
+    let mut cc = (
+        (240.0 * lit).min(255.0),
+        (242.0 * lit).min(255.0),
+        (248.0 * lit).min(255.0),
+    );
+    let r_f = rain.clamp(0, 255) as f32 / 255.0;
+    let t_f = thunder.clamp(0, 255) as f32 / 255.0;
+    if r_f > 0.0 || t_f > 0.0 {
+        let g = (cc.0 + cc.1 + cc.2) / 3.0;
+        cc = (cc.0 + (g * 0.6 - cc.0) * (r_f * 0.95), cc.1 + (g * 0.6 - cc.1) * (r_f * 0.95), cc.2 + (g * 0.6 - cc.2) * (r_f * 0.95));
+        cc = (cc.0 * (1.0 - t_f * 0.95), cc.1 * (1.0 - t_f * 0.95), cc.2 * (1.0 - t_f * 0.95));
+    }
+    let cloud = rgb(cc.0 as u8, cc.1 as u8, cc.2 as u8);
+    for i in 0..34i32 {
+        let ox = ((i * 617) % CLOUD_SPAN) - CLOUD_SPAN / 2;
+        let oz = (((i * 971) + drift) % CLOUD_SPAN) - CLOUD_SPAN / 2;
+        if let Some((x, y, z2)) = sky_project(&basis, ox as f32, CLOUD_H, oz as f32) {
+            let hw = ((22000.0 / z2.max(1.0)) + (i & 3) as f32 * 3.0).clamp(4.0, 110.0) as i32;
+            let hh = (hw / 3).max(2);
+            let step = if i & 1 == 0 { hw / 2 } else { -(hw / 2) };
+            let xi = x as i32;
+            let yi = y as i32;
+            fb.fill_rect(xi - hw, yi - hh, hw * 2, hh * 2, cloud);
+            fb.fill_rect(
+                xi + step - hw / 2,
+                yi - hh * 2,
+                hw,
+                hh * 2,
+                cloud,
+            );
+        }
+    }
+    fb.clear_z();
 
     let mut lights = collect_lights(world, cam.x, cam.y, cam.z);
     if held_torch && lights.len() < 64 {
@@ -1718,7 +2017,7 @@ pub fn render_scene(
                         let alpha = if crate::is_water(b) { 0.62 } else { 0.95 };
                         // top face
                         let above = world.get(dim, bx, by + 1, bz);
-                        let sky_dark = if by as u8 >= sky_top[lz * CWU + lx] {
+                        let sky_dark = if (by as u8).saturating_add(1) >= sky_top[lz * CWU + lx] {
                             1.0
                         } else {
                             0.5
@@ -1771,7 +2070,7 @@ pub fn render_scene(
                         let x = bx as f32;
                         let y = by as f32;
                         let z = bz as f32;
-                        let sky_dark = if by as u8 >= sky_top[lz * CWU + lx] {
+                        let sky_dark = if (by as u8).saturating_add(1) >= sky_top[lz * CWU + lx] {
                             1.0
                         } else {
                             0.45
@@ -1823,7 +2122,7 @@ pub fn render_scene(
                         }
                         continue;
                     }
-                    let sky_dark = if by as u8 >= sky_top[lz * CWU + lx] {
+                    let sky_dark = if (by as u8).saturating_add(1) >= sky_top[lz * CWU + lx] {
                         1.0
                     } else {
                         // Under cover: check if open to sky on either side (simple)
@@ -1984,6 +2283,298 @@ pub fn render_scene(
     }
 }
 
+
+type HeldBox = (i16, i16, i16, i16, i16, i16);
+fn held_model(item: u8) -> [HeldBox; 5] {
+    const E: HeldBox = (0, 0, 0, 0, 0, 0);
+    match item {
+        crate::SLAB => [(0, 16, 0, 8, 0, 16), E, E, E, E],
+        crate::STAIRS_N | crate::STAIRS_E | crate::STAIRS_S | crate::STAIRS_W => {
+            [(0, 16, 0, 8, 0, 16), (0, 16, 8, 16, 0, 8), E, E, E]
+        }
+        crate::FENCE => [
+            (0, 6, 6, 9, 7, 9),
+            (0, 6, 12, 15, 7, 9),
+            (6, 10, 0, 16, 6, 10),
+            (10, 16, 6, 9, 7, 9),
+            (10, 16, 12, 15, 7, 9),
+        ],
+        crate::BED => [(0, 16, 0, 9, 0, 16), E, E, E, E],
+        crate::ENCHANT => [(0, 16, 0, 12, 0, 16), E, E, E, E],
+        _ => [(0, 16, 0, 16, 0, 16), E, E, E, E],
+    }
+}
+
+fn held_flat(item: u8) -> bool {
+    use crate::*;
+    match item {
+        FURNACE | BED | PISTON | ENCHANT | FENCE | GLASS | SLAB => false,
+        STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => false,
+        TORCH | RSTORCH | LEVER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
+        _ => blocks::is_cross_plant(item) || blocks::icon_tile(item) != blocks::face_tile(item, 0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn held_box_face(
+    fb: &mut Fb,
+    cache: &TileCache,
+    cx: f32,
+    cybase: f32,
+    r: f32,
+    h: f32,
+    b: HeldBox,
+    tiles: (u8, u8, u8),
+    shades: (u8, u8, u8),
+) {
+    let (x0, x1, y0, y1, z0, z1) = b;
+    let p = |x: f32, y: f32, z: f32| -> (f32, f32) {
+        (
+            cx + (x - z) * r / 16.0,
+            cybase - y * h / 16.0 + (x + z) * r / 32.0,
+        )
+    };
+    let uv = |u: f32, v: f32| (u, v);
+    let face = |fb: &mut Fb, verts: [(f32, f32); 4], uvs: [(f32, f32); 4], tile: u8, shade: u8| {
+        fb.tex_quad(cache, tile, verts, uvs, (shade, shade, shade));
+    };
+    let f = |v: i16| v as f32;
+    face(
+        fb,
+        [p(f(x0), f(y1), f(z0)), p(f(x1), f(y1), f(z0)), p(f(x0), f(y1), f(z1)), p(f(x1), f(y1), f(z1))],
+        [uv(f(x0), f(z0)), uv(f(x1), f(z0)), uv(f(x0), f(z1)), uv(f(x1), f(z1))],
+        tiles.0,
+        shades.0,
+    );
+    face(
+        fb,
+        [p(f(x0), f(y1), f(z1)), p(f(x1), f(y1), f(z1)), p(f(x0), f(y0), f(z1)), p(f(x1), f(y0), f(z1))],
+        [
+            uv(f(x0), 16.0 - f(y1)),
+            uv(f(x1), 16.0 - f(y1)),
+            uv(f(x0), 16.0 - f(y0)),
+            uv(f(x1), 16.0 - f(y0)),
+        ],
+        tiles.1,
+        shades.1,
+    );
+    face(
+        fb,
+        [p(f(x1), f(y1), f(z1)), p(f(x1), f(y1), f(z0)), p(f(x1), f(y0), f(z1)), p(f(x1), f(y0), f(z0))],
+        [
+            uv(16.0 - f(z1), 16.0 - f(y1)),
+            uv(16.0 - f(z0), 16.0 - f(y1)),
+            uv(16.0 - f(z1), 16.0 - f(y0)),
+            uv(16.0 - f(z0), 16.0 - f(y0)),
+        ],
+        tiles.2,
+        shades.2,
+    );
+}
+
+/// First-person held item in the bottom-right: the arm, then the held item
+/// as Java holds it (flat icon/tool or the block's 3D model), with idle bob
+/// and a downward dip while swinging. Mirrors the PS1 `draw_held_item`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_held_item(
+    fb: &mut Fb,
+    cache: &TileCache,
+    selected: u8,
+    tool: (u8, u8),
+    tick: u32,
+    swing: i32,
+    daylight: f32,
+) {
+    let bob = (((tick as f32 * 18.0).to_radians() * 256.0 / 360.0).sin() * 8.0) as i32;
+    let bob = (bob as i16) as i32; // ~-8..8
+    let dip = swing * 3;
+    let cx = 272i32 + swing / 2;
+    let cyt = 176i32 + bob + dip;
+    let r = 22i32;
+    let h = 22i32;
+    let wx = cx + 6;
+    let wy = cyt + h - 2;
+    let al = (daylight.clamp(0.0, 1.0) * 128.0) as u32;
+    let arm = |c: u32| {
+        ((c * (48 + al * 80 / 128)) / 128).clamp(20, 255) as u8
+    };
+    let light = |c: u8| -> u8 {
+        ((c as u32 * (48 + al * 80 / 128)) / 128).clamp(16, 255) as u8
+    };
+    if selected == crate::BOW {
+        let tile = blocks::icon_tile(selected);
+        let f = light(128);
+        fb.tex_quad(
+            cache,
+            tile,
+            [
+                ((wx - 58) as f32, (wy - 66) as f32),
+                ((wx + 8) as f32, (wy - 52) as f32),
+                ((wx - 44) as f32, (wy - 4) as f32),
+                ((wx + 22) as f32, (wy + 10) as f32),
+            ],
+            [(16.0, 0.0), (0.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            (f, f, f),
+        );
+    }
+    let q = |x: i32, y: i32, w: i32, h: i32| [(x as f32, y as f32), ((x + w) as f32, y as f32), ((x + w) as f32, (y + h) as f32), (x as f32, (y + h) as f32)];
+    let _ = q;
+    // Sleeve + cuff shadow + forearm + lit edge + fist + knuckle break.
+    fb.fill_quad(
+        [
+            ((wx + 16) as f32, (wy + 30) as f32),
+            ((wx + 50) as f32, (wy + 20) as f32),
+            ((wx + 54) as f32, (wy + 78) as f32),
+            ((wx + 88) as f32, (wy + 58) as f32),
+        ],
+        (arm(96), arm(126), arm(178)),
+    );
+    fb.fill_quad(
+        [
+            ((wx + 14) as f32, (wy + 31) as f32),
+            ((wx + 34) as f32, (wy + 25) as f32),
+            ((wx + 36) as f32, (wy + 55) as f32),
+            ((wx + 56) as f32, (wy + 49) as f32),
+        ],
+        (arm(70), arm(94), arm(136)),
+    );
+    fb.fill_quad(
+        [
+            ((wx - 8) as f32, (wy + 8) as f32),
+            ((wx + 26) as f32, (wy - 2) as f32),
+            ((wx + 26) as f32, (wy + 66) as f32),
+            ((wx + 60) as f32, (wy + 44) as f32),
+        ],
+        (arm(186), arm(138), arm(106)),
+    );
+    fb.fill_quad(
+        [
+            ((wx - 8) as f32, (wy + 8) as f32),
+            ((wx + 26) as f32, (wy - 2) as f32),
+            ((wx + 22) as f32, (wy + 22) as f32),
+            ((wx + 56) as f32, (wy + 12) as f32),
+        ],
+        (arm(214), arm(164), arm(128)),
+    );
+    fb.fill_quad(
+        [
+            ((wx - 12) as f32, (wy - 10) as f32),
+            ((wx + 22) as f32, (wy - 18) as f32),
+            ((wx - 4) as f32, (wy + 12) as f32),
+            ((wx + 30) as f32, (wy + 2) as f32),
+        ],
+        (arm(212), arm(160), arm(124)),
+    );
+    fb.fill_quad(
+        [
+            ((wx - 10) as f32, (wy - 2) as f32),
+            ((wx + 20) as f32, (wy - 9) as f32),
+            ((wx - 8) as f32, (wy + 3) as f32),
+            ((wx + 22) as f32, (wy - 4) as f32),
+        ],
+        (arm(150), arm(108), arm(84)),
+    );
+    if selected == crate::AIR {
+        if tool.1 > 0 {
+            let base = blocks::tool_tint(tool.1);
+            let f = 48 + al * 80 / 128;
+            let tint = (
+                ((base.0 as u32 * f) / 128).clamp(16, 255) as u8,
+                ((base.1 as u32 * f) / 128).clamp(16, 255) as u8,
+                ((base.2 as u32 * f) / 128).clamp(16, 255) as u8,
+            );
+            let tile = blocks::tool_tile(tool.0);
+            fb.tex_quad(
+                cache,
+                tile,
+                [
+                    ((wx - 58) as f32, (wy - 66) as f32),
+                    ((wx + 8) as f32, (wy - 52) as f32),
+                    ((wx - 44) as f32, (wy - 4) as f32),
+                    ((wx + 22) as f32, (wy + 10) as f32),
+                ],
+                [(16.0, 0.0), (0.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+                tint,
+            );
+        }
+        return;
+    }
+    if selected == crate::BOW {
+        return;
+    }
+    if let Some((class, tier)) = crate::inventory::tool_item_info(selected) {
+        let base = blocks::tool_tint(tier);
+        let f = 48 + al * 80 / 128;
+        let tint = (
+            ((base.0 as u32 * f) / 128).clamp(16, 255) as u8,
+            ((base.1 as u32 * f) / 128).clamp(16, 255) as u8,
+            ((base.2 as u32 * f) / 128).clamp(16, 255) as u8,
+        );
+        let tile = blocks::tool_tile(class);
+        fb.tex_quad(
+            cache,
+            tile,
+            [
+                ((wx - 58) as f32, (wy - 66) as f32),
+                ((wx + 8) as f32, (wy - 52) as f32),
+                ((wx - 44) as f32, (wy - 4) as f32),
+                ((wx + 22) as f32, (wy + 10) as f32),
+            ],
+            [(16.0, 0.0), (0.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            tint,
+        );
+        return;
+    }
+    if held_flat(selected) {
+        let tile = blocks::icon_tile(selected);
+        let f = (48 + al * 80 / 128) as u8;
+        fb.tex_quad(
+            cache,
+            tile,
+            [
+                ((wx - 58) as f32, (wy - 66) as f32),
+                ((wx + 8) as f32, (wy - 52) as f32),
+                ((wx - 44) as f32, (wy - 4) as f32),
+                ((wx + 22) as f32, (wy + 10) as f32),
+            ],
+            [(16.0, 0.0), (0.0, 0.0), (16.0, 16.0), (0.0, 16.0)],
+            (f, f, f),
+        );
+        return;
+    }
+    // Held block model: a cube or slab/stairs/fence/bed/enchant shape.
+    let lit = |base: u32| (base * (48 + al * 80 / 128) / 128).clamp(16, 255) as u8;
+    let shades = (lit(128), lit(98), lit(72));
+    let side = match selected {
+        crate::FURNACE | crate::GLASS | crate::PISTON => blocks::icon_tile(selected),
+        _ => blocks::face_tile(selected, 4),
+    };
+    let tiles = (
+        blocks::face_tile(selected, 2),
+        side,
+        if side == blocks::face_tile(selected, 4) {
+            blocks::face_tile(selected, 0)
+        } else {
+            side
+        },
+    );
+    let cybase = cyt as f32 - r as f32 / 2.0 + h as f32;
+    for bx in held_model(selected).iter() {
+        if bx.1 > bx.0 {
+            held_box_face(
+                fb,
+                cache,
+                cx as f32,
+                cybase,
+                r as f32,
+                h as f32,
+                *bx,
+                tiles,
+                shades,
+            );
+        }
+    }
+}
 
 /// Rain streaks and lightning flash over the rendered scene.
 pub fn draw_weather(fb: &mut Fb, sim: &crate::sim::Sim, frame: u32) {

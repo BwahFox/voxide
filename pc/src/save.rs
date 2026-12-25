@@ -176,6 +176,9 @@ pub struct Player {
     pub selected: u8,
     // --- runtime (not saved, or saved elsewhere) ---
     pub pitch: i16,
+    /// Sub-angle fractional accumulator (Q8 fraction), matching PS1 look.
+    pub yaw_frac: i32,
+    pub pitch_frac: i32,
     pub vy: i32,
     pub on_ground: bool,
     pub fly: bool,
@@ -217,6 +220,8 @@ impl Player {
             stock: inventory::SlotInventory::new(),
             selected: AIR,
             pitch: 0,
+            yaw_frac: 0,
+            pitch_frac: 0,
             vy: 0,
             on_ground: true,
             fly: false,
@@ -1217,6 +1222,260 @@ pub fn load_world(card: &mut CardFile, slot: u8) -> Result<WorldSave, &'static s
         Err(psx_mc::Error::NotFound | psx_mc::Error::NotFormatted) => Err("NO SAVE ON THIS CARD"),
         Err(_) => Err("SAVE CANNOT BE READ"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Hidden VXDM demo files (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`)
+// ---------------------------------------------------------------------------
+pub const MAX_DEMO_SLOTS: usize = 99;
+pub const DEMO_TITLE: &str = "VOXIDE DEMO";
+
+pub fn demo_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
+    let mut out = *b"BESLES-00000VXDEMO00";
+    let n = slot as usize + 1;
+    out[18] = b'0' + (n / 10) as u8;
+    out[19] = b'0' + (n % 10) as u8;
+    out
+}
+
+pub fn demo_slot_of(name: &str) -> Option<u8> {
+    let b = name.as_bytes();
+    if b.len() != psx_mc::MAX_NAME_LEN || &b[..18] != b"BESLES-00000VXDEMO" {
+        return None;
+    }
+    let d0 = b[18].checked_sub(b'0')?;
+    let d1 = b[19].checked_sub(b'0')?;
+    if d0 > 9 || d1 > 9 {
+        return None;
+    }
+    let n = d0 as u16 * 10 + d1 as u16;
+    if n == 0 || n > MAX_DEMO_SLOTS as u16 {
+        None
+    } else {
+        Some((n - 1) as u8)
+    }
+}
+
+pub fn is_demo_file(name: &[u8]) -> bool {
+    name.len() >= 20 && &name[..18] == b"BESLES-00000VXDEMO"
+}
+
+/// One hidden recorded demo file on the card.
+#[derive(Copy, Clone, Debug)]
+pub struct DemoEntry {
+    pub slot: u8,
+    pub blocks: u8,
+    pub name: [u8; NAME_BYTES],
+    pub frames: u32,
+    pub sim_ticks: u32,
+    pub valid: bool,
+}
+
+pub const DEMO_CAP: usize = 15;
+
+#[derive(Clone)]
+pub struct Demos {
+    pub card: bool,
+    pub count: usize,
+    pub entries: [DemoEntry; DEMO_CAP],
+    pub free: usize,
+}
+
+/// List the hidden demo files and validate each VXDM payload/snapshot.
+pub fn demos(card: &mut CardFile) -> Demos {
+    let mut out = Demos {
+        card: false,
+        count: 0,
+        entries: [DemoEntry {
+            slot: 0,
+            blocks: 0,
+            name: *b"BAD DEMO",
+            frames: 0,
+            sim_ticks: 0,
+            valid: false,
+        }; DEMO_CAP],
+        free: 0,
+    };
+    match card.is_formatted() {
+        Ok(true) => {}
+        _ => return out,
+    }
+    out.card = true;
+    let Ok(list) = card.list() else {
+        out.card = false;
+        return out;
+    };
+    let mut used = 0usize;
+    for e in list {
+        used += e.blocks as usize;
+        let Some(slot) = demo_slot_of(e.name()) else {
+            continue;
+        };
+        if out.count >= DEMO_CAP {
+            continue;
+        }
+        let mut entry = DemoEntry {
+            slot,
+            blocks: e.blocks,
+            name: *b"BAD DEMO",
+            frames: 0,
+            sim_ticks: 0,
+            valid: false,
+        };
+        if let Ok(buf) = card.read(e.name()) {
+            if let Some(h) = crate::demo::parse_file(&buf) {
+                let at = crate::demo::HEADER_LEN
+                    + h.input_len as usize
+                    + h.sim_len as usize
+                    + h.audio_len as usize;
+                let end = at + h.snapshot_len as usize;
+                if end == buf.len() && payload_valid(&buf[at..end]) {
+                    entry.name = h.world_name;
+                    entry.frames = h.frame_count;
+                    entry.sim_ticks = h.sim_ticks;
+                    entry.valid = true;
+                }
+            }
+        }
+        out.entries[out.count] = entry;
+        out.count += 1;
+    }
+    out.free = psx_mc::DATA_BLOCKS.saturating_sub(used);
+    out
+}
+
+pub fn delete_demo(card: &mut CardFile, slot: u8) -> Result<(), &'static str> {
+    if slot as usize >= MAX_DEMO_SLOTS {
+        return Err("DELETE FAILED");
+    }
+    let name = demo_name(slot);
+    let name = std::str::from_utf8(&name).map_err(|_| "DELETE FAILED")?;
+    card.delete(name).map_err(|e| match e {
+        psx_mc::Error::NoCard => "NO MEMORY CARD IN SLOT 1",
+        _ => "DELETE FAILED",
+    })?;
+    card.save().map_err(|_| "DELETE FAILED")?;
+    Ok(())
+}
+
+/// Write an assembled VXDM file into the first free hidden demo slot.
+pub fn write_demo(card: &mut CardFile, mut data: Vec<u8>) -> Result<u8, &'static str> {
+    match card.is_formatted() {
+        Ok(true) => {}
+        Ok(false) => return Err("INSERT A FORMATTED MEMORY CARD"),
+        Err(_) => return Err("NO MEMORY CARD IN SLOT 1"),
+    }
+    let used: Vec<u8> = card
+        .list()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| demo_slot_of(e.name()))
+        .collect();
+    let slot = (0u8..MAX_DEMO_SLOTS as u8)
+        .find(|s| !used.contains(s))
+        .ok_or("MEMORY CARD FULL")?;
+    if !crate::demo::patch_slot(&mut data, slot) {
+        return Err("DEMO SAVE FAILED");
+    }
+    let name = demo_name(slot);
+    let name = std::str::from_utf8(&name).map_err(|_| "DEMO SAVE FAILED")?;
+    card.write(name, DEMO_TITLE, &data).map_err(|e| match e {
+        psx_mc::Error::NoSpace => "MEMORY CARD FULL",
+        _ => "DEMO SAVE FAILED",
+    })?;
+    card.save().map_err(|_| "DEMO SAVE FAILED")?;
+    Ok(slot)
+}
+
+/// Read one card demo file (validated by the caller via parse_file).
+pub fn read_demo(card: &mut CardFile, slot: u8) -> Result<Vec<u8>, &'static str> {
+    let name = demo_name(slot);
+    let name = std::str::from_utf8(&name).map_err(|_| "BAD DEMO")?;
+    match card.read(name) {
+        Ok(buf) => Ok(buf),
+        Err(psx_mc::Error::NoCard) => Err("NO MEMORY CARD IN SLOT 1"),
+        Err(_) => Err("BAD DEMO"),
+    }
+}
+
+/// Whether a VOXS payload slice is a save this build can read, without
+/// changing the live world or the edit store.
+pub fn payload_valid(buf: &[u8]) -> bool {
+    let len = buf.len();
+    if len < 6 || buf[..4] != MAGIC {
+        return false;
+    }
+    let ver = get_u16(buf, 4);
+    if !(24..=VERSION).contains(&ver) {
+        return false;
+    }
+    let l = layout(ver);
+    len >= l.hdr && check_contents(buf, l)
+}
+
+/// Prune a packed VOXS snapshot in place to edits whose bounding box touches
+/// a kept chunk, moving the sign/vehicle tail and updating the edit count.
+/// Returns the new payload length; None leaves the caller to use the full
+/// snapshot. Only the current packed format (v21+) is pruned.
+pub fn prune_payload_in_place(
+    buf: &mut [u8],
+    keep: impl FnMut(u8, i32, i32) -> bool,
+) -> Option<usize> {
+    let len = buf.len();
+    if len < 6 || buf[..4] != MAGIC {
+        return None;
+    }
+    let ver = get_u16(buf, 4);
+    if !(24..=VERSION).contains(&ver) {
+        return None;
+    }
+    let l = layout(ver);
+    if len < l.hdr {
+        return None;
+    }
+    let chests = buf[l.counts] as usize;
+    let furnaces = buf[l.counts + 1] as usize;
+    let mut at = l.hdr;
+    for _ in 0..chests {
+        if l.slots {
+            at += l.pos + CHEST_SLOTS_BYTES;
+        } else if l.packed {
+            if at + l.pos + CHEST_BITS > len {
+                return None;
+            }
+            let held: usize = buf[at + l.pos..at + l.pos + CHEST_BITS]
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            at += chest_len_packed(l.pos, &buf[at + l.pos..at + l.pos + CHEST_BITS], held);
+        } else {
+            at += l.pos + BLOCK_KINDS * 2;
+        }
+    }
+    at += furnaces * furn_rec(l);
+    let edit_off = at;
+    if edit_off > len {
+        return None;
+    }
+    let edit_len = Edits::validate_packed(&buf[edit_off..])?;
+    let sign_off = edit_off + edit_len;
+    let sign_len = Signs::validate(buf.get(sign_off..)?)?;
+    if sign_off + sign_len > len {
+        return None;
+    }
+    let tail_off = sign_off + sign_len;
+    let tail_len = (len - tail_off).min(1 + 1 + crate::vehicle::MAX_VEH * crate::vehicle::REC_BYTES);
+    let pr = Edits::prune_packed_in_place(&mut buf[edit_off..edit_off + edit_len], keep)?;
+    let new_sign_off = edit_off + pr.len;
+    if new_sign_off != sign_off && sign_len != 0 {
+        buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
+    }
+    let new_tail = new_sign_off + sign_len;
+    if tail_len > 0 && new_tail != tail_off {
+        buf.copy_within(tail_off..tail_off + tail_len, new_tail);
+    }
+    put_u16(buf, l.counts + 2, pr.records as u16);
+    Some(new_tail + tail_len)
 }
 
 /// Read a save directly from a raw payload file or a card image + slot.

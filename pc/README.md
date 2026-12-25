@@ -3,8 +3,9 @@
 Native desktop port of VoXide Deluxe, kept on the `pc-port` branch. It shares
 the PS1 world format, terrain generator, save payloads and gameplay rules,
 including the 1.1.0 sloped-rail/minecart/boat systems, VOXS v26 saves and
-layout revision 1. VXDM demo recording/playback/attract mode and some render/UI
-polish remain to be ported for full 1:1 parity (see `docs/PC-PARITY.md`).
+layout revision 1, VXDM demo recording/playback and continuous attract mode,
+per-demo `LAYOUT<n>.DAT` loading, shared mob face/body textures and first-person
+held-item/sky rendering. Remaining polish is tracked in `docs/PC-PARITY.md`.
 
 The crate is a standalone Rust workspace (`voxide-pc`) driven by a 320×240
 software renderer and SDL2 for windowing, input and sound.
@@ -106,10 +107,22 @@ PS1 behaviour (the first save asks for confirmation, the second formats).
   first frames, `--skip-intro` to bypass); `T` stop a jukebox track, `Esc`
   pause / back, `F3` debug overlay,
   `F1` hide the HUD, `L` toggle the time-of-day lock (saved in the world flags)
-- World list shows mode, world type, difficulty, day, edits, dimension, health
+- Title screen: PLAY GAME opens the WORLDS list (CREATE NEW WORLD + saves),
+  CONTROLS (two pages, `Tab` flips), SETTINGS, CREDITS and ATTRACT MODE, with
+  the live spawn vista, title splashes and song-end demo attract matching PS1.
+  World list shows mode, world type, difficulty, day, edits, dimension, health
   and version for the highlighted save, and opens on the last world used.
   `C` copies the selected save into the first free slot; `Delete` twice erases
-  it (same card/icon rules as PS1's Select and Square).
+  it; `T` opens the hidden DEMOS list (same card/icon rules as PS1's Select,
+  Square and Triangle).
+- Demo recording and playback: pausing in a world offers `RECORD DEMO`, which
+  picks a 1..4 block card budget, clean-reloads the snapshot and records a
+  VXDM v2 file on the card (`BESLES-00000VXDEMO01..99`, `VOXIDE DEMO`). Pause
+  while recording to `STOP RECORDING...` and save or discard; SAVE WORLD,
+  LOAD WORLD and SAVE AND QUIT ask to save/discard first. Playback from DEMOS
+  or title attract/CD `assets/demos/DEMO<n>.VXD` replays the recorded semantic
+  input with its frozen layout revision, records jukebox commands, blocks
+  pause/card actions, and cancels on any real key/mouse/gamepad input.
 - Loading a world with unsaved changes (or quitting to desktop) asks for a
   second Enter; options add LOOK SPEED Y, TOGGLE SPRINT/SNEAK and a 30 FPS CAP
   for smoother chunk streaming on slower machines. Fresh profiles default UI
@@ -155,7 +168,14 @@ Implemented on the PC port:
 - Dropped items render as textured, bobbing, spinning sprite quads; mobs
   reuse the shared PS1 face tiles, palette-tinted body-hide texture and
   distance leg LOD (pig, cow, sheep, chicken, zombie, skeleton, spider,
-  sapper, wraith, ember, wailer, charred, villager, wolf).
+  sapper, wraith, ember, wailer, charred, villager, wolf). The first-person
+  arm holds the selected block/item/tool/bow model; the sky draws the PS1
+  horizon haze, square sun/moon, day/night stars, drifting cloud deck and
+  sunset warmth; terrain top-surface lighting and menu tick parity match PS1
+  (inventory/chest/furnace leave the world running).
+- VXDM v2 demos: recording/playback, DEMOS list on the world list (`T`),
+  `assets/demos/DEMO*.VXD` discovery, title-song-end attract, ATTRACT MODE
+  chain, demo guards and per-demo `LAYOUT0.DAT`/`LAYOUT1.DAT` loading.
 - Diagonal stair-step lines of one block (horizontal and 3D), and thickness
   2..16 diagonal ribbons (stair walls/ramps/decks), are one edit record each,
   saved in VOXS v26 (v24/v25 still load); adjacent same-wall doors share their
@@ -169,12 +189,11 @@ Implemented on the PC port:
 - Soundtrack scheduling and the in-game jukebox, using the shared track table
   and decoding `assets/music/MUSIC<n>.XA` on demand (see below).
 
-Not included on PC yet: the PS1 system-area logo/license screen, the PS1 demo
-recording/playback and continuous attract mode (VXDM / CD DEMO*.VXD / DEMOS
-list), and optical-drive audio CD playback (the jukebox lists the built-in
-soundtrack only). The inventory/chest/furnace screens follow the PS1 slot
-layout and grammar, with keyboard controls laid over the same actions; gamepad
-input and the shared frozen layout revision are live.
+Not included on PC yet: the PS1 system-area logo/license screen and
+optical-drive audio CD playback (the jukebox lists the built-in soundtrack
+only; PC demos load from `assets/demos`). The inventory/chest/furnace screens
+follow the PS1 slot layout and grammar, with keyboard controls laid over the
+same actions; gamepad input and the shared frozen layout revision are live.
 
 ## Music
 
@@ -230,7 +249,7 @@ possible too.
 ```
 voxide-pc [--card PATH] [play]
 voxide-pc [--card PATH] [--scale N|auto] [--fullscreen|--windowed] [--skip-intro]
-voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky] [--load-slot N]
+voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky] [--load-slot N] [--demo N]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image
@@ -257,8 +276,9 @@ pc/target/release/voxide-pc --card /tmp/test.mcd --shot /tmp/shot.ppm \
 `pc/build.rs` copies the shared PS1 source files from `game/src/` into
 `OUT_DIR` on every build and `include!`s them:
 
-- `bstate.rs`, `mode.rs`, `edits.rs`, `shape.rs`, `texdata.rs`, `tex.rs`,
-  `units.rs`, `music_plan.rs`, `musicdata.rs`, `card_icon.rs`
+- `bstate.rs`, `mode.rs`, `inventory.rs`, `layoutfile.rs`, `introdata.rs`,
+  `edits.rs`, `shape.rs`, `texdata.rs`, `tex.rs`, `units.rs`,
+  `music_plan.rs`, `musicdata.rs`, `card_icon.rs`, `demo.rs`
 - gameplay rule modules shared directly: `blast.rs`, `flame.rs`, `redstone.rs`,
   `mob.rs`, `sleep.rs`, `bow.rs`
 - `vehicle.rs` is a host port of the PS1 vehicle fixed-point physics and VOXS

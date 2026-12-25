@@ -58,6 +58,10 @@ pub mod musicdata {
 pub mod card_icon {
     include!(concat!(env!("OUT_DIR"), "/card_icon.rs"));
 }
+/// VXDM v2 demo format and semantic input codec shared with the PS1 build.
+pub mod demo {
+    include!(concat!(env!("OUT_DIR"), "/demo.rs"));
+}
 
 pub mod audio;
 pub mod blast {
@@ -72,6 +76,7 @@ pub mod flame {
     include!(concat!(env!("OUT_DIR"), "/flame.rs"));
 }
 pub mod font;
+pub mod demo_run;
 pub mod game;
 pub mod intro;
 pub mod layout;

@@ -76,6 +76,15 @@ pub enum Screen {
     SignEdit { slot: u8 },
     Jukebox,
     Dead,
+    DemoList { from_title: bool },
+    DemoBlocks {
+        min: usize,
+        max: usize,
+        free: usize,
+        snapshot_len: usize,
+        chosen: usize,
+    },
+    RecordChoice { kind: u8 },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -91,6 +100,7 @@ pub struct NewWorldOpts {
     pub flat: bool,
     pub sky: bool,
     pub peaceful: bool,
+    pub name_text: String,
     pub seed_text: String,
     pub sel: usize,
 }
@@ -102,6 +112,7 @@ impl Default for NewWorldOpts {
             flat: false,
             sky: false,
             peaceful: false,
+            name_text: String::new(),
             seed_text: String::new(),
             sel: 0,
         }
@@ -258,6 +269,7 @@ pub struct Game {
     pub sim: crate::sim::Sim,
     pub mouse_prev: [bool; 5],
     pub bow_kick: i32,
+    pub swing: i32,
     pub fish_t: u16,
     pub music: crate::music::Music,
     pub music_clock: u64,
@@ -271,6 +283,28 @@ pub struct Game {
     pub sneak_latched: bool,
     pub riding: i8,
     pub load_delete_armed: bool,
+    // VXDM demo runtime (recording/playback/attract).
+    pub demo: crate::demo_run::DemoRun,
+    pub demo_list: Vec<save::DemoEntry>,
+    pub demo_sel: usize,
+    pub demo_delete_armed: bool,
+    pub demo_choice_sel: usize,
+    pub demo_attract_loop: bool,
+    pub demo_pending: Option<(crate::demo_run::AttractDemo, bool)>,
+    pub demo_mouse_dx: i32,
+    pub demo_mouse_dy: i32,
+    pub demo_frame_tick: u32,
+    pub title_notice: String,
+    pub title_notice_t: u16,
+    pub title_t: u32,
+    pub load_from_title: bool,
+    pub demo_pending_action: u8,
+    pub title_vista_ready: bool,
+    pub title_spawn: (i32, i32),
+    pub demo_pending_buttons: u16,
+    pub demo_hotbar_target: Option<usize>,
+    pub new_world_error: bool,
+    pub controls_page: u8,
 }
 
 impl Game {
@@ -395,6 +429,7 @@ impl Game {
             sim: crate::sim::Sim::new(),
             mouse_prev: [false; 5],
             bow_kick: 0,
+            swing: 0,
             fish_t: 0,
             music,
             music_clock: 0,
@@ -407,13 +442,34 @@ impl Game {
             sneak_latched: false,
             riding: -1,
             load_delete_armed: false,
+            demo: crate::demo_run::DemoRun::new(),
+            demo_list: Vec::new(),
+            demo_sel: 0,
+            demo_delete_armed: false,
+            demo_choice_sel: 0,
+            demo_attract_loop: false,
+            demo_pending: None,
+            demo_mouse_dx: 0,
+            demo_mouse_dy: 0,
+            demo_frame_tick: 0,
+            title_notice: String::new(),
+            title_notice_t: 0,
+            title_t: 0,
+            load_from_title: true,
+            demo_pending_action: 0,
+            title_vista_ready: false,
+            title_spawn: (8, 8),
+            demo_pending_buttons: 0,
+            demo_hotbar_target: None,
+            new_world_error: false,
+            controls_page: 0,
         };
         g.audio.mixer.set_volume(g.settings.sfx_volume as i32);
         Ok(g)
     }
 
     pub fn wants_mouse_capture(&self) -> bool {
-        self.screen == Screen::World
+        self.screen == Screen::World && !self.demo.playing()
     }
     pub fn wants_text_input(&self) -> bool {
         matches!(self.screen, Screen::SignEdit { .. } | Screen::NewWorld)
@@ -453,6 +509,16 @@ impl Game {
     // --------------------------------------------------------------------
     pub fn handle_events(&mut self, events: &[Event]) {
         for ev in events {
+            if self.demo.playing() {
+                match ev {
+                    Event::Quit => self.quit = true,
+                    Event::Key { down: true, .. }
+                    | Event::MouseButton { down: true, .. }
+                    | Event::Wheel { .. } => self.demo.note_real_event(),
+                    _ => {}
+                }
+                continue;
+            }
             match ev {
                 Event::Quit => self.quit = true,
                 Event::Key { sc, down, shift, ctrl } => {
@@ -460,6 +526,42 @@ impl Game {
                         let fresh = self.keys.insert(*sc);
                         if fresh && self.screen == Screen::World {
                             self.key_world_edge(*sc);
+                        }
+                        if fresh && self.demo.recording() {
+                            use psx_pad::button;
+                            match self.screen {
+                                Screen::World => {
+                                    if *sc == SC_E {
+                                        self.demo_pending_buttons |= button::TRIANGLE;
+                                    } else if *sc == SC_Q {
+                                        self.demo_pending_buttons |= button::SELECT;
+                                    } else if (SC_1..=SC_9).contains(&sc) {
+                                        self.demo_hotbar_target = Some((*sc - SC_1) as usize);
+                                    } else if *sc == SC_0 {
+                                        self.demo_hotbar_target = Some(8);
+                                    }
+                                }
+                                Screen::Inventory
+                                | Screen::Chest(_)
+                                | Screen::Furnace(_) => {
+                                    let bit = match *sc {
+                                        SC_UP | SC_W => Some(button::UP),
+                                        SC_DOWN | SC_S => Some(button::DOWN),
+                                        SC_LEFT | SC_A => Some(button::LEFT),
+                                        SC_RIGHT | SC_D => Some(button::RIGHT),
+                                        SC_RETURN | SC_SPACE => Some(button::CROSS),
+                                        SC_Q | SC_ESCAPE => Some(button::CIRCLE),
+                                        SC_X => Some(button::SQUARE),
+                                        SC_T => Some(button::TRIANGLE),
+                                        SC_TAB => Some(if *shift { button::L1 } else { button::R1 }),
+                                        _ => None,
+                                    };
+                                    if let Some(b) = bit {
+                                        self.demo_pending_buttons |= b;
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                         if fresh && *sc == SC_F11 {
                             self.set_display_fullscreen(!self.display_fullscreen);
@@ -474,7 +576,14 @@ impl Game {
                 Event::Text(c) => self.on_text(*c),
                 Event::MouseMove { dx, dy, .. } => {
                     if self.screen == Screen::World {
-                        self.look_mouse(*dx, *dy);
+                        if self.demo.recording() {
+                            self.demo_mouse_dx =
+                                (self.demo_mouse_dx + *dx).clamp(-1024, 1024);
+                            self.demo_mouse_dy =
+                                (self.demo_mouse_dy + *dy).clamp(-1024, 1024);
+                        } else {
+                            self.look_mouse(*dx, *dy);
+                        }
                     }
                 }
                 Event::MouseButton { button, down } => {
@@ -487,7 +596,11 @@ impl Game {
                         let cur = self.save.player.stock.selected as i32;
                         let n = HOTBAR_VIS as i32;
                         let ns = (cur - y.signum()).rem_euclid(n) as usize;
-                        self.select_hotbar(ns);
+                        if self.demo.recording() {
+                            self.demo_hotbar_target = Some(ns);
+                        } else {
+                            self.select_hotbar(ns);
+                        }
                     }
                 }
             }
@@ -515,6 +628,28 @@ impl Game {
             return;
         }
         self.pad_connected = true;
+        if self.demo.playing() {
+            // Real pad activity cancels demo playback; measure from the
+            // captured resting centre so a slightly off-centre pad is ignored.
+            if self.pad_cal.is_none() {
+                let m = raw.axes[..4]
+                    .iter()
+                    .map(|a| (*a as i32).abs())
+                    .max()
+                    .unwrap_or(0);
+                if m < 16000 {
+                    self.pad_cal = Some([raw.axes[0], raw.axes[1], raw.axes[2], raw.axes[3]]);
+                }
+            }
+            let cal = self.pad_cal.unwrap_or([0; 4]);
+            let moved = (0..4).any(|i| {
+                ((raw.axes[i] as i32) - (cal[i] as i32)).abs() > 15000
+            });
+            if raw.buttons != 0 || moved {
+                self.demo.note_real_event();
+            }
+            return;
+        }
         if self.pad_cal.is_none() {
             // A worn pad may rest off-centre; capture the first near-rest
             // sample (within half scale) as its centre, like PS1 demo cancel.
@@ -672,7 +807,8 @@ impl Game {
             Screen::LoadList { from_title } => self.key_load_list(sc, from_title),
             Screen::NewWorld => self.key_new_world(sc),
             Screen::Settings { from_title } => self.key_settings(sc, from_title),
-            Screen::Controls | Screen::Credits => {
+            Screen::Controls => self.key_controls(sc),
+            Screen::Credits => {
                 if sc == SC_ESCAPE || sc == SC_RETURN || sc == SC_SPACE {
                     self.audio.play(self.audio.click());
                     self.screen = Screen::Title;
@@ -690,16 +826,28 @@ impl Game {
                     self.respawn();
                 }
             }
+            Screen::DemoList { from_title } => self.key_demo_list(sc, from_title),
+            Screen::DemoBlocks { min, max, chosen, .. } => {
+                self.key_demo_blocks(sc, min, max, chosen)
+            }
+            Screen::RecordChoice { kind } => self.key_record_choice(sc, kind),
         }
     }
 
     fn on_text(&mut self, c: char) {
         match self.screen {
             Screen::NewWorld => {
-                if self.new_world.sel == 3 {
+                if self.new_world.sel == 0 {
+                    let u = c.to_ascii_uppercase();
+                    if (0x20..=0x7E).contains(&(u as u8)) && self.new_world.name_text.len() < 8 {
+                        self.new_world.name_text.push(u);
+                        self.new_world_error = false;
+                    }
+                } else if self.new_world.sel == 1 {
                     if c.is_ascii_digit() || (c == '-' && self.new_world.seed_text.is_empty()) {
                         if self.new_world.seed_text.len() < 11 {
                             self.new_world.seed_text.push(c);
+                            self.new_world_error = false;
                         }
                     }
                 }
@@ -728,7 +876,7 @@ impl Game {
     // Menu keys
     // --------------------------------------------------------------------
     fn key_title(&mut self, sc: i32) {
-        let items = 6;
+        let items = 5;
         if sc == SC_UP || sc == SC_W {
             self.menu_sel = (self.menu_sel + items - 1) % items;
             self.audio.play(self.audio.click());
@@ -739,42 +887,67 @@ impl Game {
             self.audio.play(self.audio.confirm());
             match self.menu_sel {
                 0 => {
-                    self.new_world = NewWorldOpts::default();
-                    self.screen = Screen::NewWorld;
-                }
-                1 => {
                     self.open_load_list(true);
                 }
+                1 => self.screen = Screen::Controls,
                 2 => {
                     self.settings_sel = 0;
                     self.settings_msg.clear();
                     self.screen = Screen::Settings { from_title: true };
                 }
-                3 => self.screen = Screen::Controls,
-                4 => self.screen = Screen::Credits,
-                _ => self.quit = true,
+                3 => self.screen = Screen::Credits,
+                _ => {
+                    let seed = self
+                        .title_t
+                        .wrapping_mul(2_654_435_761)
+                        ^ self.music_clock as u32;
+                    if let Some(choice) =
+                        self.demo.pick_title_attract(seed, &mut self.card)
+                    {
+                        self.demo_pending = Some((choice, true));
+                    } else if !crate::demo_run::DemoRun::disc_present() {
+                        self.title_notice = "INSERT GAME DISC".into();
+                        self.title_notice_t = 180;
+                        self.audio.play(self.audio.click());
+                    } else {
+                        self.title_notice = "NO DEMOS AVAILABLE".into();
+                        self.title_notice_t = 180;
+                        self.audio.play(self.audio.click());
+                    }
+                }
             }
         } else if sc == SC_ESCAPE {
             self.quit = true;
         }
     }
 
+    fn key_controls(&mut self, sc: i32) {
+        if matches!(sc, SC_TAB | SC_LEFT | SC_A | SC_RIGHT | SC_D) {
+            self.controls_page ^= 1;
+            self.audio.play(self.audio.click());
+        } else if sc == SC_ESCAPE || sc == SC_RETURN || sc == SC_SPACE {
+            self.audio.play(self.audio.click());
+            self.screen = Screen::Title;
+        }
+    }
+
     fn key_new_world(&mut self, sc: i32) {
         match sc {
             SC_UP | SC_W => {
-                self.new_world.sel = (self.new_world.sel + 3) % 4;
+                self.new_world.sel = (self.new_world.sel + 7) % 8;
+                self.new_world_error = false;
                 self.audio.play(self.audio.click());
             }
             SC_DOWN | SC_S => {
-                self.new_world.sel = (self.new_world.sel + 1) % 4;
+                self.new_world.sel = (self.new_world.sel + 1) % 8;
+                self.new_world_error = false;
                 self.audio.play(self.audio.click());
             }
             SC_LEFT | SC_A | SC_RIGHT | SC_D => {
                 let left = sc == SC_LEFT || sc == SC_A;
                 match self.new_world.sel {
-                    0 => self.new_world.creative = !self.new_world.creative,
-                    1 => {
-                        // Cycle NORMAL -> FLAT -> SKY ISLANDS -> NORMAL.
+                    3 => {
+                        // NORMAL -> FLAT -> SKY ISLANDS -> NORMAL.
                         if left {
                             if self.new_world.flat {
                                 self.new_world.flat = false;
@@ -794,33 +967,84 @@ impl Game {
                             self.new_world.flat = true;
                         }
                     }
-                    2 => self.new_world.peaceful = !self.new_world.peaceful,
+                    4 => self.new_world.peaceful = !self.new_world.peaceful,
+                    5 => self.new_world.creative = !self.new_world.creative,
+                    // Rows 0/1 (name/seed) use text input; row 2 world size is
+                    // the supported endless streaming world.
                     _ => {}
                 }
+                self.new_world_error = false;
                 self.audio.play(self.audio.click());
             }
             SC_BACKSPACE => {
-                if self.new_world.sel == 3 {
-                    self.new_world.seed_text.pop();
+                match self.new_world.sel {
+                    0 => {
+                        self.new_world.name_text.pop();
+                    }
+                    1 => {
+                        self.new_world.seed_text.pop();
+                    }
+                    _ => {}
                 }
+                self.new_world_error = false;
             }
             SC_RETURN | SC_SPACE => {
-                if self.new_world.sel == 3 && self.new_world.seed_text.is_empty() {
-                    // Enter on an empty seed row starts the world.
+                match self.new_world.sel {
+                    2 | 3 | 4 | 5 => {
+                        // Cross on a cycle row flips it, like the PS1 screen.
+                        self.audio.play(self.audio.click());
+                        match self.new_world.sel {
+                            3 => {
+                                if self.new_world.flat {
+                                    self.new_world.flat = false;
+                                    self.new_world.sky = true;
+                                } else if self.new_world.sky {
+                                    self.new_world.sky = false;
+                                } else {
+                                    self.new_world.flat = true;
+                                }
+                            }
+                            4 => self.new_world.peaceful = !self.new_world.peaceful,
+                            5 => self.new_world.creative = !self.new_world.creative,
+                            _ => {}
+                        }
+                    }
+                    6 => {
+                        if !self.new_world.seed_text.is_empty()
+                            && self.new_world.seed_text.parse::<i32>().is_err()
+                        {
+                            self.new_world_error = true;
+                            self.audio.play(self.audio.click());
+                        } else {
+                            self.audio.play(self.audio.confirm());
+                            self.start_new_world();
+                        }
+                    }
+                    7 => {
+                        self.audio.play(self.audio.click());
+                        self.load_entries = save::worlds(&mut self.card);
+                        self.load_sel = 0;
+                        self.screen = Screen::LoadList {
+                            from_title: self.load_from_title,
+                        };
+                    }
+                    _ => {}
                 }
-                self.audio.play(self.audio.confirm());
-                self.start_new_world();
             }
             SC_ESCAPE => {
                 self.audio.play(self.audio.click());
-                self.screen = Screen::Title;
+                self.load_entries = save::worlds(&mut self.card);
+                self.load_sel = 0;
+                self.screen = Screen::LoadList {
+                    from_title: self.load_from_title,
+                };
             }
             _ => {}
         }
     }
 
     fn key_load_list(&mut self, sc: i32, from_title: bool) {
-        let n = self.load_entries.len();
+        let n = self.load_entries.len() + 1; // row 0 = CREATE NEW WORLD
         if sc == SC_UP || sc == SC_W {
             if n > 0 {
                 self.load_sel = (self.load_sel + n - 1) % n;
@@ -834,9 +1058,12 @@ impl Game {
             self.load_delete_armed = false;
             self.audio.play(self.audio.click());
         } else if sc == SC_RETURN || sc == SC_SPACE {
-            if n > 0 {
-                let slot = self.load_entries[self.load_sel].slot;
-                self.audio.play(self.audio.confirm());
+            self.audio.play(self.audio.confirm());
+            if self.load_sel == 0 {
+                self.new_world = NewWorldOpts::default();
+                self.screen = Screen::NewWorld;
+            } else if let Some(e) = self.load_entries.get(self.load_sel - 1) {
+                let slot = e.slot;
                 match self.load_slot(slot) {
                     Ok(()) => {
                         self.load_error = None;
@@ -847,37 +1074,45 @@ impl Game {
                 }
             }
         } else if sc == SC_C {
-            if n > 0 {
-                let slot = self.load_entries[self.load_sel].slot;
-                match save::copy_world(&mut self.card, slot) {
-                    Ok(_) => {
-                        self.load_error = None;
-                        self.load_entries = save::worlds(&mut self.card);
-                        self.load_sel = self.load_sel.min(self.load_entries.len().saturating_sub(1));
-                        self.audio.play(self.audio.confirm());
-                        self.toast = "COPIED".into();
-                        self.toast_t = 100;
-                    }
-                    Err(e) => {
-                        self.load_error = Some(e.to_string());
-                        self.audio.play(self.audio.click());
+            if self.load_sel > 0 {
+                if let Some(e) = self.load_entries.get(self.load_sel - 1) {
+                    let slot = e.slot;
+                    match save::copy_world(&mut self.card, slot) {
+                        Ok(_) => {
+                            self.load_error = None;
+                            self.load_entries = save::worlds(&mut self.card);
+                            self.load_sel = self
+                                .load_sel
+                                .min(self.load_entries.len().saturating_sub(1))
+                                .max(1);
+                            self.audio.play(self.audio.confirm());
+                            self.toast = "COPIED".into();
+                            self.toast_t = 100;
+                        }
+                        Err(e) => {
+                            self.load_error = Some(e.to_string());
+                            self.audio.play(self.audio.click());
+                        }
                     }
                 }
             }
         } else if sc == SC_DELETE {
-            if n > 0 {
+            if self.load_sel > 0 {
                 if !self.load_delete_armed {
                     self.load_delete_armed = true;
                     self.load_error = Some("PRESS DELETE AGAIN TO ERASE".into());
                     self.audio.play(self.audio.click());
                 } else {
-                    let slot = self.load_entries[self.load_sel].slot;
+                    let slot = self.load_entries[self.load_sel - 1].slot;
                     match save::delete_world(&mut self.card, slot) {
                         Ok(()) => {
                             self.load_delete_armed = false;
                             self.load_error = None;
                             self.load_entries = save::worlds(&mut self.card);
-                            self.load_sel = self.load_sel.min(self.load_entries.len().saturating_sub(1));
+                            self.load_sel = self
+                                .load_sel
+                                .min(self.load_entries.len().saturating_sub(1))
+                                .max(0);
                             self.audio.play(self.audio.confirm());
                         }
                         Err(e) => {
@@ -888,6 +1123,9 @@ impl Game {
                     }
                 }
             }
+        } else if sc == SC_T {
+            self.audio.play(self.audio.click());
+            self.open_demo_list(from_title);
         } else if sc == SC_ESCAPE {
             self.audio.play(self.audio.click());
             self.load_error = None;
@@ -901,7 +1139,7 @@ impl Game {
     }
 
     fn key_pause(&mut self, sc: i32) {
-        let items = 7;
+        let items = 9;
         if sc == SC_UP || sc == SC_W {
             self.menu_sel = (self.menu_sel + items - 1) % items;
             self.load_armed = false;
@@ -912,42 +1150,308 @@ impl Game {
             self.load_armed = false;
             self.save_msg.clear();
             self.audio.play(self.audio.click());
+        } else if matches!(sc, SC_LEFT | SC_A | SC_RIGHT | SC_D) && self.menu_sel == 2 {
+            if self.demo.recording() {
+                self.save_msg = "LOCKED WHILE RECORDING".into();
+                self.audio.play(self.audio.click());
+            } else {
+                mode::set_peaceful(!mode::peaceful());
+                self.dirty = true;
+                self.save.flags = mode::flags();
+                self.save_msg = if mode::peaceful() {
+                    "DIFFICULTY: PEACEFUL".into()
+                } else {
+                    "DIFFICULTY: NORMAL".into()
+                };
+                self.audio.play(self.audio.click());
+            }
         } else if sc == SC_ESCAPE {
             self.load_armed = false;
             self.audio.play(self.audio.click());
             self.screen = Screen::World;
         } else if sc == SC_RETURN || sc == SC_SPACE {
-            if (self.menu_sel == 2 || self.menu_sel == 6) && self.dirty && !self.load_armed {
+            // Card actions must end/save/discard an active recording first.
+            if self.demo.recording() && matches!(self.menu_sel, 4 | 6 | 7) {
+                self.demo_pending_action = match self.menu_sel {
+                    4 => 1,
+                    6 => 2,
+                    _ => 3,
+                };
+                self.demo_choice_sel = 0;
+                self.screen = Screen::RecordChoice { kind: 2 };
+                self.audio.play(self.audio.click());
+                return;
+            }
+            if matches!(self.menu_sel, 6 | 8) && self.dirty && !self.load_armed {
                 self.load_armed = true;
                 self.save_msg = "UNSAVED CHANGES - PRESS ENTER AGAIN".into();
                 self.audio.play(self.audio.click());
                 return;
             }
             self.audio.play(self.audio.confirm());
-            match self.menu_sel {
-                0 => {
-                    self.screen = Screen::World;
-                }
-                1 => {
-                    self.save_current(false);
-                }
-                2 => {
-                    self.open_load_list(false);
-                }
-                3 => {
+            self.pause_activate(self.menu_sel);
+        }
+    }
+
+    fn pause_activate(&mut self, idx: usize) {
+        match idx {
+            0 => {
+                self.menu_sel = 0;
+                self.screen = Screen::World;
+            }
+            1 => {
+                if self.demo.recording() {
+                    self.save_msg = "LOCKED WHILE RECORDING".into();
+                    self.audio.play(self.audio.click());
+                } else {
                     self.settings_sel = 0;
                     self.settings_msg.clear();
                     self.screen = Screen::Settings { from_title: false };
                 }
-                4 => self.screen = Screen::Controls,
-                5 => {
-                    if self.save_current(false) {
-                        self.screen = Screen::Title;
-                        self.menu_sel = 0;
-                        self.music.enter_title(&mut self.audio, self.music_clock);
+            }
+            2 => {
+                if self.demo.recording() {
+                    self.save_msg = "LOCKED WHILE RECORDING".into();
+                    self.audio.play(self.audio.click());
+                } else {
+                    mode::set_peaceful(!mode::peaceful());
+                    self.dirty = true;
+                    self.save.flags = mode::flags();
+                    self.save_msg = if mode::peaceful() {
+                        "DIFFICULTY: PEACEFUL".into()
+                    } else {
+                        "DIFFICULTY: NORMAL".into()
+                    };
+                }
+            }
+            3 => self.screen = Screen::Controls,
+            4 => {
+                self.save_current(false);
+            }
+            5 => {
+                if self.demo.recording() {
+                    self.demo_choice_sel = 0;
+                    self.screen = Screen::RecordChoice { kind: 0 };
+                } else {
+                    match self.start_record_flow() {
+                        Ok(()) => {}
+                        Err(e) => {
+                            self.save_msg = e.into();
+                            self.audio.play(self.audio.click());
+                        }
                     }
                 }
-                _ => self.exit_to_desktop = true,
+            }
+            6 => {
+                self.open_load_list(false);
+            }
+            7 => {
+                if self.save_current(false) {
+                    self.leave_to_title_direct();
+                }
+            }
+            _ => self.exit_to_desktop = true,
+        }
+    }
+
+    fn leave_to_title_direct(&mut self) {
+        self.demo.reset_session();
+        self.has_world = false;
+        self.title_vista_ready = false;
+        self.cur_slot = None;
+        self.owned = false;
+        self.screen = Screen::Title;
+        self.menu_sel = 0;
+        self.music.enter_title(&mut self.audio, self.music_clock);
+    }
+
+    fn open_demo_list(&mut self, from_title: bool) {
+        self.demo_list.clear();
+        let d = save::demos(&mut self.card);
+        self.demo_list.extend_from_slice(&d.entries[..d.count]);
+        self.demo_sel = 0;
+        self.demo_delete_armed = false;
+        self.load_error = None;
+        self.screen = Screen::DemoList { from_title };
+    }
+
+    fn key_demo_list(&mut self, sc: i32, from_title: bool) {
+        let n = self.demo_list.len();
+        if sc == SC_UP || sc == SC_W {
+            if n > 0 {
+                self.demo_sel = (self.demo_sel + n - 1) % n;
+            }
+            self.demo_delete_armed = false;
+            self.audio.play(self.audio.click());
+        } else if sc == SC_DOWN || sc == SC_S {
+            if n > 0 {
+                self.demo_sel = (self.demo_sel + 1) % n;
+            }
+            self.demo_delete_armed = false;
+            self.audio.play(self.audio.click());
+        } else if sc == SC_RETURN || sc == SC_SPACE {
+            if let Some(e) = self.demo_list.get(self.demo_sel).copied() {
+                if e.valid {
+                    self.audio.play(self.audio.confirm());
+                    if let Err(err) =
+                        self.start_demo(crate::demo_run::AttractDemo::Card(e.slot), false)
+                    {
+                        self.load_error = Some(err.to_string());
+                        self.audio.play(self.audio.click());
+                    }
+                } else {
+                    self.audio.play(self.audio.click());
+                }
+            }
+        } else if sc == SC_DELETE {
+            if let Some(e) = self.demo_list.get(self.demo_sel).copied() {
+                if !self.demo_delete_armed {
+                    self.demo_delete_armed = true;
+                    self.load_error = Some("PRESS DELETE AGAIN TO ERASE DEMO".into());
+                    self.audio.play(self.audio.click());
+                } else {
+                    match save::delete_demo(&mut self.card, e.slot) {
+                        Ok(()) => {
+                            self.demo_delete_armed = false;
+                            self.load_error = None;
+                            self.open_demo_list(from_title);
+                            self.audio.play(self.audio.confirm());
+                        }
+                        Err(err) => {
+                            self.demo_delete_armed = false;
+                            self.load_error = Some(err.to_string());
+                            self.audio.play(self.audio.click());
+                        }
+                    }
+                }
+            }
+        } else if sc == SC_ESCAPE || sc == SC_Q {
+            self.audio.play(self.audio.click());
+            self.demo_delete_armed = false;
+            self.load_error = None;
+            self.load_entries = save::worlds(&mut self.card);
+            self.screen = Screen::LoadList { from_title };
+        }
+    }
+
+    fn key_demo_blocks(&mut self, sc: i32, min: usize, max: usize, chosen: usize) {
+        let mut c = chosen;
+        if sc == SC_LEFT || sc == SC_A {
+            if c > min {
+                c -= 1;
+                self.audio.play(self.audio.click());
+            }
+        } else if sc == SC_RIGHT || sc == SC_D {
+            if c < max {
+                c += 1;
+                self.audio.play(self.audio.click());
+            }
+        } else if sc == SC_RETURN || sc == SC_SPACE {
+            self.audio.play(self.audio.confirm());
+            self.confirm_record_blocks(c);
+            return;
+        } else if sc == SC_ESCAPE || sc == SC_Q {
+            self.audio.play(self.audio.click());
+            crate::layout::reset();
+            self.save_msg.clear();
+            self.screen = Screen::Pause;
+            return;
+        }
+        if let Screen::DemoBlocks { chosen: ref mut ch, .. } = self.screen {
+            *ch = c;
+        }
+    }
+
+    fn key_record_choice(&mut self, sc: i32, kind: u8) {
+        let rows = if kind == 1 { 2 } else { 3 };
+        if sc == SC_UP || sc == SC_W {
+            self.demo_choice_sel = if self.demo_choice_sel == 0 {
+                rows - 1
+            } else {
+                self.demo_choice_sel - 1
+            };
+            self.audio.play(self.audio.click());
+        } else if sc == SC_DOWN || sc == SC_S {
+            self.demo_choice_sel = (self.demo_choice_sel + 1) % rows;
+            self.audio.play(self.audio.click());
+        } else if sc == SC_ESCAPE || sc == SC_Q {
+            match kind {
+                0 => {
+                    self.audio.play(self.audio.click());
+                    self.screen = Screen::World;
+                }
+                1 => {
+                    self.audio.play(self.audio.click());
+                    self.finish_recording(false);
+                    self.screen = Screen::World;
+                }
+                _ => {
+                    self.demo_pending_action = 0;
+                    self.audio.play(self.audio.click());
+                    self.screen = Screen::Pause;
+                }
+            }
+        } else if sc == SC_RETURN || sc == SC_SPACE {
+            self.audio.play(self.audio.confirm());
+            match kind {
+                0 => match self.demo_choice_sel {
+                    0 => {
+                        self.screen = Screen::World;
+                    }
+                    1 => {
+                        self.finish_recording(true);
+                        self.screen = Screen::Pause;
+                    }
+                    _ => {
+                        self.finish_recording(false);
+                        self.screen = Screen::Pause;
+                    }
+                },
+                1 => {
+                    let save_it = self.demo_choice_sel == 0;
+                    self.finish_recording(save_it);
+                    self.screen = Screen::World;
+                }
+                _ => match self.demo_choice_sel {
+                    0 => {
+                        self.finish_recording(true);
+                        let act = self.demo_pending_action;
+                        self.demo_pending_action = 0;
+                        self.perform_pending_pause_action(act);
+                    }
+                    1 => {
+                        self.finish_recording(false);
+                        let act = self.demo_pending_action;
+                        self.demo_pending_action = 0;
+                        self.perform_pending_pause_action(act);
+                    }
+                    _ => {
+                        self.demo_pending_action = 0;
+                        self.screen = Screen::Pause;
+                    }
+                },
+            }
+        }
+    }
+
+    fn perform_pending_pause_action(&mut self, act: u8) {
+        match act {
+            1 => {
+                self.screen = Screen::Pause;
+                self.save_current(false);
+            }
+            2 => {
+                self.open_load_list(false);
+            }
+            3 => {
+                if self.save_current(false) {
+                    self.leave_to_title_direct();
+                } else {
+                    self.screen = Screen::Pause;
+                }
+            }
+            _ => {
+                self.screen = Screen::Pause;
             }
         }
     }
@@ -993,11 +1497,19 @@ impl Game {
         }
         // 1..9 hotbar
         if (SC_1..=SC_9).contains(&sc) {
-            self.select_hotbar((sc - SC_1) as usize);
+            if self.demo.recording() {
+                self.demo_hotbar_target = Some((sc - SC_1) as usize);
+            } else {
+                self.select_hotbar((sc - SC_1) as usize);
+            }
             return;
         }
         if sc == SC_0 {
-            self.select_hotbar(8);
+            if self.demo.recording() {
+                self.demo_hotbar_target = Some(8);
+            } else {
+                self.select_hotbar(8);
+            }
         }
     }
 
@@ -2209,6 +2721,7 @@ impl Game {
     // World lifecycle & saving
     // --------------------------------------------------------------------
     pub fn start_new_world(&mut self) {
+        self.demo.reset_session();
         let seed_extra: i32 = self.new_world.seed_text.trim().parse().unwrap_or(0);
         mode::reset();
         mode::set_creative(self.new_world.creative);
@@ -2264,6 +2777,13 @@ impl Game {
         let mut p = Player::new_at(sx * BLOCK + BLOCK / 2, h * BLOCK, sz * BLOCK + BLOCK / 2);
         p.give_starter_kit();
         self.save = WorldSave::new(p, seed_extra, sx, sz);
+        if !self.new_world.name_text.is_empty() {
+            let mut n = [b' '; save::NAME_BYTES];
+            for (i, b) in self.new_world.name_text.as_bytes().iter().take(8).enumerate() {
+                n[i] = *b;
+            }
+            self.save.name = save::clean_name(n);
+        }
         self.save.flags = mode::flags();
         self.save.edits = edits;
         self.save.signs = Signs::new();
@@ -2310,10 +2830,12 @@ impl Game {
     }
 
     fn open_load_list(&mut self, from_title: bool) {
+        self.load_from_title = from_title;
         self.load_entries = save::worlds(&mut self.card);
         self.load_sel = self
             .cur_slot
             .and_then(|slot| self.load_entries.iter().position(|e| e.slot == slot))
+            .map(|i| i + 1)
             .unwrap_or(0);
         self.load_error = None;
         self.load_armed = false;
@@ -2334,30 +2856,9 @@ impl Game {
         self.mine_target = (i32::MIN, i32::MIN, i32::MIN);
     }
 
-    pub fn save_current(&mut self, confirm: bool) -> bool {
-        if !self.has_world {
-            return false;
-        }
-        let target = match self.cur_slot {
-            Some(s) => s,
-            None => {
-                let existing: Vec<u8> = self
-                    .card
-                    .list()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|e| save::world_slot_of(e.name()))
-                    .collect();
-                match (0u8..99).find(|s| !existing.contains(s)) {
-                    Some(s) => s,
-                    None => {
-                        self.save_msg = "MEMORY CARD FULL".into();
-                        return false;
-                    }
-                }
-            }
-        };
-        // Refresh save fields from runtime state.
+    /// Refresh all saved fields from live runtime state (same sync a save or
+    /// demo snapshot performs).
+    pub fn prepare_save_state(&mut self) {
         self.save.dim = self.world.dim;
         self.save.seed = self.world.seed;
         self.save.flags = mode::flags();
@@ -2390,6 +2891,32 @@ impl Game {
         }
         self.save.player.fall_peak = self.save.player.y;
         self.save.player.hotbar_sync();
+    }
+
+    pub fn save_current(&mut self, confirm: bool) -> bool {
+        if !self.has_world {
+            return false;
+        }
+        let target = match self.cur_slot {
+            Some(s) => s,
+            None => {
+                let existing: Vec<u8> = self
+                    .card
+                    .list()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|e| save::world_slot_of(e.name()))
+                    .collect();
+                match (0u8..99).find(|s| !existing.contains(s)) {
+                    Some(s) => s,
+                    None => {
+                        self.save_msg = "MEMORY CARD FULL".into();
+                        return false;
+                    }
+                }
+            }
+        };
+        self.prepare_save_state();
         let outcome = save::save_world(&mut self.card, &mut self.save, Some(target), confirm);
         match outcome {
             Outcome::Saved => {
@@ -2430,6 +2957,7 @@ impl Game {
 
     pub fn load_slot(&mut self, slot: u8) -> Result<(), &'static str> {
         let ws = save::load_world(&mut self.card, slot)?;
+        self.demo.reset_session();
         mode::apply_flags(ws.flags);
         let (px, py, pz) = (ws.player.x, ws.player.y, ws.player.z);
         self.save = ws;
@@ -2808,12 +3336,20 @@ impl Game {
             self.frame_count = 0;
             self.fps_t = 0.0;
         }
+        self.title_t = self.title_t.wrapping_add(1);
         if self.toast_t > 0 {
             self.toast_t -= 1;
             if self.toast_t == 0 {
                 self.toast.clear();
             }
         }
+        if self.title_notice_t > 0 {
+            self.title_notice_t -= 1;
+            if self.title_notice_t == 0 {
+                self.title_notice.clear();
+            }
+        }
+        self.demo.tick_notice();
         if self.hurt_flash > 0 {
             self.hurt_flash -= 1;
         }
@@ -2830,12 +3366,186 @@ impl Game {
                     | Screen::Settings { .. }
                     | Screen::Controls
                     | Screen::Credits
+                    | Screen::DemoList { .. }
+                    | Screen::DemoBlocks { .. }
+                    | Screen::RecordChoice { .. }
             );
         if self.music.pick_due(self.music_clock) {
             self.music.start(&mut self.audio, self.music_clock, menu);
         }
         self.music.tick(&mut self.audio, self.music_clock);
-        if self.screen != Screen::World && self.screen != Screen::Jukebox {
+
+        // Title-song-end attract: when the title piece finishes naturally
+        // with no card open and no input held, load a random demo.
+        if self.screen == Screen::Title && self.music.take_title_ended() {
+            let idle = self.pad_buttons == 0
+                && self.pad_move == [0.0, 0.0]
+                && self.pad_look == [0.0, 0.0]
+                && !self.mouse.iter().any(|&b| b)
+                && self.keys.is_empty();
+            if idle {
+                let seed = self
+                    .title_t
+                    .wrapping_mul(2_654_435_761)
+                    ^ self.music_clock as u32;
+                if let Some(choice) = self.demo.pick_title_attract(seed, &mut self.card) {
+                    self.demo_pending = Some((choice, false));
+                    self.audio.play(self.audio.confirm());
+                }
+            }
+        }
+        if let Some((choice, attract)) = self.demo_pending.take() {
+            if let Err(e) = self.start_demo(choice, attract) {
+                self.demo.set_notice(e);
+            }
+        }
+
+        // --- demo playback: one recorded frame per rendered call -------------
+        if self.demo.playing() {
+            if self.demo.take_cancel_requested() {
+                self.leave_demo_to_title("");
+                return;
+            }
+            if self.demo.playback_frame_no() > 0
+                && self.demo.playback_frame_no() % 20 == 0
+                && !crate::demo_run::DemoRun::disc_present()
+            {
+                self.leave_demo_to_title("DEMO STOPPED: INSERT GAME DISC");
+                return;
+            }
+            let Some(frame) = self.demo.next_playback_frame() else {
+                if self.demo_attract_loop {
+                    self.chain_attract_demo();
+                } else {
+                    self.leave_demo_to_title("");
+                }
+                return;
+            };
+            let fno = self.demo.playback_frame_no().saturating_sub(1);
+            let events = self.demo.audio_events_at(fno);
+            for e in events {
+                match e.cmd {
+                    crate::demo_run::AUDIO_STOP => {
+                        self.music.jukebox_stop(&mut self.audio, self.music_clock);
+                    }
+                    crate::demo_run::AUDIO_PLAY => {
+                        self.music.jukebox_play(&mut self.audio, e.a, e.b);
+                    }
+                    _ => {}
+                }
+            }
+            let was_world = self.screen == Screen::World;
+            if was_world {
+                self.demo_button_actions();
+            }
+            match self.screen {
+                Screen::World => {
+                    for _ in 0..frame.sim_n {
+                        self.tick_world();
+                        self.demo.end_tick();
+                    }
+                }
+                Screen::Dead => {
+                    if frame.pressed(button::CROSS) {
+                        self.respawn();
+                    }
+                    self.demo.end_tick();
+                }
+                Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_) => {
+                    if !was_world {
+                        self.demo_menu_input();
+                    }
+                    for _ in 0..frame.sim_n {
+                        self.tick_world();
+                        self.demo.end_tick();
+                    }
+                }
+                Screen::SignEdit { .. } => {
+                    if frame.pressed(button::CIRCLE) || frame.pressed(button::START) {
+                        self.on_key(SC_ESCAPE, false, false);
+                    } else if frame.pressed(button::CROSS) {
+                        self.on_key(SC_RETURN, false, false);
+                    } else if !self.demo.modal_frames() {
+                        self.on_key(SC_ESCAPE, false, false);
+                    }
+                    self.demo.end_tick();
+                }
+                _ => self.demo.end_tick(),
+            }
+            return;
+        }
+
+        // --- demo recording: sample once per rendered frame, fixed sim_n -----
+        if self.demo.recording() {
+            let gameplay_screen = matches!(
+                self.screen,
+                Screen::World | Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
+            );
+            if !gameplay_screen {
+                self.accum = 0.0;
+                return;
+            }
+            // Encode hotbar selections made with number keys/wheel as synthetic
+            // L1/R1 frames (sim_n == 0) so playback selects the same slot.
+            if self.screen == Screen::World {
+                let mut guard = 0;
+                while let Some(target) = self.demo_hotbar_target {
+                    let cur = self.save.player.stock.selected as usize;
+                    if target == cur || guard >= 8 {
+                        self.demo_hotbar_target = None;
+                        break;
+                    }
+                    let bit = if target > cur { button::R1 } else { button::L1 };
+                    let st = crate::demo::FrameState::with_buttons(bit, 0);
+                    if self.demo.input_near_full() || !self.demo.set_live_frame(st) {
+                        self.demo_choice_sel = 0;
+                        self.screen = Screen::RecordChoice { kind: 1 };
+                        return;
+                    }
+                    let next = if bit == button::R1 {
+                        (cur + 1) % inventory::HOTBAR_SLOTS
+                    } else {
+                        (cur + inventory::HOTBAR_SLOTS - 1) % inventory::HOTBAR_SLOTS
+                    };
+                    self.select_hotbar(next);
+                    self.demo.end_tick();
+                    guard += 1;
+                }
+            }
+            self.accum += dt.min(0.1);
+            let step = 1.0 / 60.0;
+            let mut n = 0u32;
+            while self.accum >= step && n < 6 {
+                self.accum -= step;
+                n += 1;
+            }
+            if n == 0 {
+                return;
+            }
+            let st = self.build_record_frame(n);
+            if self.demo.input_near_full() || !self.demo.set_live_frame(st) {
+                self.demo_choice_sel = 0;
+                self.screen = Screen::RecordChoice { kind: 1 };
+                return;
+            }
+            for _ in 0..n {
+                self.tick_world();
+                self.demo.end_tick();
+            }
+            let (x, z, dim) = (
+                self.save.player.x,
+                self.save.player.z,
+                self.world.dim,
+            );
+            self.demo.note_position(x, z, dim);
+            return;
+        }
+
+        let gameplay_screen = matches!(
+            self.screen,
+            Screen::World | Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
+        );
+        if !gameplay_screen {
             self.accum = 0.0;
             return;
         }
@@ -2853,25 +3563,548 @@ impl Game {
         }
     }
 
+    fn build_record_frame(&mut self, sim_n: u32) -> crate::demo::FrameState {
+        use crate::sdl::*;
+        let mut buttons = self.demo_pending_buttons;
+        self.demo_pending_buttons = 0;
+        let in_menu = matches!(self.screen, Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_));
+        if !in_menu {
+            if self.key_held(SC_SPACE) || self.pad_jump {
+                buttons |= button::CROSS;
+            }
+            if self.key_held(sdl::SC_LSHIFT)
+                || self.key_held(sdl::SC_RSHIFT)
+                || self.pad_sneak
+            {
+                buttons |= button::CIRCLE;
+            }
+            if self.key_held(sdl::SC_LCTRL)
+                || self.key_held(sdl::SC_RCTRL)
+                || self.pad_sprint
+            {
+                buttons |= button::L3;
+            }
+            if self.mouse[1] || self.pad_attack {
+                buttons |= button::R2;
+            }
+            if self.mouse[3] || self.pad_use {
+                buttons |= button::L2;
+            }
+            if self.mouse[2] || self.pad_pick {
+                buttons |= button::R3;
+            }
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_LEFTSHOULDER) != 0 {
+            buttons |= button::L1;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_RIGHTSHOULDER) != 0 {
+            buttons |= button::R1;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_DPAD_UP) != 0 {
+            buttons |= button::UP;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_DPAD_DOWN) != 0 {
+            buttons |= button::DOWN;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_DPAD_LEFT) != 0 {
+            buttons |= button::LEFT;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_DPAD_RIGHT) != 0 {
+            buttons |= button::RIGHT;
+        }
+        if self.pad_buttons & (1 << PAD_BUTTON_START) != 0 {
+            buttons |= button::START;
+        }
+        let mut lx = 0i16;
+        let mut ly = 0i16;
+        let mut rx = 0i16;
+        let mut ry = 0i16;
+        if !in_menu {
+            let fwd = (self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32
+                - self.pad_move[1];
+            let strafe = (self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32
+                + self.pad_move[0];
+            lx = (strafe * 127.0).round().clamp(-127.0, 127.0) as i16;
+            ly = (-fwd * 127.0).round().clamp(-127.0, 127.0) as i16;
+            let mdx = self.demo_mouse_dx as f32;
+            let mdy = self.demo_mouse_dy as f32;
+            rx = (mdx * 127.0 / 24.0 + self.pad_look[0] * 127.0)
+                .round()
+                .clamp(-127.0, 127.0) as i16;
+            ry = (mdy * 127.0 / 24.0 + self.pad_look[1] * 127.0)
+                .round()
+                .clamp(-127.0, 127.0) as i16;
+        }
+        self.demo_mouse_dx = 0;
+        self.demo_mouse_dy = 0;
+        crate::demo::FrameState::from_raw_sticks(buttons, lx, ly, rx, ry, 0, 0, sim_n)
+    }
+
+    /// Translate recorded PS1 pad edges into the PC slot-screen keys while a
+    /// demo has an inventory/container screen open.
+    fn demo_menu_input(&mut self) {
+        use crate::sdl::*;
+        let cur = self.demo.cur();
+        let mut edge_key = |g: &mut Game, bit: u16, sc: i32| {
+            if cur.pressed(bit) {
+                g.on_key(sc, false, false);
+            }
+        };
+        if self.screen == Screen::Inventory
+            || matches!(self.screen, Screen::Chest(_) | Screen::Furnace(_))
+        {
+            edge_key(self, button::UP, SC_UP);
+            edge_key(self, button::DOWN, SC_DOWN);
+            edge_key(self, button::LEFT, SC_LEFT);
+            edge_key(self, button::RIGHT, SC_RIGHT);
+        }
+        if self.screen != Screen::World {
+            if self.screen == Screen::Inventory {
+                if cur.pressed(button::CROSS) {
+                    self.on_key(SC_RETURN, false, false);
+                }
+                if cur.pressed(button::CIRCLE) {
+                    self.on_key(SC_Q, false, false);
+                }
+                if cur.pressed(button::SQUARE) {
+                    self.on_key(SC_X, false, false);
+                }
+                if cur.pressed(button::TRIANGLE) {
+                    self.on_key(SC_T, false, false);
+                }
+                if cur.pressed(button::L1) {
+                    self.on_key(SC_TAB, true, false);
+                }
+                if cur.pressed(button::R1) {
+                    self.on_key(SC_TAB, false, false);
+                }
+            } else if matches!(self.screen, Screen::Chest(_) | Screen::Furnace(_)) {
+                if cur.pressed(button::CROSS) {
+                    self.on_key(SC_RETURN, false, false);
+                }
+                if cur.pressed(button::CIRCLE) {
+                    self.on_key(SC_Q, false, false);
+                }
+                if cur.pressed(button::SQUARE) {
+                    self.on_key(SC_X, false, false);
+                }
+                if cur.pressed(button::TRIANGLE) {
+                    self.on_key(SC_T, false, false);
+                }
+            }
+        }
+    }
+
+    /// Load a card/CD demo, restore its snapshot and begin playback.
+    pub fn start_demo(
+        &mut self,
+        choice: crate::demo_run::AttractDemo,
+        attract: bool,
+    ) -> Result<(), &'static str> {
+        let (file, h) = self.demo.load_demo_file(choice, &mut self.card)?;
+        let hdr_len = crate::demo::HEADER_LEN;
+        let snap_at = hdr_len + h.input_len as usize + h.sim_len as usize + h.audio_len as usize;
+        let snap_end = snap_at + h.snapshot_len as usize;
+        let snapshot = &file[snap_at..snap_end];
+        if let Err(e) = self.restore_demo_snapshot(snapshot) {
+            self.demo.reset_session();
+            return Err(e);
+        }
+        self.apply_demo_cheats(h.flags & crate::demo::FLAG_CHEAT_MASK);
+        self.demo_attract_loop = attract;
+        self.demo_frame_tick = 0;
+        self.hud_hidden = false;
+        self.screen = Screen::World;
+        self.menu_sel = 0;
+        self.accum = 0.0;
+        self.demo_real_reset();
+        self.music.enter_world(&mut self.audio, self.music_clock);
+        Ok(())
+    }
+
+    fn apply_demo_cheats(&mut self, flags: u16) {
+        self.hud_hidden = flags & crate::demo::FLAG_CHEAT_HUD != 0;
+        self.save.player.fly = flags & crate::demo::FLAG_CHEAT_FLY != 0;
+        self.save.player.vy = 0;
+        self.save.player.fall_peak = self.save.player.y;
+    }
+
+    fn capture_demo_cheats(&self) -> u16 {
+        let mut f = 0u16;
+        if self.hud_hidden {
+            f |= crate::demo::FLAG_CHEAT_HUD;
+        }
+        if self.save.player.fly {
+            f |= crate::demo::FLAG_CHEAT_FLY;
+        }
+        f
+    }
+
+    fn demo_real_reset(&mut self) {
+        let center = self.pad_cal.unwrap_or([0; 4]);
+        self.demo.reset_real_input(center, self.pad_cal.is_some());
+        self.keys.clear();
+        self.mouse = [false; 5];
+        self.demo_mouse_dx = 0;
+        self.demo_mouse_dy = 0;
+        self.demo_pending_buttons = 0;
+        self.demo_hotbar_target = None;
+    }
+
+    fn restore_demo_snapshot(&mut self, payload: &[u8]) -> Result<(), &'static str> {
+        let ws = save::deserialize(payload).ok_or("BAD DEMO")?;
+        mode::apply_flags(ws.flags);
+        let (px, py, pz) = (ws.player.x, ws.player.y, ws.player.z);
+        self.save = ws;
+        self.world.clear(self.save.seed, self.save.dim);
+        let bx = crate::world_to_block_x(px);
+        let bz = crate::world_to_block_z(pz);
+        self.world.ensure_ring_order(bx, bz, &self.save.edits, 2);
+        self.has_world = true;
+        self.cur_slot = None;
+        self.owned = false;
+        self.save_format_ok = false;
+        self.unstuck_player();
+        self.screen = Screen::World;
+        self.inv.page = 0;
+        self.inv.cat_page = 0;
+        self.inv.reset_cursor();
+        self.inv.clear_carry();
+        self.save.player.hotbar_sync();
+        self.reset_runtime_pos();
+        self.save.player.pitch = self.save.player.pitch.clamp(-1024, 1024);
+        self.save.player.yaw_frac = 0;
+        self.save.player.pitch_frac = 0;
+        self.reset_world_systems(false);
+        self.dirty = false;
+        self.load_armed = false;
+        self.load_delete_armed = false;
+        self.last_death = None;
+        self.sprint_latched = false;
+        self.sneak_latched = false;
+        self.was_fwd = false;
+        self.sprint_tap = 0;
+        self.fly_tap = 0;
+        self.walk_dist = 0.0;
+        self.step_t = 0;
+        self.bow_kick = 0;
+        self.swing = 0;
+        self.fish_t = 0;
+        self.place_cool = 0;
+        self.eat_cool = 0;
+        self.mine_cool = 0;
+        let _ = (py, bx, bz);
+        let _ = crate::shim::take_dirty();
+        self.reset_crate_globals();
+        Ok(())
+    }
+
+    fn reset_crate_globals(&mut self) {
+        // Cold simulation state between demo passes (matches PS1 reset_transient).
+        crate::bow::reset();
+        crate::sleep::cancel();
+        crate::shim::clear_queues();
+        #[cfg(not(test))]
+        crate::redstone::reset();
+    }
+
+    fn leave_demo_to_title(&mut self, notice: &str) {
+        self.demo.reset_session();
+        self.demo_attract_loop = false;
+        self.has_world = false;
+        self.title_vista_ready = false;
+        self.cur_slot = None;
+        self.owned = false;
+        self.accum = 0.0;
+        self.screen = Screen::Title;
+        self.menu_sel = 0;
+        self.keys.clear();
+        self.mouse = [false; 5];
+        mode::reset();
+        self.music.jukebox_stop(&mut self.audio, self.music_clock);
+        self.music.enter_title(&mut self.audio, self.music_clock);
+        if !notice.is_empty() {
+            self.title_notice = notice.to_string();
+            self.title_notice_t = 180;
+        }
+    }
+
+    fn chain_attract_demo(&mut self) {
+        let seed = self
+            .title_t
+            .wrapping_mul(2_654_435_761)
+            ^ self.music_clock as u32;
+        match self.demo.pick_title_attract(seed, &mut self.card) {
+            Some(choice) => {
+                // Reset the previous demo's runtime state and load the next.
+                self.demo.reset_session();
+                if let Err(e) = self.start_demo(choice, true) {
+                    self.leave_demo_to_title(e);
+                }
+            }
+            None => {
+                let msg = if crate::demo_run::DemoRun::disc_present() {
+                    ""
+                } else {
+                    "DEMO STOPPED: REINSERT GAME DISC"
+                };
+                self.leave_demo_to_title(msg);
+            }
+        }
+    }
+
+    /// Pause > RECORD DEMO preflight and clean-reload start.
+    pub fn start_record_flow(&mut self) -> Result<(), &'static str> {
+        if self.demo.recording() || self.demo.playing() || !self.has_world {
+            return Ok(());
+        }
+        crate::layout::reset();
+        if self.save.regions >= 2 {
+            return Err("DEMO NEEDS AN ENDLESS WORLD");
+        }
+        if !crate::demo_run::DemoRun::disc_present() {
+            return Err("INSERT GAME DISC TO RECORD DEMO");
+        }
+        let demo_list = save::demos(&mut self.card);
+        if !demo_list.card {
+            return Err("INSERT A FORMATTED MEMORY CARD");
+        }
+        let free = demo_list.free;
+        self.prepare_save_state();
+        let snapshot = save::serialize(&self.save);
+        if snapshot.len() > 32768 {
+            return Err("WORLD TOO LARGE FOR DEMO");
+        }
+        let Some(min) = crate::demo::min_blocks(snapshot.len()) else {
+            return Err("WORLD TOO LARGE FOR DEMO");
+        };
+        let max = crate::demo::MAX_BLOCKS.min(free);
+        if max < min {
+            return Err("MEMORY CARD FULL");
+        }
+        self.demo_choice_sel = min;
+        self.screen = Screen::DemoBlocks {
+            min,
+            max,
+            free,
+            snapshot_len: snapshot.len(),
+            chosen: min,
+        };
+        Ok(())
+    }
+
+    /// Confirm the block budget, clean-reload the snapshot and start capture.
+    pub fn confirm_record_blocks(&mut self, chosen: usize) {
+        self.prepare_save_state();
+        let snapshot = save::serialize(&self.save);
+        let cheats = self.capture_demo_cheats();
+        let look_x = self.settings.look_speed_percent.clamp(25, 200);
+        let look_y = if self.settings.game_bytes[1] == 0 {
+            100
+        } else {
+            self.settings.game_bytes[1].clamp(25, 200)
+        };
+        let mut flags = 0u8;
+        if self.settings.invert_y() {
+            flags |= crate::demo::PROFILE_INVERT_Y;
+        }
+        let gf = self.settings.game_flags();
+        if gf & (1 << 5) != 0 {
+            flags |= crate::demo::PROFILE_SPRINT_TOGGLE;
+        }
+        if gf & (1 << 6) != 0 {
+            flags |= crate::demo::PROFILE_SNEAK_TOGGLE;
+        }
+        if gf & (1 << 3) != 0 {
+            flags |= crate::demo::PROFILE_BOBBING;
+        }
+        let name = self.save.name;
+        if self.restore_demo_snapshot(&snapshot).is_err() {
+            self.toast("DEMO PREPARATION FAILED");
+            self.screen = Screen::Pause;
+            return;
+        }
+        if !self
+            .demo
+            .begin_recording(snapshot, chosen as u8, cheats, look_x, look_y, flags, name)
+        {
+            self.toast("DEMO PREPARATION FAILED");
+            self.screen = Screen::Pause;
+            return;
+        }
+        self.apply_demo_cheats(cheats);
+        self.screen = Screen::World;
+        self.music.enter_world(&mut self.audio, self.music_clock);
+        self.demo_mouse_dx = 0;
+        self.demo_mouse_dy = 0;
+        self.demo_real_reset();
+    }
+
+    /// Finish and optionally save/discard the active recording.
+    pub fn finish_recording(&mut self, save_it: bool) {
+        let file = if save_it {
+            self.demo.assemble_recording()
+        } else {
+            None
+        };
+        if save_it {
+            if let Some(data) = file {
+                match save::write_demo(&mut self.card, data) {
+                    Ok(_) => {
+                        self.toast("DEMO SAVED");
+                        self.save_msg = "DEMO SAVED".into();
+                    }
+                    Err(e) => {
+                        self.toast(e);
+                        self.save_msg = e.into();
+                    }
+                }
+            } else {
+                self.demo.cancel_recording();
+                self.toast("DEMO SAVE FAILED");
+            }
+        } else {
+            self.demo.cancel_recording();
+            self.toast("DEMO DISCARDED");
+        }
+        self.demo_real_reset();
+        self.screen = Screen::Pause;
+        self.menu_sel = 0;
+    }
+
+    /// End recording before a card action: returns true when the action may
+    /// proceed (discard/chosen), false when cancelled.
+    fn record_action_allows(&mut self) -> bool {
+        if !self.demo.recording() {
+            return true;
+        }
+        self.demo_choice_sel = 0;
+        self.screen = Screen::RecordChoice { kind: 2 };
+        false
+    }
+
     fn key_held(&self, sc: i32) -> bool {
         self.keys.contains(&sc)
     }
 
+    fn semantic(&self) -> bool {
+        self.demo.input_semantic()
+    }
+    fn s_pressed(&self, bit: u16) -> bool {
+        self.demo.cur().pressed(bit)
+    }
+    fn s_held(&self, bit: u16) -> bool {
+        self.demo.cur().held(bit)
+    }
+    fn in_attack_down(&self) -> bool {
+        if self.semantic() {
+            self.s_held(button::R2)
+        } else {
+            self.mouse[1] || self.pad_attack
+        }
+    }
+    fn in_attack_edge(&self) -> bool {
+        if self.semantic() {
+            self.s_pressed(button::R2)
+        } else {
+            (self.mouse[1] && !self.mouse_prev[1]) || (self.pad_attack && !self.pad_attack_prev)
+        }
+    }
+    fn in_use_down(&self) -> bool {
+        if self.semantic() {
+            self.s_held(button::L2)
+        } else {
+            self.mouse[3] || self.pad_use
+        }
+    }
+    fn in_use_edge(&self) -> bool {
+        if self.semantic() {
+            self.s_pressed(button::L2)
+        } else {
+            (self.mouse[3] && !self.mouse_prev[3]) || (self.pad_use && !self.pad_use_prev)
+        }
+    }
+    fn in_pick_edge(&self) -> bool {
+        if self.semantic() {
+            self.s_pressed(button::R3)
+        } else {
+            (self.mouse[2] && !self.mouse_prev[2]) || (self.pad_pick && !self.pad_pick_prev)
+        }
+    }
+
+    /// PS1 button semantics from the recorded/replayed pad, processed once
+    /// per demo frame even when sim_n == 0 (hotbar/L1/R1 synthetic frames).
+    fn demo_button_actions(&mut self) {
+        if !self.demo.playing() || self.screen != Screen::World {
+            return;
+        }
+        let l = self.s_pressed(button::L1);
+        let r = self.s_pressed(button::R1);
+        if (l && self.s_held(button::R1)) || (r && self.s_held(button::L1)) {
+            self.swap_offhand();
+        } else if r {
+            let cur = self.save.player.stock.selected as usize;
+            self.select_hotbar((cur + 1) % inventory::HOTBAR_SLOTS);
+        } else if l {
+            let cur = self.save.player.stock.selected as usize;
+            self.select_hotbar((cur + inventory::HOTBAR_SLOTS - 1) % inventory::HOTBAR_SLOTS);
+        }
+        if self.s_pressed(button::SELECT) {
+            self.drop_selected();
+        }
+        if self.s_pressed(button::TRIANGLE) {
+            self.open_inventory(false);
+            self.inv.page = 1;
+        } else if self.s_pressed(button::SQUARE) {
+            self.open_inventory(false);
+            self.inv.page = 2;
+        }
+    }
+
     fn tick_world(&mut self) {
         self.game_tick += 1;
-        if self.pad_look[0] != 0.0 || self.pad_look[1] != 0.0 {
-            let pct = self.settings.look_speed_percent as f32 / 100.0;
-            let pct_y = if self.settings.game_bytes[1] == 0 {
-                1.0
-            } else {
-                self.settings.game_bytes[1] as f32 / 100.0
-            };
-            let inv = self.settings.invert_y();
-            let yaw_d = self.pad_look[0] * 16.0 * pct;
-            let pitch_d = self.pad_look[1] * 12.0 * pct_y * if inv { 1.0 } else { -1.0 };
-            let p = &mut self.save.player;
-            p.yaw = (((p.yaw as f32 + yaw_d).rem_euclid(4096.0)) as u16) & 0x0FFF;
-            p.pitch = ((p.pitch as f32 + pitch_d).clamp(-1024.0, 1024.0)) as i16;
+        let control = self.screen == Screen::World;
+        if self.swing > 0 {
+            self.swing -= 1;
+        }
+
+        if control {
+            if self.semantic() {
+                // PS1 update_player look curve, evaluated on the recorded/decoded
+                // semantic right stick with the profile captured at record time.
+                const LOOK_YAW_Q8: i32 = crate::units::dps_q8(117);
+                const LOOK_PITCH_Q8: i32 = crate::units::dps_q8(98);
+                let cur = self.demo.cur();
+                let (rx, ry) = (cur.right.0 as i32, cur.right.1 as i32);
+                let curve = |v: i32| v * (127 + v.abs()) / 254;
+                let lp = self.demo.look_speed_x();
+                let lpy = self.demo.look_speed_y();
+                let yaw_q8 = LOOK_YAW_Q8 * curve(rx) / 127 * lp / 100;
+                let mut pitch_q8 = -(LOOK_PITCH_Q8 * curve(ry) / 127 * lpy / 100);
+                if self.demo.invert_y() {
+                    pitch_q8 = -pitch_q8;
+                }
+                let p = &mut self.save.player;
+                let yq = yaw_q8 + p.yaw_frac;
+                p.yaw_frac = yq & 255;
+                p.yaw = ((p.yaw as i32 + (yq >> 8)) & 0x0FFF) as u16;
+                let pq = pitch_q8 + p.pitch_frac;
+                p.pitch_frac = pq & 255;
+                p.pitch = (p.pitch as i32 + (pq >> 8)).clamp(-1024, 1024) as i16;
+            } else if self.pad_look[0] != 0.0 || self.pad_look[1] != 0.0 {
+                let pct = self.settings.look_speed_percent as f32 / 100.0;
+                let pct_y = if self.settings.game_bytes[1] == 0 {
+                    1.0
+                } else {
+                    self.settings.game_bytes[1] as f32 / 100.0
+                };
+                let inv = self.settings.invert_y();
+                let yaw_d = self.pad_look[0] * 16.0 * pct;
+                let pitch_d = self.pad_look[1] * 12.0 * pct_y * if inv { 1.0 } else { -1.0 };
+                let p = &mut self.save.player;
+                p.yaw = (((p.yaw as f32 + yaw_d).rem_euclid(4096.0)) as u16) & 0x0FFF;
+                p.pitch = ((p.pitch as f32 + pitch_d).clamp(-1024.0, 1024.0)) as i16;
+            }
         }
         if !mode::time_locked() {
             self.save.day = self.save.day.wrapping_add(1);
@@ -2888,44 +4121,91 @@ impl Game {
         // --- movement ---
         let yaw_rad = self.save.player.yaw as f32 * std::f32::consts::TAU / 4096.0;
         let (sy, cy) = yaw_rad.sin_cos();
-        let fwd = ((self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32
-            - self.pad_move[1])
-            .clamp(-1.0, 1.0);
-        let strafe = ((self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32
-            + self.pad_move[0])
-            .clamp(-1.0, 1.0);
-        let flags = self.settings.game_flags();
-        let sneak_held = self.key_held(sdl::SC_LSHIFT)
-            || self.key_held(sdl::SC_RSHIFT)
-            || self.pad_sneak;
-        let sneak = if flags & (1 << 6) != 0 {
-            self.sneak_latched
+        let semantic = self.semantic();
+        let (fwd, strafe) = if !control {
+            (0.0, 0.0)
+        } else if semantic {
+            let cur = self.demo.cur();
+            (
+                (-(cur.left.1 as f32) / 127.0).clamp(-1.0, 1.0),
+                (cur.left.0 as f32 / 127.0).clamp(-1.0, 1.0),
+            )
         } else {
-            self.sneak_latched = false;
-            sneak_held
+            (
+                ((self.key_held(SC_W) as i32 - self.key_held(SC_S) as i32) as f32
+                    - self.pad_move[1])
+                    .clamp(-1.0, 1.0),
+                ((self.key_held(SC_D) as i32 - self.key_held(SC_A) as i32) as f32
+                    + self.pad_move[0])
+                    .clamp(-1.0, 1.0),
+            )
+        };
+        let flags = self.settings.game_flags();
+        let (sneak_held, sneak) = if !control {
+            (false, false)
+        } else if semantic {
+            let held = self.s_held(button::CIRCLE);
+            if self.demo.sneak_toggle() {
+                if self.s_pressed(button::CIRCLE) {
+                    self.sneak_latched = !self.sneak_latched;
+                }
+                (false, self.sneak_latched)
+            } else {
+                self.sneak_latched = false;
+                (held, held)
+            }
+        } else {
+            let held = self.key_held(sdl::SC_LSHIFT)
+                || self.key_held(sdl::SC_RSHIFT)
+                || self.pad_sneak;
+            let on = if flags & (1 << 6) != 0 {
+                self.sneak_latched
+            } else {
+                self.sneak_latched = false;
+                held
+            };
+            (held, on)
         };
         self.save.player.sneaking = sneak && !self.save.player.fly;
-        let ctrl_sprint = self.key_held(sdl::SC_LCTRL)
-            || self.key_held(sdl::SC_RCTRL)
-            || self.pad_sprint;
-        if flags & (1 << 5) == 0 {
-            self.sprint_latched = false;
-        }
-        // double-tap forward sprint
+        let ctrl_sprint = control
+            && (self.key_held(sdl::SC_LCTRL)
+                || self.key_held(sdl::SC_RCTRL)
+                || self.pad_sprint);
         let fwd_down = fwd > 0.5;
-        if fwd_down && !self.was_fwd {
-            self.sprint_tap = 16;
+        if !control {
+            // Menu open: no steering/sprint latch changes.
+        } else if semantic {
+            if self.s_pressed(button::L3) {
+                if self.demo.sprint_toggle() {
+                    self.sprint_latched = !self.sprint_latched;
+                } else {
+                    self.sprint_latched = true;
+                }
+            }
+            if !self.demo.sprint_toggle() && !fwd_down {
+                self.sprint_latched = false;
+            }
+        } else {
+            if flags & (1 << 5) == 0 {
+                self.sprint_latched = false;
+            }
+            // double-tap forward sprint
+            if fwd_down && !self.was_fwd {
+                self.sprint_tap = 16;
+            }
+            if self.sprint_tap > 0 {
+                self.sprint_tap -= 1;
+            }
         }
         self.was_fwd = fwd_down;
-        if self.sprint_tap > 0 {
-            self.sprint_tap -= 1;
-        }
-        let latch = if flags & (1 << 5) != 0 {
+        let latch = if semantic {
+            self.sprint_latched
+        } else if flags & (1 << 5) != 0 {
             self.sprint_latched
         } else {
             ctrl_sprint
         };
-        let mut sprint = latch || (fwd_down && self.sprint_tap > 0 && false);
+        let mut sprint = control && (latch || (fwd_down && self.sprint_tap > 0 && false));
         if !fwd_down {
             sprint = false;
         }
@@ -2934,8 +4214,14 @@ impl Game {
         }
         self.save.player.sprinting = sprint;
 
-        // Sneaking (Shift / gamepad B) leaves a boat or minecart, as PS1's Circle.
-        if self.riding >= 0 && sneak_held {
+        // Sneaking (Shift / gamepad B / Circle) leaves a boat or minecart.
+        let dismount_now = control
+            && if semantic {
+                self.s_pressed(button::CIRCLE)
+            } else {
+                sneak_held
+            };
+        if self.riding >= 0 && dismount_now {
             let save = &mut self.save;
             crate::vehicle::dismount(&save.vehicles, &mut save.player, &mut self.riding);
             self.sync_ride();
@@ -3051,7 +4337,12 @@ impl Game {
         }
 
         // Vertical movement.
-        let space = self.key_held(SC_SPACE) || self.pad_jump;
+        let space = control
+            && if self.semantic() {
+                self.s_held(button::CROSS)
+            } else {
+                self.key_held(SC_SPACE) || self.pad_jump
+            };
         let space_press = space && !self.jump_was_down;
         // Creative fly: double-tap jump, like the PS1 game's double-tap Cross.
         if mode::creative() && space_press {
@@ -3114,20 +4405,22 @@ impl Game {
         // Update camera pick.
         let cam = render::Camera::from_player(&self.save.player);
         let (fx, fy, fz) = cam.forward();
-        self.pick = self
-            .world
-            .raycast(
-                self.save.player.x,
-                self.save.player.y + EYE_HEIGHT,
-                self.save.player.z,
-                fx,
-                fy,
-                fz,
-                4.5 * BLOCK as f32,
-            )
-            .unwrap_or(Pick::NONE);
-        let middle_pressed =
-            (self.mouse[2] && !self.mouse_prev[2]) || (self.pad_pick && !self.pad_pick_prev);
+        self.pick = if control {
+            self.world
+                .raycast(
+                    self.save.player.x,
+                    self.save.player.y + EYE_HEIGHT,
+                    self.save.player.z,
+                    fx,
+                    fy,
+                    fz,
+                    4.5 * BLOCK as f32,
+                )
+                .unwrap_or(Pick::NONE)
+        } else {
+            Pick::NONE
+        };
+        let middle_pressed = control && self.in_pick_edge();
         if middle_pressed {
             self.pick_block();
         }
@@ -3172,12 +4465,13 @@ impl Game {
             dzq,
             (4.5 * BLOCK as f32) as i32,
         );
-        let attack_down = self.mouse[1] || self.pad_attack;
-        let left_pressed =
-            (self.mouse[1] && !self.mouse_prev[1]) || (self.pad_attack && !self.pad_attack_prev);
-        let use_down = self.mouse[3] || self.pad_use;
-        let right_pressed =
-            (self.mouse[3] && !self.mouse_prev[3]) || (self.pad_use && !self.pad_use_prev);
+        let attack_down = control && self.in_attack_down();
+        let left_pressed = control && self.in_attack_edge();
+        let use_down = control && self.in_use_down();
+        let right_pressed = control && self.in_use_edge();
+        if left_pressed || right_pressed {
+            self.swing = 8;
+        }
         let right_down = use_down;
         self.save.player.attack_t = self.save.player.attack_t.saturating_add(1);
         if self.bow_kick > 0 {
@@ -3825,7 +5119,7 @@ impl Game {
             dzq,
             (4.5 * BLOCK as f32) as i32,
         );
-        if (self.mouse[3] && !self.mouse_prev[3]) || (self.pad_use && !self.pad_use_prev) {
+        if self.in_use_edge() {
             if let Some(t) = mob_target {
                 let item = self.held_item();
                 let wheat = self.inv_count(crate::WHEAT_ITEM);
@@ -3889,8 +5183,7 @@ impl Game {
             }
             return;
         }
-        let use_edge = (self.mouse[3] && !self.mouse_prev[3])
-            || (self.pad_use && !self.pad_use_prev);
+        let use_edge = self.in_use_edge();
         if use_edge {
             let dim = self.world.dim;
             if self.riding >= 0 {
@@ -5032,6 +6325,15 @@ impl Game {
                     .music
                     .jukebox_play(&mut self.audio, self.jb_sel as u8, mode)
                 {
+                    if self.demo.recording() {
+                        let fr = self.demo.frames();
+                        self.demo.record_audio(
+                            fr,
+                            crate::demo_run::AUDIO_PLAY,
+                            self.jb_sel as u8,
+                            mode,
+                        );
+                    }
                     self.audio.play(self.audio.confirm());
                 } else {
                     self.audio.play(self.audio.click());
@@ -5039,6 +6341,11 @@ impl Game {
             }
             SC_Q => {
                 let now = self.music_clock;
+                if self.demo.recording() {
+                    let fr = self.demo.frames();
+                    self.demo
+                        .record_audio(fr, crate::demo_run::AUDIO_STOP, 0, 0);
+                }
                 self.music.jukebox_stop(&mut self.audio, now);
                 self.audio.play(self.audio.click());
             }
@@ -5466,9 +6773,39 @@ impl Game {
                 self.draw_title_bg(fb, cache);
                 self.draw_credits(fb);
             }
+            Screen::DemoList { .. } => {
+                self.draw_title_bg(fb, cache);
+                self.draw_demo_list(fb);
+            }
+            Screen::DemoBlocks { .. } => {
+                self.draw_title_bg(fb, cache);
+                self.draw_demo_blocks(fb);
+            }
+            Screen::RecordChoice { kind } => {
+                self.draw_world_scene(fb, cache);
+                self.draw_record_choice(fb, kind);
+            }
             Screen::World | Screen::Inventory | Screen::Chest(_) | Screen::Furnace(_)
             | Screen::Pause | Screen::SignEdit { .. } | Screen::Jukebox | Screen::Dead => {
                 self.draw_world_scene(fb, cache);
+                if self.screen == Screen::World && !self.hud_hidden {
+                    let fl = render::sky_light_weather(
+                        self.save.day,
+                        self.sim.rain(),
+                        self.sim.thunder(),
+                        self.sim.flash(),
+                    );
+                    let tool = self.save.player.held_tool();
+                    render::draw_held_item(
+                        fb,
+                        cache,
+                        self.held_item(),
+                        tool,
+                        self.game_tick as u32,
+                        self.swing,
+                        fl.daylight,
+                    );
+                }
                 if !(self.hud_hidden && self.screen == Screen::World) {
                     self.draw_hud(fb, cache);
                 }
@@ -5481,6 +6818,11 @@ impl Game {
                     Screen::Jukebox => self.draw_jukebox(fb),
                     Screen::Dead => self.draw_dead(fb),
                     _ => {}
+                }
+                if self.demo.recording() {
+                    fb.text(286, 6, "REC", (0xFF, 0x60, 0x50), 1);
+                } else if self.demo.playing() {
+                    fb.text(278, 6, "DEMO", (0xFF, 0xE0, 0x80), 1);
                 }
             }
         }
@@ -5496,66 +6838,186 @@ impl Game {
         }
     }
 
-    fn draw_title_bg(&self, fb: &mut Fb, cache: &TileCache) {
-        // A simple sky/terrain vignette behind menu panels.
-        let fl = render::sky_light(DAY_LEN / 4);
-        for y in 0..fb.h {
-            let t = y as f32 / fb.h as f32;
-            let k = (1.0 - t).powf(1.3);
-            let r = (fl.sky_horizon.0 + (fl.sky_zenith.0 - fl.sky_horizon.0) * k) as u8;
-            let g = (fl.sky_horizon.1 + (fl.sky_zenith.1 - fl.sky_horizon.1) * k) as u8;
-            let b = (fl.sky_horizon.2 + (fl.sky_zenith.2 - fl.sky_horizon.2) * k) as u8;
-            let c = render::rgb(r, g, b);
-            fb.fill_rect(0, y as i32, fb.w as i32, 1, c);
+    fn ensure_title_vista(&mut self) {
+        if self.has_world || self.title_vista_ready {
+            return;
         }
-        // Ground strip with repeated grass tiles.
-        let tile = blocks::face_tile(crate::GRASS, 0);
-        for x in (0..fb.w).step_by(32) {
-            fb.draw_tile(cache, tile, x as i32, 184, 2, (170, 190, 170));
-        }
-        fb.fill_rect(0, 216, fb.w as i32, 24, render::rgb(42, 36, 30));
+        self.title_vista_ready = true;
+        mode::reset();
+        self.world.clear(0, 0);
+        let (bx, bz) = crate::terrain::pick_spawn(0, 8, 8);
+        self.title_spawn = (bx, bz);
+        let edits = Edits::new();
+        self.world.ensure_ring_order(bx, bz, &edits, 2);
+    }
+
+    fn draw_title_bg(&mut self, fb: &mut Fb, cache: &TileCache) {
+        self.ensure_title_vista();
+        let (bx, bz) = self.title_spawn;
+        let day = self.title_t % DAY_LEN;
+        let yaw_q = self.title_t.wrapping_mul(5) & 0x0FFF;
+        let yaw = yaw_q as f32 * std::f32::consts::TAU / 4096.0;
+        let pitch_q = (-340i32) & 0x0FFF;
+        let pitch = pitch_q as f32 * std::f32::consts::TAU / 4096.0;
+        let sy = self.world.surface_y(self.world.dim, bx, bz);
+        let cam = render::Camera {
+            x: bx as f32 + 0.5,
+            y: (sy + 4) as f32,
+            z: bz as f32 + 0.5,
+            yaw,
+            pitch,
+            roll: 0.0,
+        };
+        render::render_scene(
+            fb,
+            cache,
+            &self.world,
+            &cam,
+            day,
+            Pick::NONE,
+            2,
+            0,
+            0,
+            0,
+            false,
+        );
     }
 
     fn draw_title(&mut self, fb: &mut Fb, cache: &TileCache) {
         self.draw_title_bg(fb, cache);
-        fb.text_centered(26, "VoXide", (0xF4, 0xF4, 0xF4), 5);
-        fb.text_centered(76, "DELUXE  -  PC PORT", (0xE8, 0xD8, 0x80), 2);
+        // Drop-shadowed title mark, matching the PS1 title layout.
+        fb.text_centered(43, "VoXide", (0x20, 0x20, 0x28), 3);
+        fb.text_centered(40, "VoXide", (0xF4, 0xF4, 0xF4), 3);
+        fb.text_centered(72, "DELUXE", (0x20, 0x20, 0x28), 2);
+        fb.text_centered(70, "DELUXE", (0xE8, 0xD8, 0x80), 2);
+        // Splash text cycles every ~5 seconds, same list as PS1.
+        const SPLASHES: [&str; 36] = [
+            "NOW WITH 2MB OF RAM!",
+            "ALSO TRY CELESTE!",
+            "RUNS ON REAL HARDWARE!",
+            "AFFINE TEXTURES FOREVER!",
+            "GTE GO BRRR!",
+            "FITS ON ONE CD!",
+            "SAVES TO MEMORY CARD!",
+            "WOBBLY VERTICES INSIDE!",
+            "MADE WITH RUST!",
+            "NO DISC 2 REQUIRED!",
+            "PRESS X TO CRAFT!",
+            "NOT AN N64 GAME!",
+            "LOADS IN ONE BAR!",
+            "MARIO WHO?",
+            "NO WEENIES ALLOWED!",
+            "A Z-BUFFER? WHAT'S THAT?",
+            "TOTALLY WONT EAT YOUR MEMORY CARD!",
+            "PROBABLY WORKS ON PS2!",
+            "PRO PLUS ULTRA MAX",
+            "WHAT'S THIS? A GAME FOR ANTS?",
+            "CLAUDE, PORT MINECRAFT TO THE\nPS1, MAKE NO MISTAKES",
+            "WORLD EDIT LIMIT- NEVERMIND.",
+            "PROBABLY PLAYABLE!",
+            "99% BUG!",
+            "TEMPORARY MODELS, THEY SAID...",
+            "FEATURING MEOWZIE FROM THE\nMEOWZIE'S ADVENTURE SERIES!",
+            "OUT OF MEMORY!",
+            "BANNED IN 6421 COUNTRIES!",
+            "OR IS IT?",
+            "THE CPU IS MELTING!",
+            "DOOR STUCK DOOOR STUCCKKKK!",
+            "DO NOT REDEEEMM!!!!",
+            "MEOW MA MEOW MEOW!",
+            "PS1 FOREVER!",
+            "LEGALLY DISTINCT!",
+            "HERE TO CONTACT YOU ABOUT YOUR\nCAR'S EXTENDED WARRANTY!",
+        ];
+        let sp = SPLASHES[((self.title_t / 300) as usize) % SPLASHES.len()];
+        let col = if (self.title_t / 10) % 2 == 0 {
+            (0xFF, 0xFF, 0x40)
+        } else {
+            (0xD8, 0xD8, 0x20)
+        };
+        let mut y0 = if sp.contains('\n') { 82i32 } else { 92i32 };
+        let mut line_start = 0usize;
+        let bytes = sp.as_bytes();
+        while line_start <= bytes.len() {
+            let mut line_end = line_start;
+            while line_end < bytes.len() && bytes[line_end] != b'\n' {
+                line_end += 1;
+            }
+            let n = (line_end - line_start) as i32;
+            let x0 = 320 - 14 - n * 8;
+            for (i, idx) in (line_start..line_end).enumerate() {
+                let ch = &sp[idx..idx + 1];
+                let phase = self
+                    .title_t
+                    .wrapping_mul(64)
+                    .wrapping_add(idx as u32 * 300)
+                    & 0x0FFF;
+                let wave = (phase as f32 * std::f32::consts::TAU / 4096.0).sin() * 3.0;
+                let x = x0 + i as i32 * 8;
+                let y = y0 - (i as i32 * 2) / 3 + wave.round() as i32;
+                fb.text_plain(x + 1, y + 1, ch, (0x30, 0x30, 0x08), 1);
+                fb.text_plain(x, y, ch, col, 1);
+            }
+            line_start = line_end + 1;
+            y0 += 10;
+            if line_end == bytes.len() {
+                break;
+            }
+        }
         let items = [
             "PLAY GAME",
-            "LOAD WORLD",
-            "SETTINGS",
             "CONTROLS",
+            "SETTINGS",
             "CREDITS",
-            "QUIT",
+            "ATTRACT MODE",
         ];
         for (i, s) in items.iter().enumerate() {
-            let y = 108 + i as i32 * 16;
+            let y = 108 + i as i32 * 20;
             let sel = i == self.menu_sel;
-            if sel {
-                fb.fill_rect(60, y - 3, 200, 14, render::rgb(0x22, 0x22, 0x22));
-                fb.outline(60, y - 3, 200, 14, render::rgb(0xFF, 0xFF, 0xA0));
-            }
+            let (x, w, h) = (100i32, 120i32, 18i32);
+            fb.fill_rect(x, y, w, h, render::rgb(0, 0, 0));
+            let top = if sel { 0xA6 } else { 0x8B };
+            let bot = if sel { 0x8B } else { 0x6E };
+            fb.fill_rect(x + 1, y + 1, w - 2, h / 2 - 1, render::rgb(top, top, top));
+            fb.fill_rect(x + 1, y + h / 2, w - 2, h - h / 2 - 1, render::rgb(bot, bot, bot));
+            let hi = if sel { 0xFF } else { 0xC6 };
+            fb.fill_rect(x + 1, y + 1, w - 2, 1, render::rgb(hi, hi, hi));
+            fb.fill_rect(x + 1, y + 1, 1, h - 2, render::rgb(hi, hi, hi));
+            fb.fill_rect(x + 1, y + h - 2, w - 2, 1, render::rgb(0x37, 0x37, 0x37));
+            fb.fill_rect(x + w - 2, y + 1, 1, h - 2, render::rgb(0x37, 0x37, 0x37));
+            let tx = x + (w - s.len() as i32 * 8) / 2;
             let c = if sel { (0xFF, 0xFF, 0xA0) } else { (0xE0, 0xE0, 0xE0) };
-            fb.text_centered(y, s, c, 1);
+            fb.text_plain(tx, y + 5, s, c, 1);
         }
-        fb.text_centered(
-            218,
-            &format!("CARD: {}", self.card_path.display()),
-            (0xC8, 0xC8, 0xD0),
-            1,
-        );
-        fb.text(4, 228, "W/S: SELECT   ENTER: OK   ESC: QUIT", (0xA8, 0xA8, 0xB8), 1);
-        fb.text(4, 6, concat!("V", env!("CARGO_PKG_VERSION")), (0xC8, 0xC8, 0xD0), 1);
+        if !self.title_notice.is_empty() {
+            let c = (0xFF, 0xB8, 0x68);
+            fb.text_centered(210, &self.title_notice, c, 1);
+        } else if !self.demo.notice.is_empty() {
+            let c = (0xFF, 0xB8, 0x68);
+            fb.text_centered(210, &self.demo.notice, c, 1);
+        }
+        fb.text(6, 228, concat!("V", env!("CARGO_PKG_VERSION")), (0xC8, 0xC8, 0xD0), 1);
     }
 
-    fn draw_new_world(&mut self, fb: &mut Fb, cache: &TileCache) {
-        self.draw_title_bg(fb, cache);
-        fb.text_centered(14, "NEW WORLD", (0xF0, 0xF0, 0xF0), 2);
-        let p = render::rgb(0xC6, 0xC6, 0xC6);
-        fb.fill_rect(28, 38, 264, 164, p);
-        fb.outline(28, 38, 264, 164, render::rgb(20, 20, 20));
+    fn draw_new_world(&mut self, fb: &mut Fb, _cache: &TileCache) {
+        fb.fill_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0x18, 0x14, 0x10));
+        fb.text_centered(8, "CREATE NEW WORLD", (0xF0, 0xF0, 0xF0), 1);
+        let white = (0xF0, 0xF0, 0xF0);
+        let grey = (0x90, 0x90, 0x98);
+        let name = if self.new_world.name_text.is_empty() {
+            "WORLD".to_string()
+        } else {
+            self.new_world.name_text.clone()
+        };
+        let seed = if self.new_world.seed_text.is_empty() {
+            "RANDOM".to_string()
+        } else {
+            self.new_world.seed_text.clone()
+        };
         let rows = [
-            format!("GAME MODE: {}", if self.new_world.creative { "CREATIVE" } else { "SURVIVAL" }),
+            format!("NAME: {}", name),
+            format!("SEED: {}", seed),
+            "WORLD SIZE: ENDLESS".to_string(),
             format!(
                 "WORLD TYPE: {}",
                 if self.new_world.flat {
@@ -5567,55 +7029,58 @@ impl Game {
                 }
             ),
             format!("DIFFICULTY: {}", if self.new_world.peaceful { "PEACEFUL" } else { "NORMAL" }),
-            format!(
-                "SEED: {}",
-                if self.new_world.seed_text.is_empty() {
-                    "(0 - default)".to_string()
-                } else {
-                    self.new_world.seed_text.clone()
-                }
-            ),
+            format!("GAME MODE: {}", if self.new_world.creative { "CREATIVE" } else { "SURVIVAL" }),
         ];
         for (i, s) in rows.iter().enumerate() {
-            let y = 52 + i as i32 * 22;
-            let sel = i == self.new_world.sel;
-            if sel {
-                fb.fill_rect(36, y - 3, 248, 16, render::rgb(0x55, 0x66, 0x99));
+            let y = 30 + i as i32 * 16;
+            if self.new_world.sel == i {
+                fb.fill_rect(34, y - 3, 252, 11, render::rgb(0x40, 0x70, 0xE0));
             }
-            let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
-            fb.text_plain(48, y, s, c, 1);
+            let c = if self.new_world.sel == i { white } else { grey };
+            fb.text_plain(42, y, s, c, 1);
         }
-        fb.text_plain(40, 152, "LEFT/RIGHT: CHANGE   TYPE DIGITS FOR SEED", (0x3A, 0x3A, 0x3A), 1);
-        fb.text_plain(40, 166, "ENTER: CREATE WORLD      ESC: BACK", (0x3A, 0x3A, 0x3A), 1);
-        fb.text_plain(40, 182, "SEED 0 IS THE SAME WORLD AS THE PS1 DEFAULT", (0x50, 0x30, 0x30), 1);
-        fb.text_centered(212, "WORLD SAVES USE PS1 MEMORY-CARD FORMAT (VOXS v21)", (0xFF, 0xFF, 0xD0), 1);
+        let button_y = 136i32;
+        if self.new_world.sel == 6 {
+            fb.fill_rect(34, button_y - 3, 252, 13, render::rgb(0x40, 0x70, 0xE0));
+        }
+        fb.text(42, button_y, "CREATE WORLD", if self.new_world.sel == 6 { white } else { grey }, 1);
+        if self.new_world.sel == 7 {
+            fb.fill_rect(34, button_y + 14, 252, 13, render::rgb(0x40, 0x70, 0xE0));
+        }
+        fb.text_centered(button_y + 17, "BACK", if self.new_world.sel == 7 { white } else { grey }, 1);
+        if self.new_world_error {
+            fb.text_centered(180, "SEED MUST BE A NUMBER", (0xFF, 0xD0, 0x60), 1);
+        }
+        fb.text_centered(224, "ENTER: SELECT   ESC: BACK", white, 1);
     }
 
-    fn draw_load_list(&mut self, fb: &mut Fb, cache: &TileCache) {
-        self.draw_title_bg(fb, cache);
-        fb.text_centered(12, "LOAD WORLD", (0xF0, 0xF0, 0xF0), 2);
+    fn draw_load_list(&mut self, fb: &mut Fb, _cache: &TileCache) {
+        self.draw_title_bg(fb, _cache);
+        fb.text_centered(12, "WORLDS", (0xF0, 0xF0, 0xF0), 2);
         let p = render::rgb(0xC6, 0xC6, 0xC6);
         fb.fill_rect(16, 34, 288, 172, p);
         fb.outline(16, 34, 288, 172, render::rgb(20, 20, 20));
-        if self.load_entries.is_empty() {
-            fb.text_centered(100, "NO SAVES ON THIS CARD", (0x50, 0x20, 0x20), 1);
+        let n = self.load_entries.len() + 1;
+        let vis = 8usize;
+        let start = if n <= vis {
+            0
         } else {
-            let n = self.load_entries.len();
-            let vis = 8usize;
-            let start = if n <= vis {
-                0
-            } else {
-                self.load_sel.saturating_sub(3).min(n - vis)
-            };
-            for row in 0..vis {
-                let i = start + row;
-                let Some(e) = self.load_entries.get(i) else { break };
-                let y = 42 + row as i32 * 15;
-                let sel = i == self.load_sel;
-                if sel {
-                    fb.fill_rect(22, y - 2, 276, 13, render::rgb(0x55, 0x66, 0x99));
-                }
-                let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
+            self.load_sel.saturating_sub(3).min(n - vis)
+        };
+        for row in 0..vis {
+            let i = start + row;
+            if i >= n {
+                break;
+            }
+            let y = 42 + row as i32 * 15;
+            let sel = i == self.load_sel;
+            if sel {
+                fb.fill_rect(22, y - 2, 276, 13, render::rgb(0x55, 0x66, 0x99));
+            }
+            let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
+            if i == 0 {
+                fb.text_plain(26, y, "CREATE NEW WORLD", c, 1);
+            } else if let Some(e) = self.load_entries.get(i - 1) {
                 let name = save::clean_name_str(&e.name);
                 let mode = match e.summary {
                     Some(s) if s.flags & 1 != 0 => "CREATIVE",
@@ -5625,10 +7090,12 @@ impl Game {
                 let line = format!("{:02} {:10} {:3} BLKS  {}", e.slot + 1, name, e.blocks, mode);
                 fb.text_plain(26, y, &line, c, 1);
             }
-            if n > vis {
-                fb.text_plain(250, 38, &format!("{}/{}", self.load_sel + 1, n), (0x30, 0x30, 0x40), 1);
-            }
-            if let Some(e) = self.load_entries.get(self.load_sel) {
+        }
+        if n > vis {
+            fb.text_plain(250, 38, &format!("{}/{}", self.load_sel + 1, n), (0x30, 0x30, 0x40), 1);
+        }
+        if self.load_sel > 0 {
+            if let Some(e) = self.load_entries.get(self.load_sel - 1) {
                 if let Some(sm) = e.summary {
                     let mode = if sm.flags & 1 != 0 { "CREATIVE" } else { "SURVIVAL" };
                     let ty = if sm.flags & 2 != 0 {
@@ -5645,21 +7112,160 @@ impl Game {
                         _ => "OVERWORLD",
                     };
                     fb.text_centered(166, &format!("{}  {}  {}", mode, ty, diff), (0x28, 0x28, 0x30), 1);
-                    fb.text_centered(178, &format!(
-                        "DAY {}  EDITS {}  {}  HP {}  V{}",
-                        sm.day / DAY_LEN,
-                        sm.edits,
-                        dim,
-                        sm.health,
-                        sm.version
-                    ), (0x28, 0x28, 0x30), 1);
+                    fb.text_centered(
+                        178,
+                        &format!(
+                            "DAY {}  EDITS {}  {}  HP {}  V{}",
+                            sm.day / DAY_LEN,
+                            sm.edits,
+                            dim,
+                            sm.health,
+                            sm.version
+                        ),
+                        (0x28, 0x28, 0x30),
+                        1,
+                    );
                 }
             }
+        }
+        if self.load_entries.is_empty() && self.load_sel > 0 {
+            fb.text_centered(100, "NO SAVES ON THIS CARD", (0x50, 0x20, 0x20), 1);
         }
         if let Some(err) = &self.load_error {
             fb.text_centered(194, err, (0xB0, 0x20, 0x20), 1);
         }
-        fb.text(20, 214, "W/S: SELECT  ENTER: LOAD  C: COPY  DEL: ERASE  ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+        fb.text(20, 214, "W/S: SELECT ENTER: LOAD C: COPY DEL: ERASE T: DEMOS ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+    }
+
+    fn draw_demo_list(&mut self, fb: &mut Fb) {
+        fb.text_centered(12, "DEMOS", (0xF0, 0xF0, 0xF0), 2);
+        let p = render::rgb(0xC6, 0xC6, 0xC6);
+        fb.fill_rect(16, 34, 288, 172, p);
+        fb.outline(16, 34, 288, 172, render::rgb(20, 20, 20));
+        if self.demo_list.is_empty() {
+            fb.text_centered(100, "NO DEMOS ON THIS CARD", (0x50, 0x20, 0x20), 1);
+        } else {
+            let n = self.demo_list.len();
+            let vis = 9usize;
+            let start = if n <= vis {
+                0
+            } else {
+                self.demo_sel.saturating_sub(4).min(n - vis)
+            };
+            for row in 0..vis {
+                let i = start + row;
+                if i >= n {
+                    break;
+                }
+                let e = self.demo_list[i];
+                let y = 42 + row as i32 * 15;
+                let sel = i == self.demo_sel;
+                if sel {
+                    fb.fill_rect(22, y - 2, 276, 13, render::rgb(0x55, 0x66, 0x99));
+                }
+                let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x28, 0x28, 0x30) };
+                let name = if e.valid {
+                    save::clean_name_str(&e.name)
+                } else {
+                    "BAD DEMO".to_string()
+                };
+                let line = if e.valid {
+                    format!(
+                        "{:02} {:10} {}S {}B",
+                        e.slot + 1,
+                        name,
+                        e.sim_ticks / 60,
+                        e.blocks
+                    )
+                } else {
+                    format!("{:02} BAD DEMO", e.slot + 1)
+                };
+                fb.text_plain(26, y, &line, c, 1);
+            }
+            if let Some(e) = self.demo_list.get(self.demo_sel) {
+                if e.valid {
+                    fb.text_centered(
+                        166,
+                        &format!("{} FRAMES  {}  {} BLOCKS", e.frames, e.slot + 1, e.blocks),
+                        (0x28, 0x28, 0x30),
+                        1,
+                    );
+                }
+            }
+        }
+        if let Some(err) = &self.load_error {
+            fb.text_centered(190, err, (0xB0, 0x20, 0x20), 1);
+        }
+        fb.text(16, 214, "W/S: SELECT  ENTER: PLAY  DEL: ERASE  ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+    }
+
+    fn draw_demo_blocks(&mut self, fb: &mut Fb) {
+        fb.text_centered(28, "RECORD DEMO", (0xF0, 0xF0, 0xF0), 2);
+        if let Screen::DemoBlocks { min, max, free, snapshot_len, chosen } = self.screen {
+            let cap = crate::demo::input_cap(chosen, snapshot_len).unwrap_or(0);
+            fb.text_centered(
+                68,
+                &format!("RECORDING SIZE: {} BLOCKS (MAX {})", chosen, max),
+                (0xFF, 0xD0, 0x60),
+                1,
+            );
+            fb.text_centered(
+                88,
+                &format!("FREE {}  SNAPSHOT {}  INPUT {}", free, snapshot_len, cap),
+                (0x90, 0x90, 0x98),
+                1,
+            );
+            let _ = min;
+        }
+        fb.text_centered(210, "< >: SIZE   ENTER: START   ESC: BACK", (0xF0, 0xF0, 0xF0), 1);
+    }
+
+    fn draw_record_choice(&mut self, fb: &mut Fb, kind: u8) {
+        fb.blend_rect(0, 0, fb.w as i32, fb.h as i32, render::rgb(0x18, 0x14, 0x10), 0.88);
+        let title = match kind {
+            0 => "STOP RECORDING?",
+            1 => "DEMO BUFFER FULL",
+            _ => "RECORDING ACTIVE",
+        };
+        fb.text_centered(28, title, (0xF0, 0xF0, 0xF0), 2);
+        if kind == 2 {
+            fb.text_centered(56, "THE CARD ACTION NEEDS THE DEMO SPACE.", (0x90, 0x90, 0x98), 1);
+        } else {
+            fb.text_centered(
+                48,
+                &format!("FRAMES {}  TIME {}S", self.demo.frames(), self.demo.sim_ticks() / 60),
+                (0x90, 0x90, 0x98),
+                1,
+            );
+            fb.text_centered(
+                60,
+                &format!("INPUT {} / {} BYTES", self.demo.input_used(), self.demo.input_cap()),
+                (0x90, 0x90, 0x98),
+                1,
+            );
+        }
+        if let Some(msg) = if !self.save_msg.is_empty() {
+            Some(self.save_msg.as_str())
+        } else {
+            None
+        } {
+            fb.text_centered(84, msg, (0xFF, 0xD0, 0x60), 1);
+        }
+        let labels: &[&str] = match kind {
+            0 => &["RESUME RECORDING", "STOP AND SAVE", "DISCARD"],
+            1 => &["STOP AND SAVE", "DISCARD"],
+            _ => &["SAVE DEMO FIRST", "DISCARD DEMO", "CANCEL"],
+        };
+        for (i, s) in labels.iter().enumerate() {
+            let y = 112 + i as i32 * 22;
+            let sel = i == self.demo_choice_sel.min(labels.len() - 1);
+            if sel {
+                fb.fill_rect(54, y - 3, 212, 14, render::rgb(0x40, 0x70, 0xE0));
+            }
+            let c = if sel { (0xFF, 0xFF, 0xFF) } else { (0x90, 0x90, 0x98) };
+            fb.text_plain(68, y, s, c, 1);
+        }
+        fb.text_centered(208, "UP/DOWN: SELECT   ENTER: CHOOSE   ESC: BACK", (0xF0, 0xF0, 0xF0), 1);
     }
 
     fn draw_settings(&mut self, fb: &mut Fb) {
@@ -5744,35 +7350,52 @@ impl Game {
         let p = render::rgb(0xC6, 0xC6, 0xC6);
         fb.fill_rect(16, 14, 288, 204, p);
         fb.outline(16, 14, 288, 204, render::rgb(20, 20, 20));
-        fb.text_centered(22, "CONTROLS - PC PORT", (0x20, 0x20, 0x30), 2);
-        let lines = [
-            "W A S D ......... MOVE / STRAFE",
-            "MOUSE ........... LOOK",
-            "LEFT CLICK ...... ATTACK MOB / MINE (HOLD)",
-            "RIGHT CLICK ..... USE / PLACE / EAT / FEED / BOW",
-            "SPACE ........... JUMP / SWIM / FLY UP",
-            "SHIFT ........... SNEAK / FLY DOWN",
-            "CTRL ............ SPRINT",
-            "1-9 / WHEEL ..... HOTBAR SLOT",
-            "E ............... INVENTORY (TAB PAGES)",
-            "  SLOTS ......... ENTER TAKE/PLACE  X HALF  T QUICK",
-            "  SLOTS ......... Q DROP/BACK  R SORT  G/U ARMOR",
-            "  SLOTS ......... H OFFHAND  V NEXT TOOL",
-            "Q ............... DROP ONE (SHIFT+Q: STACK)",
-            "R ............... SORT HOTBAR",
-            "F3 .............. TOGGLE DEBUG INFO",
-            "F1 .............. HIDE HUD",
-            "F11 ............. TOGGLE FULLSCREEN",
-            "L ............... TOGGLE TIME-OF-DAY LOCK",
-            "ESC ............. PAUSE / BACK",
-            "PAD: STICKS, TRIGGERS, FACE BUTTONS, L1/R1",
-            "PS1 SAVES: COPY A 128 KiB .mcd/.mcr IMAGE TO/FROM",
-            "BESLES-00000VOXIDE01..99, TITLE 'VOXIDE DELUXE'.",
-        ];
-        for (i, s) in lines.iter().enumerate() {
-            fb.text_plain(26, 38 + i as i32 * 8, s, (0x28, 0x28, 0x30), 1);
+        let title = if self.controls_page == 0 {
+            "CONTROLS: IN THE WORLD"
+        } else {
+            "CONTROLS: MENUS AND PC"
+        };
+        fb.text_centered(22, title, (0x20, 0x20, 0x30), 1);
+        let rows: &[(&str, &str)] = if self.controls_page == 0 {
+            &[
+                ("WASD", "MOVE (PAD LEFT STICK)"),
+                ("MOUSE", "LOOK AROUND (PAD RIGHT STICK)"),
+                ("SPACE", "JUMP, SWIM UP"),
+                ("SHIFT", "HOLD TO SNEAK"),
+                ("CTRL", "SPRINT, OR PUSH FORWARD TWICE"),
+                ("LMB", "HOLD TO MINE, TAP TO HIT"),
+                ("RMB", "USE, PLACE, OPEN, EAT, RIDE"),
+                ("1-9 / WHEEL", "PICK THE HOTBAR SLOT (L1/R1)"),
+                ("E / TAB", "INVENTORY / CRAFTING"),
+                ("Q", "DROP HELD ITEM"),
+                ("ESC", "PAUSE: SAVE, OPTIONS"),
+                ("F3 / F1", "DEBUG / HIDE HUD"),
+            ]
+        } else {
+            &[
+                ("TAB", "PAGE INVENTORY SCREENS"),
+                ("ENTER", "TAKE / PLACE STACK"),
+                ("X", "TAKE HALF STACK"),
+                ("T", "QUICK MOVE STACK"),
+                ("R", "SORT HOTBAR"),
+                ("G / U", "WEAR BEST / REMOVE ARMOR"),
+                ("H", "SWAP MAIN AND OFF HAND"),
+                ("V", "NEXT TOOL IN HOTBAR"),
+                ("L", "TOGGLE TIME-OF-DAY LOCK"),
+                ("F11", "TOGGLE FULLSCREEN"),
+                ("ARROWS", "TRACK SELECT / CHANGE OPTION"),
+                ("F5", "REFRESH WORLDS / DEMOS"),
+            ]
+        };
+        for (i, (key, action)) in rows.iter().enumerate() {
+            let y = 38 + i as i32 * 12;
+            let kw = (key.len() as i32 * 8 + 6).max(22);
+            fb.fill_rect(28, y - 2, kw, 11, render::rgb(0x30, 0x30, 0x38));
+            fb.text_plain(31, y, key, (0xFF, 0xFF, 0xFF), 1);
+            fb.text_plain(28 + kw + 6, y, action, (0x28, 0x28, 0x30), 1);
         }
-        fb.text_centered(224, "ENTER / ESC: BACK", (0xFF, 0xFF, 0xFF), 1);
+        fb.text_plain(28, 211, "TAB: MORE   ESC: BACK", (0x20, 0x20, 0x30), 1);
+        fb.text_plain(280, 211, &format!("{}/2", self.controls_page + 1), (0x20, 0x20, 0x30), 1);
     }
 
     fn draw_credits(&mut self, fb: &mut Fb) {
@@ -6372,33 +7995,44 @@ impl Game {
         let px = 24;
         let py = 10;
         let pw = 272;
-        let ph = 190;
+        let ph = 196;
         fb.fill_rect(px, py, pw, ph, render::rgb(0xC6, 0xC6, 0xC6));
         fb.outline(px, py, pw, ph, render::rgb(20, 20, 20));
-        fb.text_centered(py + 8, "GAME MENU", (0x20, 0x20, 0x30), 2);
+        let title = if self.demo.recording() {
+            "RECORDING DEMO"
+        } else {
+            "GAME MENU"
+        };
+        fb.text_centered(py + 8, title, (0x20, 0x20, 0x30), 2);
         let items = [
             "BACK TO GAME",
-            "SAVE WORLD",
-            "LOAD WORLD",
             "OPTIONS...",
+            if mode::peaceful() { "DIFFICULTY: PEACEFUL" } else { "DIFFICULTY: NORMAL" },
             "CONTROLS",
+            "SAVE WORLD",
+            if self.demo.recording() {
+                "STOP RECORDING..."
+            } else {
+                "RECORD DEMO"
+            },
+            "LOAD WORLD",
             "SAVE AND QUIT TO TITLE",
             "QUIT TO DESKTOP",
         ];
         for (i, s) in items.iter().enumerate() {
-            let y = py + 34 + i as i32 * 16;
+            let y = py + 32 + i as i32 * 15;
             let sel = i == self.menu_sel;
             if sel {
-                fb.fill_rect(px + 12, y - 2, pw - 24, 14, render::rgb(0x55, 0x66, 0x99));
+                fb.fill_rect(px + 12, y - 2, pw - 24, 13, render::rgb(0x55, 0x66, 0x99));
             }
             let c = if sel { (255, 255, 255) } else { (0x28, 0x28, 0x30) };
             fb.text_plain(px + 24, y, s, c, 1);
         }
         if !self.save_msg.is_empty() {
-            fb.text_centered(py + 152, &self.save_msg, (0x50, 0x20, 0x20), 1);
+            fb.text_centered(py + 158, &self.save_msg, (0x50, 0x20, 0x20), 1);
         }
-        fb.text_plain(px + 16, py + 168, &format!("CARD: {}", self.card_path.display()), (0x40, 0x40, 0x50), 1);
-        fb.text_centered(208, "W/S: SELECT   ENTER: OK   ESC: RESUME", (0xFF, 0xFF, 0xFF), 1);
+        fb.text_plain(px + 16, py + 172, &format!("CARD: {}", self.card_path.display()), (0x40, 0x40, 0x50), 1);
+        fb.text_centered(210, "W/S: SELECT   ENTER: OK   ESC: RESUME", (0xFF, 0xFF, 0xFF), 1);
     }
 
     fn draw_sign_edit(&mut self, fb: &mut Fb, cache: &TileCache) {
@@ -7170,10 +8804,16 @@ mod tests {
         };
         g.update_pad(raw_push);
         assert!(g.pad_move[0] > 0.05);
-        // A button maps to Cross/Enter in the title menu (opens PLAY GAME's
-        // new-world screen); B backs out.
+        // A button maps to Cross/Enter in the title menu: PLAY GAME opens the
+        // worlds list, whose first row is CREATE NEW WORLD; B backs out.
+        g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_A, ..raw });
+        assert_eq!(g.screen, Screen::LoadList { from_title: true });
+        g.update_pad(PadRaw { buttons: 0, ..raw });
         g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_A, ..raw });
         assert_eq!(g.screen, Screen::NewWorld);
+        g.update_pad(PadRaw { buttons: 0, ..raw });
+        g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_B, ..raw });
+        assert_eq!(g.screen, Screen::LoadList { from_title: true });
         g.update_pad(PadRaw { buttons: 0, ..raw });
         g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_B, ..raw });
         assert_eq!(g.screen, Screen::Title);
@@ -7181,7 +8821,7 @@ mod tests {
         g.update_pad(PadRaw { buttons: 0, ..raw });
         let before = g.menu_sel;
         g.update_pad(PadRaw { buttons: 1 << PAD_BUTTON_DPAD_DOWN, ..raw });
-        assert_eq!(g.menu_sel, (before + 1) % 6);
+        assert_eq!(g.menu_sel, (before + 1) % 5);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -7335,6 +8975,200 @@ mod tests {
         g.use_or_place();
         assert_eq!(g.world.get(0, bx, by, bz), bstate::rail(3));
         assert_eq!(g.save.player.inv_count(crate::RAIL), 15);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_demos_play_committed_cd_attract() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        if !crate::demo_run::DemoRun::disc_present()
+            || crate::demo_run::DemoRun::cd_demo_count() == 0
+        {
+            return;
+        }
+        let path = tmp_card("demo-cd");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.start_demo(crate::demo_run::AttractDemo::Cd(0), false)
+            .unwrap();
+        assert!(g.demo.playing());
+        assert_eq!(g.screen, Screen::World);
+        for _ in 0..120 {
+            g.advance(1.0 / 60.0);
+            if !g.demo.playing() {
+                break;
+            }
+        }
+        assert!(g.has_world);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_demo_record_playback_roundtrip_matches_state() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        if !crate::demo_run::DemoRun::disc_present() {
+            return;
+        }
+        let path = tmp_card("demo-rec");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.card.format().unwrap();
+        g.start_record_flow().unwrap();
+        assert!(matches!(g.screen, Screen::DemoBlocks { .. }));
+        let chosen = match g.screen {
+            Screen::DemoBlocks { chosen, .. } => chosen,
+            _ => 1,
+        };
+        g.confirm_record_blocks(chosen);
+        assert!(g.demo.recording());
+        assert_eq!(g.screen, Screen::World);
+        let start = (g.save.player.x, g.save.player.y, g.save.player.z);
+        g.keys.insert(SC_W);
+        g.keys.insert(SC_SPACE);
+        for _ in 0..30 {
+            g.advance(1.0 / 60.0);
+        }
+        g.keys.remove(&SC_W);
+        g.keys.remove(&SC_SPACE);
+        for _ in 0..10 {
+            g.advance(1.0 / 60.0);
+        }
+        let end_pos = (g.save.player.x, g.save.player.y, g.save.player.z);
+        assert!(start != end_pos, "demo movement should change the player position");
+        let frames = g.demo.frames();
+        g.finish_recording(true);
+        let list = save::demos(&mut g.card);
+        assert_eq!(list.count, 1);
+        assert!(list.entries[0].valid);
+        assert_eq!(list.entries[0].frames, frames);
+        let slot = list.entries[0].slot;
+        let demo_file = save::read_demo(&mut g.card, slot).unwrap();
+        let hdr = crate::demo::parse_file(&demo_file).expect("PC-written demo validates");
+        assert_eq!(hdr.layout, crate::layout::current_id());
+        assert_eq!(hdr.frame_count, frames);
+        assert!(hdr.flags & crate::demo::FLAG_MODAL_FRAMES != 0);
+        g.start_demo(crate::demo_run::AttractDemo::Card(slot), false)
+            .unwrap();
+        assert_eq!(
+            (g.save.player.x, g.save.player.y, g.save.player.z),
+            start
+        );
+        for _ in 0..frames {
+            g.advance(1.0 / 60.0);
+        }
+        assert_eq!(
+            (g.save.player.x, g.save.player.y, g.save.player.z),
+            end_pos
+        );
+        // Natural end returns to the title; delete the demo from the card.
+        g.advance(1.0 / 60.0);
+        assert_eq!(g.screen, Screen::Title);
+        assert!(save::delete_demo(&mut g.card, slot).is_ok());
+        assert_eq!(save::demos(&mut g.card).count, 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_demo_pause_menu_record_and_demos_list_flow() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        if !crate::demo_run::DemoRun::disc_present() {
+            return;
+        }
+        let path = tmp_card("demo-menu");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.new_world.seed_text = "0".into();
+        g.new_world.flat = true;
+        g.start_new_world();
+        g.card.format().unwrap();
+        // Pause (Esc) then select RECORD DEMO (row 5).
+        g.on_key(SC_ESCAPE, false, false);
+        assert_eq!(g.screen, Screen::Pause);
+        for _ in 0..5 {
+            g.on_key(SC_DOWN, false, false);
+        }
+        assert_eq!(g.menu_sel, 5);
+        g.on_key(SC_RETURN, false, false);
+        assert!(matches!(g.screen, Screen::DemoBlocks { .. }));
+        // Increase the block budget with the arrow key and start.
+        g.on_key(SC_RIGHT, false, false);
+        let (chosen, max) = match g.screen {
+            Screen::DemoBlocks { chosen, max, .. } => (chosen, max),
+            _ => (1, 1),
+        };
+        assert!(chosen >= 1 && chosen <= max);
+        g.on_key(SC_RETURN, false, false);
+        assert!(g.demo.recording());
+        assert_eq!(g.screen, Screen::World);
+        g.keys.insert(SC_W);
+        for _ in 0..15 {
+            g.advance(1.0 / 60.0);
+        }
+        g.keys.remove(&SC_W);
+        // Pause and choose STOP RECORDING... -> STOP AND SAVE.
+        g.on_key(SC_ESCAPE, false, false);
+        for _ in 0..5 {
+            g.on_key(SC_DOWN, false, false);
+        }
+        g.on_key(SC_RETURN, false, false);
+        assert_eq!(g.screen, Screen::RecordChoice { kind: 0 });
+        g.on_key(SC_DOWN, false, false);
+        assert_eq!(g.demo_choice_sel, 1);
+        g.on_key(SC_RETURN, false, false);
+        assert_eq!(g.screen, Screen::Pause);
+        assert_eq!(save::demos(&mut g.card).count, 1);
+        // LOAD WORLD list -> T opens DEMOS; Enter plays the recorded demo.
+        g.open_load_list(false);
+        g.on_key(SC_T, false, false);
+        assert!(matches!(g.screen, Screen::DemoList { .. }));
+        assert_eq!(g.demo_list.len(), 1);
+        assert!(g.demo_list[0].valid);
+        g.on_key(SC_RETURN, false, false);
+        assert!(g.demo.playing());
+        assert_eq!(g.screen, Screen::World);
+        g.advance(1.0 / 60.0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_demo_legacy_layout_zero_plays_and_restores_layout() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        if !crate::demo_run::DemoRun::disc_present()
+            || crate::demo_run::DemoRun::cd_demo_count() < 7
+        {
+            return;
+        }
+        let path = tmp_card("demo-layout0");
+        let mut g = Game::new(path.clone()).unwrap();
+        g.start_demo(crate::demo_run::AttractDemo::Cd(6), false)
+            .unwrap();
+        assert!(g.demo.playing());
+        assert_eq!(crate::layout::current_id(), 0);
+        for _ in 0..60 {
+            g.advance(1.0 / 60.0);
+            if !g.demo.playing() {
+                break;
+            }
+        }
+        g.leave_demo_to_title("");
+        assert_eq!(g.screen, Screen::Title);
+        assert_eq!(crate::layout::current_id(), crate::layout::CURRENT_ID);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pc_demo_attract_picker_skips_last_choice() {
+        let _mode_guard = crate::TEST_MODE_LOCK.lock().unwrap();
+        if !crate::demo_run::DemoRun::disc_present()
+            || crate::demo_run::DemoRun::cd_demo_count() < 2
+        {
+            return;
+        }
+        let path = tmp_card("demo-attract");
+        let mut g = Game::new(path.clone()).unwrap();
+        let first = g.demo.pick_title_attract(1, &mut g.card).unwrap();
+        let second = g.demo.pick_title_attract(2, &mut g.card).unwrap();
+        assert_ne!(first, second);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
