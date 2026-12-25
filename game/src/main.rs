@@ -3077,6 +3077,8 @@ pub fn main() {
         if !skip_title {
             main_menu(&mut fb, &font);
         }
+        #[cfg(not(target_arch = "mips"))]
+        ui_poll_mouse(false);
         skip_title = false;
         music::enter_world();
         tty::println("voxide: world ready");
