@@ -50,6 +50,8 @@ jobs:
           # PS1 package: clean build, no local system area; intro audio and layouts are tracked.
           (cd release && zip -9 "../dist-release/VoXide-${tag}-PS1.zip" voxide.bin voxide.cue README.txt)
           cp LICENSE "dist-release/PS1-LICENSE.txt"
+          # Example saves archive (VOXS v26 cards + raw payloads).
+          cp "assets/examples/VoXide-Example-Saves.zip" "dist-release/VoXide-${tag}-Example-Saves.zip"
           # PC package is built only on branches that carry pc/; the PS1-only release
           # branch ships the PS1 zip while PC parity remains deferred on pc-port.
           if [ -f pc/Cargo.toml ]; then
