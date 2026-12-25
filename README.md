@@ -129,8 +129,8 @@ December SDK revision plus the in-place memory-card write fix needed for
 space-constrained saves.
 
 ```bash
-git clone https://github.com/BwahFox/voxide.git
-cd voxide
+git clone https://github.com/BwahFox/voxide-deluxe.git
+cd voxide-deluxe
 make disc
 ```
 
