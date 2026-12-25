@@ -582,7 +582,10 @@ stall playback:
 - **Pause/options/controls/cheats/world list/OSK:** never recorded. Pressing
   START during recording opens the normal pause tree with recording suspended
   (simulation paused and frame clock frozen, so no catch-up frames are captured
-  while any pause page is open). Playback blocks these menus entirely.
+  while any pause page is open). Playback blocks the pause tree from gameplay,
+  but still honors recorded START presses while a crafting/inventory/container
+  menu is open: those frames close the menu during recording and are part of
+  the input stream, so dropping them would leave playback stuck in the menu.
 - **Card writes during recording:** not captured, but allowed by suspending or
   ending the recording as described under Recording pause and card actions
   below. Playback disables all card writes/format/delete/save paths and never
