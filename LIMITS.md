@@ -25,7 +25,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.8.1 (loading backdrop repaint with brightness overlay; reset loading screen) | 9,560 B |
 | 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro, frozen UI layout revisions) | 13,992 B |
 | 0.9.1 (calibrated DualShock demo-cancel deadzone, compact boot intro helpers) | 14,376 B |
-| Unreleased 1.0 (v25 slot inventory, boats/rails, world copy, textured/spinning drops, refreshed attract demos; cold-helper size pass) | 14,408 B (4,328 B boot-overlay headroom; diagnostic receipts disc also links) |
+| Unreleased 1.0 (v25 slot inventory, boats/rails, world copy, textured/spinning drops; cold-helper size pass) | 14,408 B (4,328 B boot-overlay headroom; diagnostic receipts disc also links) |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the

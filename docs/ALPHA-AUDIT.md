@@ -36,7 +36,7 @@ different**, **Deluxe extra**.
 | Plant sway | not required | skipped | Plants stay static; no sway work |
 | Colored lighting | not required | deferred | Post-1.0 consideration; no engine work for 1.0 |
 | Save/card limits, 99 world slots, hidden demo slots | Deluxe design | present | VOXS v25 rolling window (reads v24/v23); card preflight exact |
-| Demo record/playback, attract mode, frozen layout revisions | Deluxe extra | present/polished | Keep; old pre-v25 demos use `legacy.rs`; attract pack refreshed to v25/layout 1 |
+| Demo record/playback, attract mode, frozen layout revisions | Deluxe extra | present/polished | Keep; old pre-v25 demos use `legacy.rs`; refresh attract pack near freeze |
 | Boot intro (Purring Cat Studios) | Deluxe extra | present | Keep; public build uses non-copyrighted assets |
 
 ## Known deliberate deviations
