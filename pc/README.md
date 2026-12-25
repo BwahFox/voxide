@@ -123,11 +123,17 @@ Window and display options:
   display settings also live in the in-game OPTIONS tree (the PS1 UI).
 - **PC-enhanced rendering**: `--res N` (1..=4) selects internal rendering
   resolution (default 2 = 640x480; 4 = 1280x960). Geometry correction
-  (subpixel GTE vertices + perspective-correct texturing, fixing the PS1's
-  affine texture warping, on by default; `--no-geometry-correction` disables
-  it) drives the enhanced rasterizer; axis-aligned world quads with cached
-  PGXP corners use it too, while pure 2D UI/text keeps PS1 native-pixel
-  sampling. `--texture-filter` enables bilinear enhanced texture sampling.
+  (floating-point GTE quad vertex positions + depth, standard homogeneous
+  perspective-correct texture interpolation and the PS1 affine-warp fix, on
+  by default; `--no-geometry-correction` disables it) drives the enhanced
+  rasterizer; quads are matched as whole float vertex groups so large walls
+  with GTE-saturated corners and software-projected clipped/near faces stay
+  perspective-correct, while pure 2D UI/text keeps PS1 native-pixel sampling.
+  The enhanced rasterizer is scanline-specialized and multithreaded over row
+  chunks; SDL2's accelerated renderer uploads and presents the finished
+  framebuffer through the GPU (PS1 command rasterization itself is
+  CPU-side). 1280x960/960p holds 60 Hz on a multi-core CPU.
+  `--texture-filter` enables bilinear enhanced texture sampling.
   `--widescreen` renders a true 426x240 16:9 framebuffer with wider
   horizontal FOV and centred 320x240 UI. `--fps N` caps the render rate
   (60 = PS1 speed default; 90/120/144/240 or 0/unlimited render extra

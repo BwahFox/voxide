@@ -11,9 +11,11 @@
 
 use super::blend::{
     blend_pixel, dither_rgb, modulate_tint, modulate_tint_dithered, rgb24_to_bgr15, split_tint,
-    BlendMode, RAW_TEXTURE_TINT,
+    BlendMode, DITHER_OFFSETS, RAW_TEXTURE_TINT,
 };
 use super::{Gpu, TexSampler, VRAM_HEIGHT, VRAM_WIDTH};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 /// Native screen region mirrored at high resolution (the PS1 game renders
 /// 320x240 double-buffered inside VRAM y 0..480).
@@ -21,6 +23,27 @@ const ENH_W: usize = 320;
 /// Native-width 16:9 widescreen framebuffer (426x240 at scale 1).
 const ENH_WIDE: usize = 426;
 const ENH_H: usize = 512;
+
+#[derive(Clone, Copy)]
+struct TintLut {
+    key: (u32, u32, u32),
+    valid: bool,
+    r: [u16; 16 * 32],
+    g: [u16; 16 * 32],
+    b: [u16; 16 * 32],
+}
+
+impl TintLut {
+    const fn new() -> Self {
+        Self {
+            key: (0, 0, 0),
+            valid: false,
+            r: [0; 16 * 32],
+            g: [0; 16 * 32],
+            b: [0; 16 * 32],
+        }
+    }
+}
 
 pub struct Enhanced {
     scale: usize,
@@ -30,6 +53,7 @@ pub struct Enhanced {
     pixels: Vec<u16>,
     width: usize,
     height: usize,
+    tint_lut: TintLut,
 }
 
 impl Default for Enhanced {
@@ -48,6 +72,7 @@ impl Enhanced {
             pixels: Vec::new(),
             width: 0,
             height: 0,
+            tint_lut: TintLut::new(),
         }
     }
 
@@ -163,6 +188,645 @@ fn resolve_vertex(p: (i32, i32), pp: &EnhParams) -> (f64, f64, Option<f64>) {
     let s = pp.scale as f64;
     (x * s, y * s, depth)
 }
+
+const MAX_RASTER_WORKERS: usize = 15;
+
+struct RasterSlot {
+    epoch: AtomicU64,
+    job: AtomicUsize,
+}
+
+impl RasterSlot {
+    const fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            job: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RasterJob {
+    run: unsafe fn(*const ()),
+    ctx: *const (),
+}
+
+struct RasterPool {
+    threads: Vec<std::thread::Thread>,
+    workers: usize,
+}
+
+static RASTER_SLOTS: OnceLock<Vec<RasterSlot>> = OnceLock::new();
+static RASTER_POOL: OnceLock<RasterPool> = OnceLock::new();
+static RASTER_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+static RASTER_DONE: AtomicU32 = AtomicU32::new(0);
+
+fn raster_worker(idx: usize) {
+    let slots = RASTER_SLOTS.get().expect("raster slots");
+    let slot = &slots[idx];
+    let mut seen = 0u64;
+    let mut spin = 0u32;
+    loop {
+        let epoch = slot.epoch.load(Ordering::Acquire);
+        if epoch != seen {
+            seen = epoch;
+            let job = slot.job.load(Ordering::Acquire) as *const RasterJob;
+            // SAFETY: the dispatcher keeps the job/context alive until this
+            // worker increments RASTER_DONE, and row ranges are disjoint.
+            unsafe { ((*job).run)((*job).ctx) };
+            RASTER_DONE.fetch_add(1, Ordering::Release);
+            spin = 0;
+            continue;
+        }
+        spin += 1;
+        if spin < 20_000 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::park();
+            spin = 0;
+        }
+    }
+}
+
+fn raster_pool() -> &'static RasterPool {
+    RASTER_POOL.get_or_init(|| {
+        let avail = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        // Logical CPUs often include SMT; use physical cores as worker
+        // threads plus the calling thread.
+        let total_threads = (avail / 2).clamp(1, 8);
+        let want = total_threads.saturating_sub(1).min(MAX_RASTER_WORKERS);
+        RASTER_SLOTS.get_or_init(|| (0..want).map(|_| RasterSlot::new()).collect());
+        let mut threads = Vec::new();
+        for i in 0..want {
+            if let Ok(t) = std::thread::Builder::new()
+                .name(format!("voxide-raster-{i}"))
+                .spawn(move || raster_worker(i))
+            {
+                threads.push(t.thread().clone());
+            }
+        }
+        let workers = threads.len();
+        RasterPool { threads, workers }
+    })
+}
+
+/// Run `f(y0, y1)` over disjoint inclusive row bands, using the persistent
+/// raster worker pool for triangles large enough to amortise the wakeup.
+fn parallel_rows<F: Fn(i32, i32) + Sync>(y0: i32, y1: i32, work_est: usize, f: F) {
+    if y0 > y1 {
+        return;
+    }
+    let rows = y1 - y0 + 1;
+    let pool = raster_pool();
+    if pool.workers == 0 || work_est < 2048 || rows < 2 {
+        f(y0, y1);
+        return;
+    }
+    let target_chunks = (pool.workers + 1) * 4;
+    let chunk_rows = ((rows as usize + target_chunks - 1) / target_chunks).max(2) as i32;
+    let total_chunks = ((rows + chunk_rows - 1) / chunk_rows) as u32;
+    if total_chunks <= 1 {
+        f(y0, y1);
+        return;
+    }
+    let used = pool.workers.min((total_chunks as usize).saturating_sub(1));
+    let y_end = y1;
+
+    struct Ctx<F: Fn(i32, i32) + Sync> {
+        f: F,
+        next: AtomicU32,
+        total: u32,
+        y0: i32,
+        y_end: i32,
+        chunk_rows: i32,
+    }
+    unsafe fn tramp<F: Fn(i32, i32) + Sync>(ctx: *const ()) {
+        let c = &*(ctx as *const Ctx<F>);
+        loop {
+            let chunk = c.next.fetch_add(1, Ordering::Relaxed);
+            if chunk >= c.total {
+                break;
+            }
+            let sy = c.y0 + chunk as i32 * c.chunk_rows;
+            let ey = (sy + c.chunk_rows - 1).min(c.y_end);
+            (c.f)(sy, ey);
+        }
+    }
+
+    let ctx = Ctx {
+        f,
+        next: AtomicU32::new(0),
+        total: total_chunks,
+        y0,
+        y_end,
+        chunk_rows,
+    };
+    let job = RasterJob {
+        run: tramp::<F>,
+        ctx: &ctx as *const _ as *const (),
+    };
+    let seq = RASTER_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    RASTER_DONE.store(0, Ordering::Release);
+    let slots = RASTER_SLOTS.get().expect("raster slots");
+    for i in 0..used {
+        let slot = &slots[i];
+        slot.job
+            .store(&job as *const _ as usize, Ordering::Relaxed);
+        slot.epoch.store(seq, Ordering::Release);
+        pool.threads[i].unpark();
+    }
+    unsafe { tramp::<F>(&ctx as *const _ as *const ()) };
+    while RASTER_DONE.load(Ordering::Acquire) < used as u32 {
+        std::hint::spin_loop();
+    }
+}
+
+/// Precomputed edge-equation coefficients for one projected triangle.
+#[derive(Clone, Copy)]
+struct TriRaster {
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    /// Reciprocal of |a| (0 for vertical edges).
+    inv_a: [f64; 3],
+    top: [bool; 3],
+    eps: f64,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+}
+
+#[inline(always)]
+fn l_inside(l: f64, top: bool, eps: f64) -> bool {
+    if top { l >= -eps } else { l > eps }
+}
+
+/// Integer pixel span of a triangle on scanline `py`, with the reference
+/// top-left fill rule. Returns inclusive `x`.
+#[inline]
+fn row_span(tr: &TriRaster, py: i32) -> Option<(i32, i32)> {
+    let yf = py as f64;
+    let row = [
+        tr.b[0] * yf + tr.c[0],
+        tr.b[1] * yf + tr.c[1],
+        tr.b[2] * yf + tr.c[2],
+    ];
+    let mut lo = tr.x0;
+    let mut hi = tr.x1;
+    for i in 0..3 {
+        let ai = tr.a[i];
+        let thr = if tr.top[i] { -tr.eps } else { tr.eps };
+        if ai > 0.0 {
+            let x = (thr - row[i]) * tr.inv_a[i];
+            let xi = if tr.top[i] {
+                x.ceil() as i32
+            } else {
+                x.floor() as i32 + 1
+            };
+            if xi > lo {
+                lo = xi;
+            }
+        } else if ai < 0.0 {
+            let x = (row[i] - thr) * tr.inv_a[i];
+            let xi = if tr.top[i] {
+                x.floor() as i32
+            } else {
+                x.ceil() as i32 - 1
+            };
+            if xi < hi {
+                hi = xi;
+            }
+        } else if !l_inside(row[i], tr.top[i], tr.eps) {
+            return None;
+        }
+    }
+    if lo > hi {
+        return None;
+    }
+    let inside_at = |px: i32| -> bool {
+        let xf = px as f64;
+        for i in 0..3 {
+            if !l_inside(tr.a[i] * xf + row[i], tr.top[i], tr.eps) {
+                return false;
+            }
+        }
+        true
+    };
+    while lo <= hi && !inside_at(lo) {
+        lo += 1;
+    }
+    while hi >= lo && !inside_at(hi) {
+        hi -= 1;
+    }
+    if lo > hi { None } else { Some((lo, hi)) }
+}
+
+/// Inline 4bpp texture fetch for the enhanced hot loops (same math as
+/// `TexSampler::sample`, without the depth switch/Option).
+#[inline(always)]
+fn sample4_fast(tex: &TexSampler, vram: &[u16], clut: &[u16; 256], u: f64, v: f64) -> u16 {
+    if tex.page_y >= VRAM_HEIGHT as u16 {
+        return 0;
+    }
+    let uu = u.floor() as i32 as u16;
+    let vv = v.floor() as i32 as u16;
+    let uu = ((uu & 0xff) & !tex.mask_x) | (tex.off_x & tex.mask_x);
+    let vv = ((vv & 0xff) & !tex.mask_y) | (tex.off_y & tex.mask_y);
+    let row = ((tex.page_y.wrapping_add(vv) as usize) & (VRAM_HEIGHT - 1)) * VRAM_WIDTH;
+    let col = ((tex.page_x.wrapping_add(uu >> 2)) as usize) & (VRAM_WIDTH - 1);
+    let word = vram[row + col];
+    let idx = ((word >> ((uu & 3) << 2)) & 0xf) as usize;
+    clut[idx]
+}
+
+#[inline(always)]
+fn interp_coeffs(tr: &TriRaster, q: [f64; 3]) -> (f64, f64, f64) {
+    (
+        tr.a[0] * q[0] + tr.a[1] * q[1] + tr.a[2] * q[2],
+        tr.b[0] * q[0] + tr.b[1] * q[1] + tr.b[2] * q[2],
+        tr.c[0] * q[0] + tr.c[1] * q[1] + tr.c[2] * q[2],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_textured_fast<const PERSP: bool, const GOURAUD: bool, const DITHER: bool>(
+    pixels: &mut [u16],
+    width: usize,
+    scale: i32,
+    vram: &[u16],
+    tex: &TexSampler,
+    clut: &[u16; 256],
+    tr: &TriRaster,
+    uvs: [(u16, u16); 3],
+    iw: [f64; 3],
+    tint: (u32, u32, u32),
+    lut: Option<&TintLut>,
+    cols: [[f64; 3]; 3],
+    semi: bool,
+    blend: BlendMode,
+) {
+    let u0 = [uvs[0].0 as f64, uvs[1].0 as f64, uvs[2].0 as f64];
+    let v0 = [uvs[0].1 as f64, uvs[1].1 as f64, uvs[2].1 as f64];
+    let (ua, ub, uc) = interp_coeffs(tr, u0);
+    let (va, vb, vc) = interp_coeffs(tr, v0);
+    let (da, db, dc) = if PERSP {
+        interp_coeffs(tr, iw)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (una, unb, unc) = if PERSP {
+        interp_coeffs(tr, [u0[0] * iw[0], u0[1] * iw[1], u0[2] * iw[2]])
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (vna, vnb, vnc) = if PERSP {
+        interp_coeffs(tr, [v0[0] * iw[0], v0[1] * iw[1], v0[2] * iw[2]])
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (ra, rb, rc, ga, gb, gc, ba, bb, bc) = if GOURAUD {
+        let (ra, rb, rc) = interp_coeffs(tr, [cols[0][0], cols[1][0], cols[2][0]]);
+        let (ga, gb, gc) = interp_coeffs(tr, [cols[0][1], cols[1][1], cols[2][1]]);
+        let (ba, bb, bc) = interp_coeffs(tr, [cols[0][2], cols[1][2], cols[2][2]]);
+        (ra, rb, rc, ga, gb, gc, ba, bb, bc)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
+    let lut = lut.unwrap_or(&ZERO_LUT);
+    let pixel_ptr = pixels.as_mut_ptr() as usize;
+        let work_est = ((tr.x1 - tr.x0 + 1) as usize) * ((tr.y1 - tr.y0 + 1) as usize);
+        parallel_rows(tr.y0, tr.y1, work_est, move |ry0, ry1| {
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (pixel_ptr as *mut u16).add(ry0 as usize * width),
+                    (ry1 - ry0 + 1) as usize * width,
+                )
+            };
+            for py in ry0..=ry1 {
+        let Some((lo, hi)) = row_span(tr, py) else {
+            continue;
+        };
+        let yf = py as f64;
+        let xf = lo as f64;
+        let mut u = ua * xf + ub * yf + uc;
+        let mut v = va * xf + vb * yf + vc;
+        let mut un = una * xf + unb * yf + unc;
+        let mut vn = vna * xf + vnb * yf + vnc;
+        let mut den = da * xf + db * yf + dc;
+        let mut rr = ra * xf + rb * yf + rc;
+        let mut gg = ga * xf + gb * yf + gc;
+        let mut bbv = ba * xf + bb * yf + bc;
+        let row_base = (py - ry0) as usize * width;
+        let (mut phase_x, mut sub) = if DITHER {
+            let nx = lo / scale;
+            (((nx & 3) as usize), lo - nx * scale)
+        } else {
+            (0, 0)
+        };
+        let phase_y = if DITHER { ((py / scale) & 3) as usize } else { 0 };
+        let mut px = lo;
+        loop {
+            let (su, sv) = if PERSP {
+                let inv = 1.0 / den;
+                (un * inv, vn * inv)
+            } else {
+                (u, v)
+            };
+            let texel = sample4_fast(tex, vram, clut, su, sv);
+            if texel != 0 {
+                let shaded = if GOURAUD {
+                    let cr = rr.round().clamp(0.0, 255.0) as u32;
+                    let cg = gg.round().clamp(0.0, 255.0) as u32;
+                    let cb = bbv.round().clamp(0.0, 255.0) as u32;
+                    if DITHER {
+                        let tr5 = (texel & 31) as u32;
+                        let tg5 = ((texel >> 5) & 31) as u32;
+                        let tb5 = ((texel >> 10) & 31) as u32;
+                        let r8 = ((cr * (tr5 << 3)) >> 7).min(255) as i32;
+                        let g8 = ((cg * (tg5 << 3)) >> 7).min(255) as i32;
+                        let b8 = ((cb * (tb5 << 3)) >> 7).min(255) as i32;
+                        let off = DITHER_OFFSETS[(phase_y << 2) | phase_x];
+                        let r5 = ((r8 + off).clamp(0, 255) >> 3) as u16;
+                        let g5 = ((g8 + off).clamp(0, 255) >> 3) as u16;
+                        let b5 = ((b8 + off).clamp(0, 255) >> 3) as u16;
+                        r5 | (g5 << 5) | (b5 << 10) | (texel & 0x8000)
+                    } else {
+                        let tr5 = (texel & 31) as u32;
+                        let tg5 = ((texel >> 5) & 31) as u32;
+                        let tb5 = ((texel >> 10) & 31) as u32;
+                        ((cr * tr5) >> 7).min(31) as u16
+                            | ((((cg * tg5) >> 7).min(31) as u16) << 5)
+                            | ((((cb * tb5) >> 7).min(31) as u16) << 10)
+                            | (texel & 0x8000)
+                    }
+                } else if DITHER {
+                    let i = ((phase_y << 2) | phase_x) * 32;
+                    lut.r[i + (texel & 31) as usize]
+                        | lut.g[i + ((texel >> 5) & 31) as usize]
+                        | lut.b[i + ((texel >> 10) & 31) as usize]
+                        | (texel & 0x8000)
+                } else {
+                    let tr5 = (texel & 31) as u32;
+                    let tg5 = ((texel >> 5) & 31) as u32;
+                    let tb5 = ((texel >> 10) & 31) as u32;
+                    ((tint.0 * tr5) >> 7).min(31) as u16
+                        | ((((tint.1 * tg5) >> 7).min(31) as u16) << 5)
+                        | ((((tint.2 * tb5) >> 7).min(31) as u16) << 10)
+                        | (texel & 0x8000)
+                };
+                let idx = row_base + px as usize;
+                if semi && (texel & 0x8000) != 0 {
+                    pixels[idx] = blend_pixel(pixels[idx], shaded, blend);
+                } else {
+                    pixels[idx] = shaded;
+                }
+            }
+            if px >= hi {
+                break;
+            }
+            px += 1;
+            if PERSP {
+                un += una;
+                vn += vna;
+                den += da;
+            } else {
+                u += ua;
+                v += va;
+            }
+            if GOURAUD {
+                rr += ra;
+                gg += ga;
+                bbv += ba;
+            }
+            if DITHER {
+                sub += 1;
+                if sub == scale {
+                    sub = 0;
+                    phase_x = (phase_x + 1) & 3;
+                }
+            }
+        }
+    }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_raw_fast<const PERSP: bool>(
+    pixels: &mut [u16],
+    width: usize,
+    vram: &[u16],
+    tex: &TexSampler,
+    clut: &[u16; 256],
+    tr: &TriRaster,
+    uvs: [(u16, u16); 3],
+    iw: [f64; 3],
+    semi: bool,
+    blend: BlendMode,
+) {
+    let u0 = [uvs[0].0 as f64, uvs[1].0 as f64, uvs[2].0 as f64];
+    let v0 = [uvs[0].1 as f64, uvs[1].1 as f64, uvs[2].1 as f64];
+    let (ua, ub, uc) = interp_coeffs(tr, u0);
+    let (va, vb, vc) = interp_coeffs(tr, v0);
+    let (da, db, dc) = if PERSP {
+        interp_coeffs(tr, iw)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (una, unb, unc) = if PERSP {
+        interp_coeffs(tr, [u0[0] * iw[0], u0[1] * iw[1], u0[2] * iw[2]])
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (vna, vnb, vnc) = if PERSP {
+        interp_coeffs(tr, [v0[0] * iw[0], v0[1] * iw[1], v0[2] * iw[2]])
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let pixel_ptr = pixels.as_mut_ptr() as usize;
+        let work_est = ((tr.x1 - tr.x0 + 1) as usize) * ((tr.y1 - tr.y0 + 1) as usize);
+        parallel_rows(tr.y0, tr.y1, work_est, move |ry0, ry1| {
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (pixel_ptr as *mut u16).add(ry0 as usize * width),
+                    (ry1 - ry0 + 1) as usize * width,
+                )
+            };
+            for py in ry0..=ry1 {
+        let Some((lo, hi)) = row_span(tr, py) else {
+            continue;
+        };
+        let yf = py as f64;
+        let xf = lo as f64;
+        let mut u = ua * xf + ub * yf + uc;
+        let mut v = va * xf + vb * yf + vc;
+        let mut un = una * xf + unb * yf + unc;
+        let mut vn = vna * xf + vnb * yf + vnc;
+        let mut den = da * xf + db * yf + dc;
+        let row_base = (py - ry0) as usize * width;
+        for px in lo..=hi {
+            let (su, sv) = if PERSP {
+                let inv = 1.0 / den;
+                (un * inv, vn * inv)
+            } else {
+                (u, v)
+            };
+            let texel = sample4_fast(tex, vram, clut, su, sv);
+            if texel != 0 {
+                let idx = row_base + px as usize;
+                if semi && (texel & 0x8000) != 0 {
+                    pixels[idx] = blend_pixel(pixels[idx], texel, blend);
+                } else {
+                    pixels[idx] = texel;
+                }
+            }
+            if PERSP {
+                un += una;
+                vn += vna;
+                den += da;
+            } else {
+                u += ua;
+                v += va;
+            }
+        }
+    }
+        });
+}
+
+fn raster_shaded_fast<const DITHER: bool>(
+    pixels: &mut [u16],
+    width: usize,
+    scale: i32,
+    tr: &TriRaster,
+    cols: [[f64; 3]; 3],
+    blend: BlendMode,
+) {
+    let (ra, rb, rc) = interp_coeffs(tr, [cols[0][0], cols[1][0], cols[2][0]]);
+    let (ga, gb, gc) = interp_coeffs(tr, [cols[0][1], cols[1][1], cols[2][1]]);
+    let (ba, bb, bc) = interp_coeffs(tr, [cols[0][2], cols[1][2], cols[2][2]]);
+    let pixel_ptr = pixels.as_mut_ptr() as usize;
+        let work_est = ((tr.x1 - tr.x0 + 1) as usize) * ((tr.y1 - tr.y0 + 1) as usize);
+        parallel_rows(tr.y0, tr.y1, work_est, move |ry0, ry1| {
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (pixel_ptr as *mut u16).add(ry0 as usize * width),
+                    (ry1 - ry0 + 1) as usize * width,
+                )
+            };
+            for py in ry0..=ry1 {
+        let Some((lo, hi)) = row_span(tr, py) else {
+            continue;
+        };
+        let yf = py as f64;
+        let xf = lo as f64;
+        let mut r = ra * xf + rb * yf + rc;
+        let mut g = ga * xf + gb * yf + gc;
+        let mut b = ba * xf + bb * yf + bc;
+        let row_base = (py - ry0) as usize * width;
+        let (mut phase_x, mut sub) = if DITHER {
+            let nx = lo / scale;
+            (((nx & 3) as usize), lo - nx * scale)
+        } else {
+            (0, 0)
+        };
+        let phase_y = if DITHER { ((py / scale) & 3) as usize } else { 0 };
+        for px in lo..=hi {
+            let rr = r.round().clamp(0.0, 255.0) as i32;
+            let gg = g.round().clamp(0.0, 255.0) as i32;
+            let bb_ = b.round().clamp(0.0, 255.0) as i32;
+            let color = if DITHER {
+                let off = DITHER_OFFSETS[(phase_y << 2) | phase_x];
+                let cr = ((rr + off).clamp(0, 255) >> 3) as u16;
+                let cg = ((gg + off).clamp(0, 255) >> 3) as u16;
+                let cb = ((bb_ + off).clamp(0, 255) >> 3) as u16;
+                cr | (cg << 5) | (cb << 10)
+            } else {
+                rgb24_to_bgr15(rr as u32 | ((gg as u32) << 8) | ((bb_ as u32) << 16))
+            };
+            let idx = row_base + px as usize;
+            if blend == BlendMode::Opaque {
+                pixels[idx] = color;
+            } else {
+                pixels[idx] = blend_pixel(pixels[idx], color, blend);
+            }
+            r += ra;
+            g += ga;
+            b += ba;
+            if DITHER {
+                sub += 1;
+                if sub == scale {
+                    sub = 0;
+                    phase_x = (phase_x + 1) & 3;
+                }
+            }
+        }
+    }
+        });
+}
+
+fn raster_mono_fast(
+    pixels: &mut [u16],
+    width: usize,
+    tr: &TriRaster,
+    color: u16,
+    blend: BlendMode,
+) {
+    let pixel_ptr = pixels.as_mut_ptr() as usize;
+        let work_est = ((tr.x1 - tr.x0 + 1) as usize) * ((tr.y1 - tr.y0 + 1) as usize);
+        parallel_rows(tr.y0, tr.y1, work_est, move |ry0, ry1| {
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (pixel_ptr as *mut u16).add(ry0 as usize * width),
+                    (ry1 - ry0 + 1) as usize * width,
+                )
+            };
+            for py in ry0..=ry1 {
+        let Some((lo, hi)) = row_span(tr, py) else {
+            continue;
+        };
+        let start = (py - ry0) as usize * width + lo as usize;
+        let end = (py - ry0) as usize * width + hi as usize;
+        if blend == BlendMode::Opaque {
+            pixels[start..=end].fill(color);
+        } else {
+            for p in &mut pixels[start..=end] {
+                *p = blend_pixel(*p, color, blend);
+            }
+        }
+    }
+        });
+}
+
+const ZERO_LUT: TintLut = TintLut::new();
+
+impl Enhanced {
+    #[inline]
+    fn ensure_tint_lut(&mut self, tint: (u32, u32, u32)) {
+        if self.tint_lut.valid && self.tint_lut.key == tint {
+            return;
+        }
+        for phase in 0..16 {
+            let off = DITHER_OFFSETS[phase];
+            let base = phase * 32;
+            for t in 0..32u32 {
+                let r8 = (((tint.0 * (t << 3)) >> 7).min(255)) as i32;
+                let g8 = (((tint.1 * (t << 3)) >> 7).min(255)) as i32;
+                let b8 = (((tint.2 * (t << 3)) >> 7).min(255)) as i32;
+                let r5 = ((r8 + off).clamp(0, 255) >> 3) as u16;
+                let g5 = ((g8 + off).clamp(0, 255) >> 3) as u16;
+                let b5 = ((b8 + off).clamp(0, 255) >> 3) as u16;
+                self.tint_lut.r[base + t as usize] = r5;
+                self.tint_lut.g[base + t as usize] = g5 << 5;
+                self.tint_lut.b[base + t as usize] = b5 << 10;
+            }
+        }
+        self.tint_lut.key = tint;
+        self.tint_lut.valid = true;
+    }
+}
+
 
 impl Enhanced {
     #[inline]
@@ -290,13 +954,16 @@ impl Enhanced {
         verts: [(i32, i32); 3],
         mode: &TriMode,
         exclude_edge: Option<usize>,
+        resolved: Option<[(f64, f64, Option<f64>); 3]>,
     ) {
         let s = self.scale;
-        let rv = [
-            resolve_vertex(verts[0], pp),
-            resolve_vertex(verts[1], pp),
-            resolve_vertex(verts[2], pp),
-        ];
+        let rv = resolved.unwrap_or_else(|| {
+            [
+                resolve_vertex(verts[0], pp),
+                resolve_vertex(verts[1], pp),
+                resolve_vertex(verts[2], pp),
+            ]
+        });
         let p = [(rv[0].0, rv[0].1), (rv[1].0, rv[1].1), (rv[2].0, rv[2].1)];
         let area = edge(p[0].0, p[0].1, p[1].0, p[1].1, p[2].0, p[2].1);
         if area.abs() < 1e-9 {
@@ -332,6 +999,45 @@ impl Enhanced {
             return;
         }
 
+        // Normalized edge equations (same top-left rule as the reference
+        // loop) let the fast rasterizer walk integer spans per scanline with
+        // incremental interpolation instead of per-pixel edge multiplies.
+        let k = sign * inv_abs_area;
+        let mut ta = [0.0f64; 3];
+        let mut tb = [0.0f64; 3];
+        let mut tc = [0.0f64; 3];
+        let mut inv_a = [0.0f64; 3];
+        for i in 0..3 {
+            let ia = (i + 1) % 3;
+            let ib = (i + 2) % 3;
+            let (ax, ay) = p[ia];
+            let (bx, by) = p[ib];
+            let dx = bx - ax;
+            let dy = by - ay;
+            ta[i] = -dy * k;
+            tb[i] = dx * k;
+            tc[i] = (-0.5 * dy + 0.5 * dx + dy * ax - dx * ay) * k;
+            inv_a[i] = if ta[i] > 0.0 {
+                1.0 / ta[i]
+            } else if ta[i] < 0.0 {
+                1.0 / -ta[i]
+            } else {
+                0.0
+            };
+        }
+        let tr = TriRaster {
+            a: ta,
+            b: tb,
+            c: tc,
+            inv_a,
+            top: top_left,
+            eps: 1e-6 * inv_abs_area,
+            x0,
+            x1,
+            y0,
+            y1,
+        };
+
         let use_persp = pp.geometry
             && matches!(mode, TriMode::Textured { .. })
             && rv.iter().all(|r| r.2.is_some());
@@ -340,6 +1046,165 @@ impl Enhanced {
             rv[1].2.map(|d| 1.0 / d).unwrap_or(1.0),
             rv[2].2.map(|d| 1.0 / d).unwrap_or(1.0),
         ];
+
+        // Fast path for the common no-mask primitives. Mono/Shaded (sky, UI
+        // panels/lines, clouds) do not need a texture; textured primitives
+        // take it when they are un-filtered 4bpp (the block/font atlas).
+        if !pp.mask_check && !pp.mask_set {
+            match mode {
+                TriMode::Mono { color, mode } => {
+                    let Enhanced { pixels, width, .. } = self;
+                    raster_mono_fast(pixels, *width, &tr, *color, *mode);
+                    return;
+                }
+                TriMode::Shaded { cols, mode } => {
+                    let cols = [
+                        [
+                            (cols[0] & 0xff) as f64,
+                            ((cols[0] >> 8) & 0xff) as f64,
+                            ((cols[0] >> 16) & 0xff) as f64,
+                        ],
+                        [
+                            (cols[1] & 0xff) as f64,
+                            ((cols[1] >> 8) & 0xff) as f64,
+                            ((cols[1] >> 16) & 0xff) as f64,
+                        ],
+                        [
+                            (cols[2] & 0xff) as f64,
+                            ((cols[2] >> 8) & 0xff) as f64,
+                            ((cols[2] >> 16) & 0xff) as f64,
+                        ],
+                    ];
+                    let Enhanced { pixels, width, scale, .. } = self;
+                    if pp.dither {
+                        raster_shaded_fast::<true>(
+                            pixels, *width, *scale as i32, &tr, cols, *mode,
+                        );
+                    } else {
+                        raster_shaded_fast::<false>(
+                            pixels, *width, *scale as i32, &tr, cols, *mode,
+                        );
+                    }
+                    return;
+                }
+                TriMode::Textured { .. } => {}
+            }
+            if !pp.filter {
+                if let Some(tex) = tex {
+                    if tex.depth == 0 && tex.page_y < VRAM_HEIGHT as u16 {
+                        if let TriMode::Textured {
+                            uvs,
+                            tint,
+                            raw,
+                            gouraud,
+                            semi,
+                            blend,
+                        } = mode
+                        {
+                            if *raw {
+                                let Enhanced { pixels, width, .. } = self;
+                                if use_persp {
+                                    raster_raw_fast::<true>(
+                                        pixels, *width, vram, tex, clut, &tr, *uvs, iw, *semi,
+                                        *blend,
+                                    );
+                                } else {
+                                    raster_raw_fast::<false>(
+                                        pixels, *width, vram, tex, clut, &tr, *uvs, iw, *semi,
+                                        *blend,
+                                    );
+                                }
+                                return;
+                            }
+                            if let Some(gc) = gouraud {
+                                let cols = [
+                                    [
+                                        (gc[0] & 0xff) as f64,
+                                        ((gc[0] >> 8) & 0xff) as f64,
+                                        ((gc[0] >> 16) & 0xff) as f64,
+                                    ],
+                                    [
+                                        (gc[1] & 0xff) as f64,
+                                        ((gc[1] >> 8) & 0xff) as f64,
+                                        ((gc[1] >> 16) & 0xff) as f64,
+                                    ],
+                                    [
+                                        (gc[2] & 0xff) as f64,
+                                        ((gc[2] >> 8) & 0xff) as f64,
+                                        ((gc[2] >> 16) & 0xff) as f64,
+                                    ],
+                                ];
+                                macro_rules! call_gouraud {
+                                    ($persp:expr, $dith:expr) => {{
+                                        let Enhanced { pixels, width, scale, .. } = self;
+                                        raster_textured_fast::<$persp, true, $dith>(
+                                            pixels,
+                                            *width,
+                                            *scale as i32,
+                                            vram,
+                                            tex,
+                                            clut,
+                                            &tr,
+                                            *uvs,
+                                            iw,
+                                            *tint,
+                                            None,
+                                            cols,
+                                            *semi,
+                                            *blend,
+                                        );
+                                    }};
+                                }
+                                match (use_persp, pp.dither) {
+                                    (true, true) => call_gouraud!(true, true),
+                                    (true, false) => call_gouraud!(true, false),
+                                    (false, true) => call_gouraud!(false, true),
+                                    (false, false) => call_gouraud!(false, false),
+                                }
+                                return;
+                            }
+                            if pp.dither {
+                                self.ensure_tint_lut(*tint);
+                            }
+                            macro_rules! call_flat {
+                                ($persp:expr, $dith:expr) => {{
+                                    let Enhanced {
+                                        pixels,
+                                        width,
+                                        scale,
+                                        tint_lut,
+                                        ..
+                                    } = self;
+                                    raster_textured_fast::<$persp, false, $dith>(
+                                        pixels,
+                                        *width,
+                                        *scale as i32,
+                                        vram,
+                                        tex,
+                                        clut,
+                                        &tr,
+                                        *uvs,
+                                        iw,
+                                        *tint,
+                                        Some(tint_lut),
+                                        [[0.0; 3]; 3],
+                                        *semi,
+                                        *blend,
+                                    );
+                                }};
+                            }
+                            match (use_persp, pp.dither) {
+                                (true, true) => call_flat!(true, true),
+                                (true, false) => call_flat!(true, false),
+                                (false, true) => call_flat!(false, true),
+                                (false, false) => call_flat!(false, false),
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
 
         let cols = match mode {
             TriMode::Shaded { cols, .. } => [
@@ -630,6 +1495,7 @@ impl Enhanced {
         pp: &EnhParams,
         verts: [(i32, i32); 4],
         mode: QuadMode,
+        resolved: Option<[(f64, f64, Option<f64>); 4]>,
     ) {
         // PS1 quad split: (v1,v3,v2) first (owns the shared diagonal), then
         // (v0,v1,v2) with the shared edge excluded so blending never doubles
@@ -689,6 +1555,7 @@ impl Enhanced {
             [verts[1], verts[3], verts[2]],
             &mode_a,
             None,
+            resolved.map(|r| [r[1], r[3], r[2]]),
         );
         self.draw_tri_internal(
             vram,
@@ -698,6 +1565,7 @@ impl Enhanced {
             [verts[0], verts[1], verts[2]],
             &mode_b,
             None,
+            resolved.map(|r| [r[0], r[1], r[2]]),
         );
     }
 }
@@ -934,7 +1802,7 @@ impl Gpu {
         let mode = TriMode::Mono { color, mode: blend };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_tri_internal(words, None, &[0; 256], &pp, v, &mode, None);
+        enhanced.draw_tri_internal(words, None, &[0; 256], &pp, v, &mode, None, None);
     }
 
     pub(super) fn enh_draw_shaded_tri(
@@ -948,7 +1816,7 @@ impl Gpu {
         let mode = TriMode::Shaded { cols, mode: blend };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_tri_internal(words, None, &[0; 256], &pp, v, &mode, None);
+        enhanced.draw_tri_internal(words, None, &[0; 256], &pp, v, &mode, None, None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -975,7 +1843,7 @@ impl Gpu {
         };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_tri_internal(words, Some(&tex), &clut, &pp, v, &mode, None);
+        enhanced.draw_tri_internal(words, Some(&tex), &clut, &pp, v, &mode, None, None);
     }
 
     pub(super) fn enh_draw_mono_quad(
@@ -989,7 +1857,7 @@ impl Gpu {
         let mode = QuadMode::Mono { color, blend };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_quad_internal(words, None, &[0; 256], &pp, v, mode);
+        enhanced.draw_quad_internal(words, None, &[0; 256], &pp, v, mode, None);
     }
 
     pub(super) fn enh_draw_shaded_quad(
@@ -1003,7 +1871,7 @@ impl Gpu {
         let mode = QuadMode::Shaded { cols, blend };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_quad_internal(words, None, &[0; 256], &pp, v, mode);
+        enhanced.draw_quad_internal(words, None, &[0; 256], &pp, v, mode, None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1020,19 +1888,27 @@ impl Gpu {
     ) {
         self.update_clut_if_needed(clut_word);
         let mut pp = self.enh_params(blend);
-        // Screen-axis-aligned textured quads are 2D UI/text/sprites, not
-        // projected terrain: keep native pixel vertices and sample at the
-        // same native pixel UVs as the PS1 GPU.
+        // Projected world quads are matched as a complete four-vertex group
+        // from the GTE side channel, giving them true floating-point screen
+        // positions and camera depths without ambiguous per-pixel SXY lookup.
+        let keys = [
+            (v[0].0 - pp.draw_offset_x, v[0].1 - pp.draw_offset_y),
+            (v[1].0 - pp.draw_offset_x, v[1].1 - pp.draw_offset_y),
+            (v[2].0 - pp.draw_offset_x, v[2].1 - pp.draw_offset_y),
+            (v[3].0 - pp.draw_offset_x, v[3].1 - pp.draw_offset_y),
+        ];
+        let group = if pp.geometry {
+            voxide_pgxp::lookup_quad(keys)
+        } else {
+            None
+        };
+        // Screen-axis-aligned textured quads are 2D UI/text/sprites (no PGXP
+        // quad group): keep native pixel vertices and sample at the same
+        // native pixel UVs as the PS1 GPU. A projected world face that happens
+        // to be screen-axis-aligned still uses the geometry-corrected path.
         let axis_aligned =
             v[0].1 == v[1].1 && v[2].1 == v[3].1 && v[0].0 == v[2].0 && v[1].0 == v[3].0;
-        // Axis-aligned 2D UI/text quads stay on the PS1 native-pixel path, but
-        // if every corner has a PGXP projection (a real 3D face projected
-        // axis-aligned), keep them on the geometry-corrected (perspective) path.
-        let world_cached = pp.geometry
-            && v.iter().all(|p| {
-                voxide_pgxp::lookup(p.0 - pp.draw_offset_x, p.1 - pp.draw_offset_y).is_some()
-            });
-        if axis_aligned && !world_cached {
+        if axis_aligned && group.is_none() {
             pp.geometry = false;
             let tex = self.sampler();
             let clut = self.clut_cache;
@@ -1043,6 +1919,16 @@ impl Gpu {
             );
             return;
         }
+        let sf = pp.scale as f64;
+        let resolved = group.map(|q| {
+            q.map(|p| {
+                (
+                    (p.x + pp.draw_offset_x as f64) * sf,
+                    (p.y + pp.draw_offset_y as f64) * sf,
+                    if p.depth > 0.0 { Some(p.depth) } else { None },
+                )
+            })
+        });
         let tex = self.sampler();
         let clut = self.clut_cache;
         let mode = QuadMode::Textured {
@@ -1055,7 +1941,7 @@ impl Gpu {
         };
         let enhanced = &mut self.enhanced;
         let words = self.vram.words();
-        enhanced.draw_quad_internal(words, Some(&tex), &clut, &pp, v, mode);
+        enhanced.draw_quad_internal(words, Some(&tex), &clut, &pp, v, mode, resolved);
     }
 
     /// High-resolution display extraction from the scaled framebuffer.
@@ -1122,5 +2008,42 @@ impl Gpu {
             }
         }
         Some((out, w as u32, h as u32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_rows_covers_every_row_exactly_once() {
+        let (w, h) = (640usize, 480usize);
+        let mut buf = vec![0u16; w * h];
+        let ptr = buf.as_mut_ptr() as usize;
+        for rep in 0..8u16 {
+            buf.fill(0xdead);
+            parallel_rows(0, h as i32 - 1, w * h, move |y0, y1| {
+                let rows = (y1 - y0 + 1) as usize;
+                let slice = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        (ptr as *mut u16).add(y0 as usize * w),
+                        rows * w,
+                    )
+                };
+                for y in 0..rows {
+                    let py = y0 as usize + y;
+                    let base = rep.wrapping_mul(977).wrapping_add(py as u16);
+                    for x in 0..w {
+                        slice[y * w + x] = base.wrapping_add(x as u16);
+                    }
+                }
+            });
+            for py in 0..h {
+                let base = rep.wrapping_mul(977).wrapping_add(py as u16);
+                for x in 0..w {
+                    assert_eq!(buf[py * w + x], base.wrapping_add(x as u16));
+                }
+            }
+        }
     }
 }

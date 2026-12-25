@@ -1188,6 +1188,11 @@ fn pc_menu_run() {
             }
             let new_display = (h.cfg.widescreen, h.cfg.scale, h.cfg.fullscreen);
             if new_display != old_display {
+                Sdl::set_scale_quality(if h.cfg.res_scale > 1 || h.cfg.widescreen {
+                    1
+                } else {
+                    0
+                });
                 if let Some(sdl) = h.sdl.as_mut() {
                     let (aw, ah) = if h.cfg.widescreen {
                         (16, 9)

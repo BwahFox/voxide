@@ -94,15 +94,26 @@ fn hp_project(inp: &HpInputs, idx: usize) -> Option<(f64, f64, f64)> {
     Some((inp.ofx + inp.h * x / z, inp.ofy + inp.h * y / z, z))
 }
 
-fn record_projection(inp: &HpInputs, slot: usize, idx: usize, sxy_word: u32) {
-    let Some((x, y, z)) = hp_project(inp, idx) else {
-        return;
-    };
-    let (sx, sy) = unpack_i16_pair(sxy_word);
-    // Only record vertices the GPU could actually receive (the game clamps
-    // or skips the rest anyway).
-    let _ = slot;
-    voxide_pgxp::record(sx, sy, x, y, z);
+fn hp_vertex(inp: &HpInputs, idx: usize, sxy_word: u32) -> Option<voxide_pgxp::Projected> {
+    let (x, y, depth) = hp_project(inp, idx)?;
+    let (ix, iy) = unpack_i16_pair(sxy_word);
+    Some(voxide_pgxp::Projected {
+        ix,
+        iy,
+        x,
+        y,
+        depth,
+    })
+}
+
+fn record_projection(inp: &HpInputs, idx: usize, sxy_word: u32) -> Option<voxide_pgxp::Projected> {
+    let p = hp_vertex(inp, idx, sxy_word)?;
+    voxide_pgxp::record(p.ix, p.iy, p.x, p.y, p.depth);
+    Some(p)
+}
+
+thread_local! {
+    static PENDING_TRIPLE: RefCell<Option<[voxide_pgxp::Projected; 3]>> = const { RefCell::new(None) };
 }
 
 pub fn execute(instr: u32) {
@@ -117,18 +128,40 @@ pub fn execute(instr: u32) {
         None
     };
     GTE.with(|g| g.borrow_mut().execute(instr));
-    if let Some(inp) = inp {
-        GTE.with(|g| {
+    if track {
+        let Some(inp) = inp else { return };
+        let (a, b, c, d) = GTE.with(|g| {
             let g = g.borrow();
-            if is_rtps {
-                record_projection(&inp, 2, 0, g.read_data(14));
-            } else {
-                // RTPT pushes V0,V1,V2 into SXY0..SXY2.
-                record_projection(&inp, 0, 0, g.read_data(12));
-                record_projection(&inp, 1, 1, g.read_data(13));
-                record_projection(&inp, 2, 2, g.read_data(14));
-            }
+            (
+                g.read_data(12),
+                g.read_data(13),
+                g.read_data(14),
+                g.read_data(14),
+            )
         });
+        if is_rtpt {
+            let p0 = record_projection(&inp, 0, a);
+            let p1 = record_projection(&inp, 1, b);
+            let p2 = record_projection(&inp, 2, c);
+            PENDING_TRIPLE.with(|slot| {
+                *slot.borrow_mut() = match (p0, p1, p2) {
+                    (Some(p0), Some(p1), Some(p2)) => Some([p0, p1, p2]),
+                    _ => None,
+                };
+            });
+        } else {
+            if let Some(p3) = record_projection(&inp, 0, d) {
+                PENDING_TRIPLE.with(|slot| {
+                    if let Some(triple) = slot.borrow_mut().take() {
+                        voxide_pgxp::record_quad([triple[0], triple[1], triple[2], p3]);
+                    }
+                });
+            } else {
+                PENDING_TRIPLE.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+    } else {
+        PENDING_TRIPLE.with(|slot| *slot.borrow_mut() = None);
     }
 }
 

@@ -141,16 +141,24 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   loading frames and clears stay coherent. `--texture-filter` enables bilinear
   enhanced texture sampling.
 - **Geometry correction**: default on, `--no-geometry-correction` disables.
-  The host GTE wrapper records a float projection + camera depth for every
-  RTPS/RTPT alongside the exact integer SXY. The enhanced rasterizer matches
-  primitive vertices to that cache (tolerating the game's 3 px T-junction
-  seal), uses subpixel positions to remove vertex wobble, and interpolates
-  texture UVs perspective-correctly (the PS1's affine texture warp fix is part
-  of this geometry-correction path, including axis-aligned world faces whose
-  four corners have valid PGXP projections). Projections that saturate/clamp
-  far from their integer SXY are rejected from the cache; untextured
-  primitives and pure 2D HUD/menu/logo quads stay screen-space so they never
-  alias onto nearby 3D vertices. `--native-res` selects the exact PS1 path.
+  The host GTE wrapper records a floating-point screen position + camera
+  depth for every RTPS/RTPT alongside the exact integer SXY, and groups each
+  RTPT+RTPS corner batch as a complete quad. The enhanced rasterizer matches
+  quads collectively (tolerating the game's 3 px T-junction seal, without
+  ambiguous single-vertex SXY collisions), renders triangles from those true
+  float positions instead of the PS1's fixed-point screen registers, and
+  interpolates texture UVs perspective-correctly using homogeneous 1/z depth
+  (the standard modern GPU/Minecraft perspective model; the PS1 affine warp
+  fix is part of this geometry-correction path). Software-projected
+  clipped/near-block/hand vertices publish float positions + depth too, so
+  angled walls and close faces stay perspective-correct. Pure 2D HUD/menu/
+  logo quads stay screen-space. The enhanced rasterizer is a CPU scanline
+  fast path (incremental edge/UV/tint interpolation, precomputed tint dither
+  LUTs, specialized 4bpp sampling) parallelised over horizontal row chunks
+  with a persistent worker pool; SDL2's accelerated renderer uploads and
+  presents the completed framebuffer through the GPU. 1280x960/960p and
+  widescreen 4x stay at the 60 Hz cap on multi-core CPUs. `--native-res`
+  selects the exact PS1 path.
 - **Mouse UI**: in menus/inventory a software cursor (captured in headless
   screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
   click acts as Square in slot grids or Circle/Back in option menus, wheel

@@ -41,6 +41,8 @@ struct Cache {
     entries: Vec<Projected>,
     exact: HashMap<u32, usize>,
     buckets: HashMap<u32, Vec<usize>>,
+    quads: Vec<[Projected; 4]>,
+    quad_buckets: HashMap<u32, Vec<usize>>,
 }
 
 impl Cache {
@@ -49,6 +51,8 @@ impl Cache {
             entries: Vec::with_capacity(16384),
             exact: HashMap::with_capacity(16384),
             buckets: HashMap::with_capacity(4096),
+            quads: Vec::with_capacity(4096),
+            quad_buckets: HashMap::with_capacity(1024),
         }
     }
 
@@ -59,6 +63,11 @@ impl Cache {
             v.clear();
         }
         self.buckets.clear();
+        self.quads.clear();
+        for v in self.quad_buckets.values_mut() {
+            v.clear();
+        }
+        self.quad_buckets.clear();
     }
 
     #[inline]
@@ -126,6 +135,59 @@ impl Cache {
             patch_delta(&mut p, x, y)
         })
     }
+
+    fn push_quad(&mut self, q: [Projected; 4]) {
+        if self.quads.len() >= 32_768 {
+            self.quads.clear();
+            self.quad_buckets.clear();
+        }
+        let idx = self.quads.len();
+        self.quads.push(q);
+        self.quad_buckets
+            .entry(Self::bucket_key(q[0].ix, q[0].iy))
+            .or_default()
+            .push(idx);
+    }
+
+    fn lookup_quad(&self, keys: [(i32, i32); 4], radius: i32) -> Option<[Projected; 4]> {
+        let x0 = keys[0].0.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let y0 = keys[0].1.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let bx = i32::from(x0).div_euclid(8);
+        let by = i32::from(y0).div_euclid(8);
+        let r2 = radius * radius;
+        let mut best: Option<(i32, [Projected; 4])> = None;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let key = (((bx + dx) as i16 as u16 as u32) << 16)
+                    | ((by + dy) as i16 as u16 as u32);
+                if let Some(bucket) = self.quad_buckets.get(&key) {
+                    for &idx in bucket {
+                        let q = self.quads[idx];
+                        let mut score = 0i32;
+                        let mut ok = true;
+                        for i in 0..4 {
+                            let ddx = i32::from(q[i].ix) - keys[i].0;
+                            let ddy = i32::from(q[i].iy) - keys[i].1;
+                            let d2 = ddx * ddx + ddy * ddy;
+                            if d2 > r2 {
+                                ok = false;
+                                break;
+                            }
+                            score += d2;
+                        }
+                        if ok && best.map_or(true, |(bs, _)| score < bs) {
+                            let mut out = q;
+                            for i in 0..4 {
+                                out[i] = patch_delta(&mut out[i], keys[i].0, keys[i].1);
+                            }
+                            best = Some((score, out));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, q)| q)
+    }
 }
 
 #[inline]
@@ -145,25 +207,45 @@ pub fn record(ix: i16, iy: i16, x: f64, y: f64, depth: f64) {
     if !x.is_finite() || !y.is_finite() || !depth.is_finite() {
         return;
     }
-    // The GTE saturates screen coordinates (and clamps the divide near the
-    // eye), so a few projections land far away from their integer SX/SY.
-    // Those are never useful subpixel corrections and must not poison the
-    // cache (they could otherwise be matched by an unrelated 2D HUD vertex).
-    if (x - f64::from(ix)).abs() > 2.0 || (y - f64::from(iy)).abs() > 2.0 {
-        return;
-    }
     if depth <= 1.0 {
         return;
     }
+    // The GTE saturates screen coordinates at +-1023/+-511. Keep the depth
+    // for perspective-correct texturing, but clamp the subpixel correction to
+    // the integer screen key when the float projection is far outside the
+    // rail (otherwise one saturated corner's true position is not a stable
+    // geometric vertex for the game's clamped/offscreen face stream).
+    let (rx, ry) = if (x - f64::from(ix)).abs() > 2.0 || (y - f64::from(iy)).abs() > 2.0 {
+        (f64::from(ix), f64::from(iy))
+    } else {
+        (x, y)
+    };
     CACHE.with(|c| {
         c.borrow_mut().push(Projected {
             ix,
             iy,
-            x,
-            y,
+            x: rx,
+            y: ry,
             depth,
         })
     });
+}
+
+/// Record a complete projected quad (RTPT triple + following RTPS) in vertex
+/// order. The enhanced rasterizer matches all four corners together, which
+/// disambiguates vertices that collapse onto the same saturated/quantised SXY
+/// and gives every face exact float vertex positions + camera depths.
+pub fn record_quad(q: [Projected; 4]) {
+    if q.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.depth.is_finite() || p.depth <= 1.0) {
+        return;
+    }
+    CACHE.with(|c| c.borrow_mut().push_quad(q));
+}
+
+/// Resolve a quad's four integer screen corners against recorded GTE quads.
+/// Returns the matched quad with subpixel float positions and depths.
+pub fn lookup_quad(keys: [(i32, i32); 4]) -> Option<[Projected; 4]> {
+    CACHE.with(|c| c.borrow().lookup_quad(keys, 6))
 }
 
 /// Resolve a primitive vertex given its integer screen coordinates.
@@ -205,5 +287,18 @@ mod tests {
         assert!(lookup(150, 80).is_none());
         begin_frame();
         assert_eq!(len(), 0);
+    }
+
+    #[test]
+    fn saturated_screen_vertices_keep_depth_without_huge_subpixel_shift() {
+        begin_frame();
+        // Far outside the GTE rail: keep the integer key and true depth for
+        // perspective mapping, but do not place the vertex outside the rail.
+        record(100, 80, 500.0, -300.0, 240.0);
+        let p = lookup(100, 80).unwrap();
+        assert_eq!(p.0, 100.0);
+        assert_eq!(p.1, 80.0);
+        assert_eq!(p.2, 240.0);
+        begin_frame();
     }
 }

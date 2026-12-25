@@ -27,3 +27,27 @@ pub fn frame_alpha() -> i32 {
 pub fn screen_width() -> i16 {
     voxide_host::game_width() as i16
 }
+
+/// Publish a software-projected world vertex (camera-space x/y/z and its
+/// integer screen key) to the PGXP cache. The enhanced rasterizer uses the
+/// float screen position computed here instead of the PS1's integer
+/// projection, plus the depth for perspective-correct texture mapping.
+#[allow(clippy::too_many_arguments)]
+pub fn pgxp_record_world(
+    ix: i16,
+    iy: i16,
+    cam_x: i32,
+    cam_y: i32,
+    cam_z: i32,
+    cx: i16,
+    cy: i16,
+    proj_h: i32,
+) {
+    if cam_z <= 0 {
+        return;
+    }
+    let z = f64::from(cam_z);
+    let x = f64::from(cx) + f64::from(proj_h) * f64::from(cam_x) / z;
+    let y = f64::from(cy) - f64::from(proj_h) * f64::from(cam_y) / z;
+    voxide_pgxp::record(ix, iy, x, y, z);
+}
