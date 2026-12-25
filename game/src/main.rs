@@ -3127,6 +3127,15 @@ pub fn main() {
             psx_tick::TickConfig::new(psx_tick::TickRate::HZ60).with_cap(MAX_CATCHUP as u16),
             prev_vbl.wrapping_add(1),
         );
+        // Demo playback wall-clock pacing: recorded frames carry sim_n ticks
+        // each; consume them at one recorded tick per VBlank so a demo plays at
+        // real-time speed even on a host/console whose render rate is below
+        // the recording's frame rate. Frames behind schedule skip rendering
+        // (still stepping sim + deterministic streaming); frames ahead of
+        // schedule hold the previous picture instead of advancing early.
+        let mut play_clock_on = false;
+        let mut play_start_vbl = 0u32;
+        let mut play_ticks = 0u32;
         let mut cast_t: u16 = 0; // fishing: frames until a bite while the rod is cast
         let mut swing: u32 = 0; // held-item swing countdown in sim ticks (mine/place/attack)
         let mut dig_t: u32 = 0; // sim ticks since the last dig sound
@@ -3237,13 +3246,40 @@ pub fn main() {
             let dt = now_vbl.wrapping_sub(prev_vbl).max(1);
             prev_vbl = now_vbl;
             let fps = (60 / dt).min(99);
-            // Demo playback takes its sim_n from the recorded frame, never the
-            // wall clock; an exhausted stream ends the demo and returns to title.
+            // Demo playback: recorded frames drive simulation/input; a playback
+            // tick clock keeps their wall duration at one sim tick per VBlank so
+            // a PC-recorded 60 Hz demo plays correctly on slower PS1 frames.
+            let mut play_hold = false;
+            let mut play_skip_render = false;
             let play_frame = if demo_run::playing() {
-                demo_run::next_playback_frame()
+                if !play_clock_on {
+                    play_clock_on = true;
+                    play_start_vbl = interrupts::vblank_count();
+                    play_ticks = 0;
+                }
+                let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
+                if elapsed < play_ticks {
+                    play_hold = true;
+                    None
+                } else {
+                    let f = demo_run::next_playback_frame();
+                    if let Some(st) = f {
+                        if elapsed > play_ticks {
+                            play_skip_render = true;
+                        }
+                        play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
+                    }
+                    f
+                }
             } else {
+                play_clock_on = false;
                 None
             };
+            if play_hold {
+                // Hold the displayed frame until the recorded clock advances.
+                interrupts::wait_vblank();
+                continue;
+            }
             if demo_run::playing() && play_frame.is_none() {
                 if attract_loop {
                     // Natural end of a continuous-attract demo: queue the next
@@ -4833,6 +4869,22 @@ pub fn main() {
                 }
                 player.yaw = 0; // face +Z toward the field
                 player.pitch = -240; // slight look-down: see the sprites standing up
+            }
+            if play_skip_render {
+                // This recorded frame is behind the playback clock: advance its
+                // deterministic streaming budget and state, then run the next
+                // recorded frame without spending a present/render on it.
+                world::set_view(cam.x, cam.z, cam.sy, cam.cy);
+                advance_streaming(!demo_run::input_semantic());
+                telemetry::stage_end(50);
+                previous = pad;
+                frame = frame.wrapping_add(1);
+                if !mode::time_locked()
+                    && !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS)
+                {
+                    day = day.wrapping_add(sim_n);
+                }
+                continue;
             }
             // No fb.clear: draw_sky's two gouraud triangles cover every pixel of
             // the frame, so the clear was 76.8K pixels of pure GPU overdraw --

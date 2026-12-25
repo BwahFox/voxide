@@ -228,11 +228,18 @@ demo slack budget and deterministic streaming described above so wall-clock
 frame pacing cannot shift TNT, fire, blasts or chunk residency between passes.
 
 For the same reason, record `sim_n` per frame and replay that value directly.
-Playback must not use wall-clock catch-up: one demo frame is one rendered frame,
-advancing exactly the recorded `sim_n` sub-ticks and incrementing `frame` once.
-On a slower playback frame the demo may run slightly slow in real time; it will
-not desync the simulation. The presenter should be capped to 60 Hz during demo
-playback so a fast frame does not race.
+Every recorded frame still advances exactly its recorded `sim_n` sub-ticks and
+increments `frame` once; the simulation never catches up on wall-clock time.
+To keep a 60 Hz take real-time on a console whose render frame is slower than
+one VBlank, playback runs a VBlank-paced display clock: when the recorded tick
+clock is behind the elapsed VBlanks, that recorded frame skips rendering (but
+still steps its input, simulation, actions and deterministic streaming budget,
+and increments `frame`), so the next due frame is shown. When the recorded
+frame carries `sim_n > 1` and is ahead of the VBlank clock, the previous
+picture is held until it is due. The simulation state therefore remains
+identical to a full render-every-frame playback while the take keeps its
+recorded duration on both PC and PS1; the presenter is capped to 60 Hz during
+demo playback so a fast frame does not race.
 
 ## Input stream
 
