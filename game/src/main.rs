@@ -3430,7 +3430,10 @@ pub fn main() {
 
             #[cfg(not(target_arch = "mips"))]
             {
-                ui_poll_mouse(menu != 0);
+                // PC mouse UI is a host-only convenience, not part of the pad
+                // stream; keep it out of demo recording/playback so a take
+                // recorded on PC replays identically on PlayStation.
+                ui_poll_mouse(menu != 0 && !demo_run::recording() && !demo_run::playing());
             }
             let was_in_menu = menu != 0;
             // Capture menu/modal ownership before a confirmation, menu close or

@@ -1322,58 +1322,76 @@ fn fail(o: Outcome) -> Option<Outcome> {
 }
 
 /// One step of the save, once a game frame: at most one card frame read or
-/// written. Some(outcome) when it has finished.
+/// written. Some(outcome) when it has finished. On the PC host the whole
+/// card job drains in this one call (fast host card storage, no per-frame
+/// flash-settle wait); PS1 keeps the one-card-frame-per-game-frame pacing.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 pub fn pump() -> Option<Outcome> {
     let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
     let mut card = HardwareCard::new(Slot::One);
-    match job.step(&mut card, psx_rt::interrupts::vblank_count()) {
-        Ok(Step::NeedsPlan) => match job.plan(plan) {
-            Ok(()) => {
-                unsafe { WRITING = true };
-                None
-            }
-            Err(McError::NoSpace) => fail(Outcome::Full),
-            Err(_) if unsafe { WRONG_CARD } => fail(Outcome::WrongCard),
-            Err(McError::NotFormatted) => fail(Outcome::NeedFormat),
-            Err(McError::Exists) if unsafe { FORMAT_OK } => fail(Outcome::CardChanged),
-            Err(_) => fail(Outcome::Failed),
-        },
-        Ok(Step::Done) => unsafe {
-            WRITING = false;
-            FORMAT_OK = false;
-            if JOB_COPY {
-                JOB_COPY = false;
-                COPY_DONE = true;
-                return None;
-            }
-            if JOB_DEMO {
-                JOB_DEMO = false;
-                DEMO_SAVED_SLOT = DEMO_SLOT;
-                DEMO_SLOT = 0xFF;
-                return Some(Outcome::DemoSaved);
-            }
-            SAVE_SEQ = SAVE_SEQ.wrapping_add(1);
-            CUR_SLOT = Some(TARGET);
-            TABLE = NEXT;
-            OWNED = true;
-            Some(Outcome::Saved)
-        },
-        Ok(_) => {
-            #[cfg(feature = "save-pull")]
-            {
-                static mut PULLED: bool = false;
-                if unsafe { WRITING && !PULLED && job.progress_q8() > 40 } {
-                    unsafe { PULLED = true };
-                    return fail(Outcome::Removed);
+    let mut now = psx_rt::interrupts::vblank_count();
+    #[cfg(not(target_arch = "mips"))]
+    let fast = psx_io::ui::fast_card();
+    #[cfg(target_arch = "mips")]
+    let fast = false;
+    let mut guard = 0u32;
+    loop {
+        match job.step(&mut card, now) {
+            Ok(Step::NeedsPlan) => match job.plan(plan) {
+                Ok(()) => {
+                    unsafe { WRITING = true };
+                }
+                Err(McError::NoSpace) => return fail(Outcome::Full),
+                Err(_) if unsafe { WRONG_CARD } => return fail(Outcome::WrongCard),
+                Err(McError::NotFormatted) => return fail(Outcome::NeedFormat),
+                Err(McError::Exists) if unsafe { FORMAT_OK } => return fail(Outcome::CardChanged),
+                Err(_) => return fail(Outcome::Failed),
+            },
+            Ok(Step::Done) => unsafe {
+                WRITING = false;
+                FORMAT_OK = false;
+                if JOB_COPY {
+                    JOB_COPY = false;
+                    COPY_DONE = true;
+                    return None;
+                }
+                if JOB_DEMO {
+                    JOB_DEMO = false;
+                    DEMO_SAVED_SLOT = DEMO_SLOT;
+                    DEMO_SLOT = 0xFF;
+                    return Some(Outcome::DemoSaved);
+                }
+                SAVE_SEQ = SAVE_SEQ.wrapping_add(1);
+                CUR_SLOT = Some(TARGET);
+                TABLE = NEXT;
+                OWNED = true;
+                return Some(Outcome::Saved);
+            },
+            Ok(_) => {
+                #[cfg(feature = "save-pull")]
+                {
+                    static mut PULLED: bool = false;
+                    if unsafe { WRITING && !PULLED && job.progress_q8() > 40 } {
+                        unsafe { PULLED = true };
+                        return fail(Outcome::Removed);
+                    }
                 }
             }
-            None
+            Err(McError::NoCard) if unsafe { WRITING } => return fail(Outcome::Removed),
+            Err(McError::NoCard) => return fail(Outcome::NoCard),
+            Err(_) => return fail(Outcome::Failed),
         }
-        Err(McError::NoCard) if unsafe { WRITING } => fail(Outcome::Removed),
-        Err(McError::NoCard) => fail(Outcome::NoCard),
-        Err(_) => fail(Outcome::Failed),
+        if !fast {
+            return None;
+        }
+        guard += 1;
+        if guard > 100_000 {
+            return fail(Outcome::Failed);
+        }
+        // Advance the synthetic card clock past the flash commit wait so the
+        // job immediately proceeds to the next queued frame.
+        now = now.wrapping_add(psx_mc::SETTLE_VBLANKS.max(1));
     }
 }
 
