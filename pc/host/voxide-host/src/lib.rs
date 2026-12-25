@@ -726,6 +726,11 @@ struct Host {
     pc_gl: Option<crate::gl_gpu::PcGl>,
     last_display_y: u16,
     keys: [bool; 512],
+    /// Keyboard text capture for the sign editor: when on, keyboard keys no
+    /// longer map to the PS1 pad and printable text/backspace/enter/escape
+    /// events queue for the game instead.
+    text_mode: bool,
+    text_queue: Vec<u8>,
     mouse_buttons: u8,
     mouse_dx: f64,
     mouse_dy: f64,
@@ -991,6 +996,8 @@ pub fn init(mut cfg: Config) {
         pc_gl,
         last_display_y: 0,
         keys: [false; 512],
+        text_mode: false,
+        text_queue: Vec::new(),
         mouse_buttons: 0,
         mouse_dx: 0.0,
         mouse_dy: 0.0,
@@ -1708,7 +1715,22 @@ fn pump_events() {
                             open_pc_menu(h);
                         } else if h.pc_menu.open {
                             h.menu_key_events.push(*sc);
+                        } else if h.text_mode {
+                            match *sc {
+                                sdl::SC_BACKSPACE => h.text_queue.push(8),
+                                sdl::SC_RETURN => h.text_queue.push(10),
+                                sdl::SC_ESCAPE => h.text_queue.push(27),
+                                _ => {}
+                            }
                         }
+                    }
+                }
+            }
+            Event::Text(ch) => {
+                if h.text_mode && ch.is_ascii() {
+                    let c = *ch as u32;
+                    if (0x20..=0x7e).contains(&c) {
+                        h.text_queue.push(c as u8);
                     }
                 }
             }
@@ -1874,6 +1896,35 @@ pub fn take_mouse_look() -> (i32, i32) {
 
 /// Game-facing mouse UI poll. Activates/deactivates the absolute cursor and
 /// returns `(position in 320x240 pixels, moved, left_click, right_click, wheel)`.
+/// Enter/leave keyboard text capture (sign editor). While on, keyboard keys
+/// are delivered via `poll_text` as ASCII bytes (plus 8 backspace, 10 enter,
+/// 27 escape) instead of mapping to the PS1 pad; gamepads still work.
+pub fn set_text_mode(on: bool) {
+    let h = host();
+    if h.text_mode != on {
+        h.text_mode = on;
+        h.text_queue.clear();
+        h.keys = [false; 512];
+        if let Some(sdl) = h.sdl.as_mut() {
+            if on {
+                sdl.start_text_input();
+            } else {
+                sdl.stop_text_input();
+            }
+        }
+    }
+}
+
+/// Pop one captured keyboard text/control byte, or 0 when the queue is empty.
+pub fn poll_text() -> u32 {
+    let h = host();
+    if h.text_queue.is_empty() {
+        0
+    } else {
+        u32::from(h.text_queue.remove(0))
+    }
+}
+
 pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
     pump_events();
     let h = host();
@@ -2015,8 +2066,9 @@ fn build_pad() {
     let keys = h.keys;
     let gamepad = h.gamepad;
     let bindings = h.cfg.bindings;
+    let text_mode = h.text_mode;
     let key = |sc: i32| -> bool {
-        sc >= 0 && (sc as usize) < keys.len() && keys[sc as usize]
+        !text_mode && sc >= 0 && (sc as usize) < keys.len() && keys[sc as usize]
     };
     let act = |i: usize| -> bool { key(bindings[i]) };
     let mut buttons = 0u16;

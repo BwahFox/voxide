@@ -138,7 +138,10 @@ Window and display options:
   (skipping intermediate renders when the host/console is slower), so a
   60 fps PC-recorded take keeps its real duration on PS1, and recorded START
   presses that close crafting/inventory/container menus are replayed while the
-  pause tree stays blocked. Use the normal controls or a gamepad while recording.
+  pause tree stays blocked. Starting a recording/playback baselines the first
+  frame's held buttons and resets the held-jump delay, so the confirm key still
+  held from the start prompt does not make the player jump. Use the normal
+  controls or a gamepad while recording.
 - **PC GPU renderer (default)**: `--renderer pc` (also `--pc-renderer`) draws
   the game through OpenGL 3.3 in a framebuffer that follows the window's
   drawable size, so a 5120x1440 window renders at 5120x1440 (not a fixed 320x240
@@ -169,10 +172,16 @@ Window and display options:
   the PS1 software renderer. `--fps N` caps the render rate (60 = PS1 speed
   default; 90/120/144/240 or 0/unlimited render extra interpolated frames
   while the 60 Hz simulation stays fixed).
-- **Mouse UI**: in menus/inventory the software cursor hovers slots and rows;
-  left click acts as Cross (take/place/swap, activate), right click acts as
-  Square in slot grids or Circle/Back in option/craft/cheat/controls menus,
-  and the wheel pages lists/tabs. `--no-mouse-ui` disables the cursor bridge.
+- **Mouse UI**: in menus/inventory and on the title screen/title menus
+  (WORLDS, DEMOS, CREATE NEW WORLD, CONTROLS, SETTINGS, CREDITS) the software
+  cursor hovers slots and rows; left click acts as Cross (take/place/swap,
+  activate), right click acts as Square in slot grids or Circle/Back in
+  option/craft/cheat/controls/title menus, and the wheel pages lists/tabs.
+  `--no-mouse-ui` disables the cursor bridge.
+- **Keyboard text entry**: the sign editor and CREATE NEW WORLD name/seed
+  fields accept direct keyboard typing on PC (printable ASCII, Backspace,
+  Enter to commit, Escape to cancel); demo recording/playback keeps the
+  pad-driven on-screen keyboard so takes remain cross-platform.
 - `--skip-intro` skips the boot intro/splash for automation.
 
 ## Scripted input and AI/headless experiments

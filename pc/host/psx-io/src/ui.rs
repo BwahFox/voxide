@@ -4,6 +4,16 @@ pub fn poll_mouse(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
     voxide_host::ui_poll(active)
 }
 
+/// Enter/leave PC keyboard text capture for the sign editor.
+pub fn set_text_mode(on: bool) {
+    voxide_host::set_text_mode(on);
+}
+
+/// Pop one captured text byte (ASCII, or 8 backspace / 10 enter / 27 escape).
+pub fn take_text() -> u32 {
+    voxide_host::poll_text()
+}
+
 pub fn set_mouse_look_direct(on: bool) {
     voxide_host::set_mouse_look_direct(on);
 }

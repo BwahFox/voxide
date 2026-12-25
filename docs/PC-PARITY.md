@@ -158,10 +158,16 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
   quads + homogeneous perspective UVs (the same geometry-correction model),
   CPU scanline fast path parallelised over row chunks, and true 426x240
   16:9 widescreen via `--widescreen`.
-- **Mouse UI**: in menus/inventory a software cursor (captured in headless
-  screenshots too) hovers slots/rows/buttons; left click acts as Cross, right
-  click acts as Square in slot grids or Circle/Back in option menus, wheel
-  pages lists/tabs. `--no-mouse-ui` disables it.
+- **Mouse UI**: in menus/inventory and on the title screen/title menus
+  (WORLDS, DEMOS, CREATE NEW WORLD, CONTROLS, SETTINGS, CREDITS) a software
+  cursor (captured in headless screenshots too) hovers slots/rows/buttons;
+  left click acts as Cross, right click acts as Square in slot grids or
+  Circle/Back in option menus, wheel pages lists/tabs. `--no-mouse-ui`
+  disables it.
+- **PC keyboard text entry**: live PC sign editing and CREATE NEW WORLD
+  name/seed fields accept direct keyboard typing (ASCII, Backspace, Enter to
+  commit, Escape to cancel). Demo recording/playback keeps the pad-driven
+  on-screen keyboard so recorded takes stay cross-platform.
 - **F2 PC settings overlay**: host-rendered menu pausing the game while open,
   with VIDEO (renderer PC GPU / PS1, internal resolution for PS1, texture
   filter, geometry correction for PS1, true widescreen 16:9, window scale,
@@ -268,7 +274,7 @@ addressing layer.
 | Rendering | PS1 GPU commands | PC GPU renderer (default, window-res OpenGL) or PS1 software rasterizer | `voxide-ps1-gpu::pc`, `voxide-host::gl_gpu`, `voxide-ps1-gpu` | shared game/shader code + save/demo compat; PS1 graphics an option |
 | Audio/music/jukebox | SPU + CD-XA | decoded ADPCM voices + decoded XA WAVs | `psx-io::host_spu`, `voxide-host::xa` | no audio-CD drive |
 | Boot intro | Purring Cat | Purring Cat (same PS1 code/assets) | `game/src/intro.rs`, `assets/intro` | `--skip-intro` host option |
-| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start; PC mouse UI disabled during record/playback; VBlank-paced playback skips intermediate renders so 60 Hz PC takes play real-time on slower PS1 frames; recorded START menu closes replay while world pause stays blocked |
+| Demos/attract | VXDM v2 + CD/card demos | same code + virtual disc/card | `game/src/demo.rs`, `demo_run.rs` | `--demo N` direct start; PC mouse UI disabled during record/playback; VBlank-paced playback skips intermediate renders so 60 Hz PC takes play real-time on slower PS1 frames; recorded START menu closes replay while world pause stays blocked; first-frame held buttons are baselined so a start-prompt confirm does not jump |
 | Input | DualShock 1 | keyboard/mouse/gamepad/scripted tape | `voxide-host` -> `psx-io` SIO0 | game sees `psx_pad::PadState` |
 | Map editor/CLI | n/a | PC extras | `pc/src/bin/map_editor.rs`, `pc/src/main.rs` | separate host tool; shares save format |
 
