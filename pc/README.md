@@ -142,10 +142,15 @@ Window and display options:
   aspect (853 native pixels at 32:9) with a matching wider horizontal FOV and
   centred 320x240 UI, so resizing/ultrawide works edge-to-edge. Primitives are
   recorded from the shared game's GPU calls as floating-point vertices with
-  homogeneous camera depth (PGXP quad groups for projected faces), and the
-  fragment shader decodes the PS1 VRAM texture pages + CLUTs into modern
-  perspective-correct GPU triangles; `--texture-filter` enables bilinear
-  filtering (nearest/crisp by default, matching Minecraft's default look).
+  homogeneous camera depth (PGXP quad groups for projected quads and
+  three-vertex groups for software-projected near-cell triangles, matched as
+  complete groups so clipped corners cannot borrow another surface's depth),
+  and the fragment shader decodes the PS1 VRAM texture pages + CLUTs into
+  modern perspective-correct GPU triangles; UI/held-item quads with no
+  projected group stay affine screen-space. `--texture-filter` enables
+  bilinear filtering (nearest/crisp by default, matching Minecraft's default
+  look). The first-person arm/held item anchors to the right edge of the
+  actual framebuffer in widescreen/PC modes.
 - **PS1 renderer option**: `--renderer ps1` (also `--ps1-renderer` or
   `--native-res`) uses the faithful PS1 software rasterizer at 320x240 with
   affine textures; `--res N` (1..=4), `--geometry-correction`,

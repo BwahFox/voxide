@@ -139,11 +139,16 @@ host platform shims (`pc/host/psx-io`, `pc/host/psx-rt`, `pc/host/psx-spu`,
 
 - **PC GPU renderer (default, `--renderer pc`)**: records every draw primitive
   as float vertices + homogeneous depth and renders via OpenGL at the window
-  drawable size (no fixed 1280x960 cap; 5120x1440 renders at 5120x1440). The
+  drawable size (no fixed 1280x960 cap; 5120x1440 renders at 5120x1440).
+  Projected GTE quads and software-projected near-cell triangles are matched
+  as complete vertex groups (exact post-seal keys + depths) so clipped corners
+  cannot borrow another surface's depth; textured quads/triangles with no
+  projected group (UI, held items, sprites) stay affine screen-space. The
   shader decodes the 1 MiB PS1 VRAM texture pages and CLUTs directly, giving
-  perspective-correct modern GPU texturing with optional bilinear filtering;
-  2D HUD/menu/logo quads remain screen-space. Dynamic native width/FOV gives
-  true ultrawide support with a centred 320x240 UI.
+  perspective-correct modern GPU texturing with optional bilinear filtering.
+  Dynamic native width/FOV gives true ultrawide support with a centred
+  320x240 UI; the first-person arm/held item/bow anchors to the actual right
+  screen edge.
 - **PS1 renderer option (`--renderer ps1` / `--native-res`)**: faithful
   320x240 software PS1 rasterizer. Its optional `--res N` (1..=4, up to
   1280x960), `--geometry-correction`/`--no-geometry-correction` and

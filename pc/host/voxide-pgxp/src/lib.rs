@@ -43,6 +43,8 @@ struct Cache {
     buckets: HashMap<u32, Vec<usize>>,
     quads: Vec<[Projected; 4]>,
     quad_buckets: HashMap<u32, Vec<usize>>,
+    tris: Vec<[Projected; 3]>,
+    tri_buckets: HashMap<u32, Vec<usize>>,
 }
 
 impl Cache {
@@ -53,6 +55,8 @@ impl Cache {
             buckets: HashMap::with_capacity(4096),
             quads: Vec::with_capacity(4096),
             quad_buckets: HashMap::with_capacity(1024),
+            tris: Vec::with_capacity(8192),
+            tri_buckets: HashMap::with_capacity(2048),
         }
     }
 
@@ -68,6 +72,11 @@ impl Cache {
             v.clear();
         }
         self.quad_buckets.clear();
+        self.tris.clear();
+        for v in self.tri_buckets.values_mut() {
+            v.clear();
+        }
+        self.tri_buckets.clear();
     }
 
     #[inline]
@@ -188,6 +197,59 @@ impl Cache {
         }
         best.map(|(_, q)| q)
     }
+
+    fn push_tri(&mut self, t: [Projected; 3]) {
+        if self.tris.len() >= 65_536 {
+            self.tris.clear();
+            self.tri_buckets.clear();
+        }
+        let idx = self.tris.len();
+        self.tris.push(t);
+        self.tri_buckets
+            .entry(Self::bucket_key(t[0].ix, t[0].iy))
+            .or_default()
+            .push(idx);
+    }
+
+    fn lookup_tri(&self, keys: [(i32, i32); 3], radius: i32) -> Option<[Projected; 3]> {
+        let x0 = keys[0].0.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let y0 = keys[0].1.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let bx = i32::from(x0).div_euclid(8);
+        let by = i32::from(y0).div_euclid(8);
+        let r2 = radius * radius;
+        let mut best: Option<(i32, [Projected; 3])> = None;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let key = (((bx + dx) as i16 as u16 as u32) << 16)
+                    | ((by + dy) as i16 as u16 as u32);
+                if let Some(bucket) = self.tri_buckets.get(&key) {
+                    for &idx in bucket {
+                        let t = self.tris[idx];
+                        let mut score = 0i32;
+                        let mut ok = true;
+                        for i in 0..3 {
+                            let ddx = i32::from(t[i].ix) - keys[i].0;
+                            let ddy = i32::from(t[i].iy) - keys[i].1;
+                            let d2 = ddx * ddx + ddy * ddy;
+                            if d2 > r2 {
+                                ok = false;
+                                break;
+                            }
+                            score += d2;
+                        }
+                        if ok && best.map_or(true, |(bs, _)| score < bs) {
+                            let mut out = t;
+                            for i in 0..3 {
+                                out[i] = patch_delta(&mut out[i], keys[i].0, keys[i].1);
+                            }
+                            best = Some((score, out));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, t)| t)
+    }
 }
 
 #[inline]
@@ -248,6 +310,22 @@ pub fn lookup_quad(keys: [(i32, i32); 4]) -> Option<[Projected; 4]> {
     CACHE.with(|c| c.borrow().lookup_quad(keys, 6))
 }
 
+/// Record a complete projected triangle (software-projected near cell) in
+/// vertex order. Matching all three corners together disambiguates clipped
+/// vertices that land on the same/nearby integer pixels at different depths.
+pub fn record_tri(t: [Projected; 3]) {
+    if t.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.depth.is_finite() || p.depth <= 1.0) {
+        return;
+    }
+    CACHE.with(|c| c.borrow_mut().push_tri(t));
+}
+
+/// Resolve a triangle's three integer screen corners against recorded near
+/// triangle groups.
+pub fn lookup_tri(keys: [(i32, i32); 3]) -> Option<[Projected; 3]> {
+    CACHE.with(|c| c.borrow().lookup_tri(keys, 4))
+}
+
 /// Resolve a primitive vertex given its integer screen coordinates.
 /// Returns `(high_precision_x, high_precision_y, depth)`.
 pub fn lookup(x: i32, y: i32) -> Option<(f64, f64, f64)> {
@@ -287,6 +365,28 @@ mod tests {
         assert!(lookup(150, 80).is_none());
         begin_frame();
         assert_eq!(len(), 0);
+    }
+
+    #[test]
+    fn triangle_groups_match_all_three_corners_without_vertex_collisions() {
+        begin_frame();
+        // Two near-cell triangles share an integer corner key but sit at very
+        // different depths; per-vertex lookup is ambiguous, group lookup is not.
+        let a = Projected { ix: 100, iy: 80, x: 100.0, y: 80.0, depth: 40.0 };
+        let b = Projected { ix: 140, iy: 80, x: 140.0, y: 80.0, depth: 60.0 };
+        let c = Projected { ix: 100, iy: 120, x: 100.0, y: 120.0, depth: 90.0 };
+        let d = Projected { ix: 140, iy: 120, x: 140.0, y: 120.0, depth: 300.0 };
+        record(100, 80, 100.0, 80.0, 40.0);
+        record(140, 80, 140.0, 80.0, 60.0);
+        record(100, 120, 100.0, 120.0, 90.0);
+        record(100, 80, 100.0, 80.0, 300.0);
+        record_tri([a, b, c]);
+        record_tri([Projected { ix: 100, iy: 80, ..a }, d, c]);
+        let got = lookup_tri([(100, 80), (140, 80), (100, 120)]).unwrap();
+        assert_eq!(got[0].depth, 40.0);
+        assert_eq!(got[1].depth, 60.0);
+        assert_eq!(got[2].depth, 90.0);
+        begin_frame();
     }
 
     #[test]

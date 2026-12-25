@@ -1027,38 +1027,14 @@ impl Gpu {
         ];
         let axis_aligned =
             v[0].1 == v[1].1 && v[2].1 == v[3].1 && v[0].0 == v[2].0 && v[1].0 == v[3].0;
-        let resolved = if let Some(q) = voxide_pgxp::lookup_quad(keys) {
-            Some(q.map(|p| (p.x as f32, p.y as f32, if p.depth > 1.0 { p.depth as f32 } else { 1.0 })))
-        } else if axis_aligned {
-            // Screen-axis-aligned textured quads without a projected quad
-            // group are 2D UI/text/sprites; keep them out of world geometry.
-            None
-        } else {
-            let mut out = [(0.0f32, 0.0f32, 1.0f32); 4];
-            let mut all = true;
-            let mut all_depth = true;
-            for i in 0..4 {
-                if let Some((hx, hy, d)) = voxide_pgxp::lookup(keys[i].0, keys[i].1) {
-                    out[i] = (hx as f32, hy as f32, if d > 1.0 { d as f32 } else { 1.0 });
-                    if d <= 1.0 {
-                        all_depth = false;
-                    }
-                } else {
-                    all = false;
-                    break;
-                }
-            }
-            if all {
-                if !all_depth {
-                    for p in out.iter_mut() {
-                        p.2 = 1.0;
-                    }
-                }
-                Some(out)
-            } else {
-                None
-            }
-        };
+        // Only a complete projected quad group is world geometry. Textured
+        // quads without one are 2D UI/held-item/sprite quads and must stay
+        // affine; per-vertex key lookup can alias them onto nearby world
+        // vertices at completely different depths and warp their texture.
+        let _ = axis_aligned;
+        let resolved = voxide_pgxp::lookup_quad(keys).map(|q| {
+            q.map(|p| (p.x as f32, p.y as f32, if p.depth > 1.0 { p.depth as f32 } else { 1.0 }))
+        });
         let (px, py, w): ([f32; 4], [f32; 4], [f32; 4]) = match resolved {
             Some(r) => {
                 let is_3d = r.iter().all(|p| p.2 > 1.0);
@@ -1113,19 +1089,24 @@ impl Gpu {
             (v[1].0 - ox, v[1].1 - oy),
             (v[2].0 - ox, v[2].1 - oy),
         ];
+        // Near-cell triangles are recorded as whole groups; any textured
+        // triangle without one is screen-space (UI/overlay) and stays affine.
+        let group = voxide_pgxp::lookup_tri(keys);
         let mut resolved = [(0.0f32, 0.0f32, 1.0f32); 3];
-        let mut all = true;
+        let mut all = false;
         let mut all_depth = true;
-        for i in 0..3 {
-            if let Some((hx, hy, d)) = voxide_pgxp::lookup(keys[i].0, keys[i].1) {
-                resolved[i] = (hx as f32, hy as f32, if d > 1.0 { d as f32 } else { 1.0 });
-                if d <= 1.0 {
+        if let Some(t) = group {
+            for i in 0..3 {
+                resolved[i] = (
+                    t[i].x as f32,
+                    t[i].y as f32,
+                    if t[i].depth > 1.0 { t[i].depth as f32 } else { 1.0 },
+                );
+                if t[i].depth <= 1.0 {
                     all_depth = false;
                 }
-            } else {
-                all = false;
-                break;
             }
+            all = true;
         }
         let (px, py, w): ([f32; 3], [f32; 3], [f32; 3]) = if all {
             let ws = if all_depth {
