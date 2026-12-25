@@ -4,8 +4,9 @@
 
 - Sloped rails and minecart travel: rails now carry seven block states (legacy state 0 unoriented flat, flat NS, flat EW, and four ascending slopes toward +Z/+X/-Z/-X). Placing, breaking or losing the support under a rail re-evaluates the rail and its same-level/lower neighbours, so a rail beside a rail at `y+1` becomes a slope toward it, corners/crossings keep a four-way flat cell, and straight flat runs orient along their line. The extra states use palette ids 233..238 after the reserved tool item ids 217..232, leaving every old cell id unchanged; 1.0 flat-only saves load and behave as before. Sloped rails render as five-part stepped ramps (flat rails still three parts).
 - Minecarts now connect through matching rail ports and follow flat and sloped rails: they climb with rider acceleration, roll downhill under slope gravity with downhill speed allowed up to 1.5x the normal powered cap, carry excess momentum onto flat track where drag bleeds it off, start downhill from rest on a slope, keep automatic cornering and smooth rider turning, and drop their item when a rail pops after losing its support. Riders stay on the interpolated track height through ramps.
+- On-screen keyboard shortcuts: L3 toggles Shift, R3 switches between letters and symbols, Square backspaces, Triangle inserts a space and Start commits the field; the keyboard panel shows the shortcut legend. Works in both the sign editor and the world name/seed fields.
 - Save format is VOXS v26: identical layout to v25 with the sloped-rail palette states, and a rolling two-format window reading v25 and v24 (v23/older convert through `docs/SAVE-CONVERSION.md`). Host `save-inspect`/`save-vacuum` validation handles v26.
-- Version bumped to 1.1.0 (`VERSION`, crate manifest/lock, release docs). PGO layout refreshed; shipping link leaves 15,432 B free RAM and 5,352 B boot-overlay headroom.
+- Version bumped to 1.1.0 (`VERSION`, crate manifest/lock, release docs). PGO layout refreshed; shipping link leaves 15,128 B free RAM and 5,048 B boot-overlay headroom.
 
 ## 1.0.0 | 2026-12-24
 

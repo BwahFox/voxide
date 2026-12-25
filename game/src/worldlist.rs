@@ -175,8 +175,13 @@ fn edit_field(
             kb.step(Direction::Down);
             sfx::blip();
         }
-        if pad.pressed_since(prev, button::CROSS) {
-            match kb.activate() {
+        let action = if pad.pressed_since(prev, button::CROSS) {
+            Some(kb.activate())
+        } else {
+            kb.shortcut(pad, prev)
+        };
+        if let Some(action) = action {
+            match action {
                 OskAction::Insert(c) => {
                     if allowed(c) && len < max {
                         buf[len] = c;
@@ -205,7 +210,7 @@ fn edit_field(
         sn += 1;
         let val = unsafe { core::str::from_utf8_unchecked(&shown[..sn]) };
         text(font, 52, val, white);
-        kb.draw(font, "X: TYPE  O: CANCEL");
+        kb.draw(font, "X: TYPE  O: CANCEL  []: DEL");
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

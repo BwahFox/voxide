@@ -209,8 +209,13 @@ pub fn edit(
             kb.step(Direction::Down);
             sfx::blip();
         }
-        if pad.pressed_since(prev, button::CROSS) {
-            match kb.activate() {
+        let action = if pad.pressed_since(prev, button::CROSS) {
+            Some(kb.activate())
+        } else {
+            kb.shortcut(pad, prev)
+        };
+        if let Some(action) = action {
+            match action {
                 OskAction::Insert(c) => {
                     if (0x20..=0x7E).contains(&c) && len < MAX_TEXT {
                         buf[len] = c;
@@ -256,7 +261,7 @@ pub fn edit(
             let cy = len / LINE_CHARS;
             text_now(font, 96 + cx as i16 * 8, 8 + cy as i16 * 12, "_", amber());
         }
-        kb.draw(font, "X: TYPE  O: CANCEL");
+        kb.draw(font, "X: TYPE  O: CANCEL  []: DEL");
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
