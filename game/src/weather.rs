@@ -717,11 +717,12 @@ fn segment(cam: &Camera, a: (i32, i32, i32), b: (i32, i32, i32), wa: i32, wb: i3
         n.1 += ((f.1 - n.1) * t) >> 8;
         n.2 = near;
     }
-    let px = |v: (i32, i32, i32)| (CX as i32 + v.0 * PROJ_H / v.2).clamp(-1023, 1023);
+    let px = |v: (i32, i32, i32)| (crate::proj_cx() as i32 + v.0 * PROJ_H / v.2).clamp(-1023, 1023);
     let py = |v: (i32, i32, i32)| (CY as i32 - v.1 * PROJ_H / v.2).clamp(-511, 511);
     let (xa, ya, xb, yb) = (px(a), py(a), px(b), py(b));
+    let xmax = crate::screen_w() as i32 + 40;
     if (xa < -40 && xb < -40)
-        || (xa > 360 && xb > 360)
+        || (xa > xmax && xb > xmax)
         || (ya < -40 && yb < -40)
         || (ya > 280 && yb > 280)
     {

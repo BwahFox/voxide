@@ -71,6 +71,7 @@ fn actual_adapter_preserves_vertices_attributes_and_order() {
     );
     code += "use attributed_clip::{AttributedClipPlane,ClipTraversal,clip_convex_plane};\n";
     code += "const NEAR_Z:i32=18;const FAR_Z:i32=1024;const PROJ_H:i32=178;const CX:i32=160;const CY:i32=120;const SCREEN_W:i32=320;const SCREEN_H:i32=240;const CLIP_VERT_CAP:usize=12;\n";
+    code += "fn screen_w()->i16{SCREEN_W as i16} fn proj_cx()->i16{CX as i16}\n";
     code += "#[derive(Copy,Clone,Debug,PartialEq,Eq)]\n";
     code += item(&source, "struct ClipVert");
     code += "\n";

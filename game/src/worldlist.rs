@@ -49,7 +49,7 @@ fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
 #[optimize(size)]
 fn show_card_reading(font: &FontAtlas, fb: &mut screen::Screen) {
     crate::settle_gpu();
-    gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+    gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
     text(font, 108, "READING THE MEMORY CARD IN SLOT 1...", (0xF0, 0xF0, 0xF0));
     crate::draw_brightness_now();
     gpu::draw_sync();
@@ -201,7 +201,7 @@ fn edit_field(
         }
         prev = pad;
         let white = (0xF0, 0xF0, 0xF0);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         text(font, 28, label, white);
         let mut shown = [0u8; 13];
         let mut sn = 0;
@@ -339,7 +339,7 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         text(font, 8, "CREATE NEW WORLD", white);
         let mut line = [0u8; 32];
         let row_y = |r: usize| 30i16 + r as i16 * 16;
@@ -578,7 +578,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         if confirm {
             let name = name_str(&list.entries[sel - create_rows].name);
             let mut line = [0u8; 32];
@@ -727,7 +727,7 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         if confirm && list.count != 0 {
             let e = &list.entries[sel];
             let mut line = [0u8; 32];

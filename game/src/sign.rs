@@ -250,7 +250,7 @@ pub fn edit(
         }
         prev = pad;
         let white = (0xF0, 0xF0, 0xF0);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         let mut line = 0usize;
         while line < LINES {
             let start = line * LINE_CHARS;
@@ -317,7 +317,7 @@ pub fn read(
         prev = pad;
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         let len = unsafe {
             if USED & (1u16 << slot) != 0 {
                 LENS[slot] as usize

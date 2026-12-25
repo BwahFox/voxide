@@ -158,6 +158,52 @@ const CX: i16 = 160;
 const CY: i16 = 120;
 const PROJ_H: i32 = 178;
 const NEAR_Z: i32 = 18;
+
+/// Physical framebuffer width in native pixels. PS1 and 4:3 PC use 320; the
+/// PC widescreen mode uses a 426-wide buffer with a matching wider FOV and
+/// centred 320x240 UI, so nothing is stretched.
+#[cfg(not(target_arch = "mips"))]
+static mut SCREEN_W_CUR: i16 = SCREEN_W as i16;
+
+#[inline(always)]
+pub(crate) fn screen_w() -> i16 {
+    #[cfg(not(target_arch = "mips"))]
+    unsafe {
+        SCREEN_W_CUR
+    }
+    #[cfg(target_arch = "mips")]
+    {
+        SCREEN_W as i16
+    }
+}
+
+/// Screen-space centre used by the 3D projection/clipper (not the logical UI
+/// centre, which stays 160 and is offset to the centre of the framebuffer).
+#[inline(always)]
+pub(crate) fn proj_cx() -> i16 {
+    screen_w() / 2
+}
+
+/// Horizontal offset that centres the 320x240 logical UI in a wide frame.
+#[inline(always)]
+fn ui_offset_x() -> i16 {
+    (screen_w() - SCREEN_W as i16) / 2
+}
+
+#[cfg(not(target_arch = "mips"))]
+fn sync_screen_mode() {
+    static mut LAST_W: u16 = 0;
+    let w = psx_io::ui::screen_width() as u16;
+    psx_io::gpu::sync_enhanced_config();
+    unsafe {
+        SCREEN_W_CUR = w as i16;
+        if LAST_W != w {
+            LAST_W = w;
+            gpu::set_draw_area(0, 0, w - 1, SCREEN_H - 1);
+            gpu::set_draw_offset(0, 0);
+        }
+    }
+}
 // TWELVE blocks. The 30fps mandate set this, measured on the demo route
 // (worst case: walking into terrain, then digging nose-first):
 //     FAR_Z 1792  15.2 fps mean         (the 28-block ring era)
@@ -2914,8 +2960,13 @@ pub fn main() {
     tty::println("voxide: boot");
 
     gpu::init(VideoMode::Ntsc, Resolution::R320X240);
-    gpu::set_draw_area(0, 0, SCREEN_W - 1, SCREEN_H - 1);
-    gpu::set_draw_offset(0, 0);
+    #[cfg(not(target_arch = "mips"))]
+    sync_screen_mode();
+    #[cfg(target_arch = "mips")]
+    {
+        gpu::set_draw_area(0, 0, SCREEN_W - 1, SCREEN_H - 1);
+        gpu::set_draw_offset(0, 0);
+    }
 
     unsafe {
         BLOCK_TEX = tex::upload();
@@ -3086,7 +3137,12 @@ pub fn main() {
         let mut portal_dwell: u16 = 0;
         let (mut mine_x, mut mine_y, mut mine_z) = (0i32, 0i32, 0i32);
         let mut mine_progress: u32 = 0;
+        let mut mine_den: u32 = 0;
         let mut mine_cool: u32 = 0; // sim ticks before the next block starts to break
+        #[cfg(not(target_arch = "mips"))]
+        let mut cam_prev: Option<CamSnap> = None;
+        #[cfg(not(target_arch = "mips"))]
+        let mut cam_cur: Option<CamSnap> = None;
         let mut menu: u8 = 0; // 0 none, 1 crafting, 2 chest, 3 furnace
         let mut menu_sel = 0usize;
         let mut chest_idx = 0usize;
@@ -3166,6 +3222,8 @@ pub fn main() {
             psx_io::agent::set_ready();
         }
         loop {
+            #[cfg(not(target_arch = "mips"))]
+            sync_screen_mode();
             // Stop any SFX voice whose sample has ended. Ahead of everything that
             // might start one, so a sound keyed this frame is not cut by the
             // deadline of the one it replaced.
@@ -3197,6 +3255,18 @@ pub fn main() {
             }
             let rec_paused = demo_run::recording()
                 && (menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS);
+            #[cfg(not(target_arch = "mips"))]
+            let frame_unlocked = {
+                let allow = menu == 0
+                    && !sleep::active()
+                    && !demo_run::playing()
+                    && !demo_run::recording()
+                    && !save::busy();
+                psx_io::ui::set_render_pacing(allow);
+                allow && psx_io::ui::frame_rate_unlocked()
+            };
+            #[cfg(target_arch = "mips")]
+            let frame_unlocked = false;
             // Fixed-timestep count: every game-time system (player, mobs,
             // survival, world timers, fluids, particles, drops) advances this many
             // sim ticks this frame, one per elapsed vblank, so game time runs at
@@ -3223,19 +3293,28 @@ pub fn main() {
                     while game_clock.due(now) {
                         n += 1;
                     }
-                    if n != 0 {
+                    if n != 0 || frame_unlocked {
                         break;
                     }
                 }
                 game_clock.end_frame();
                 n
             };
+            let render_only = sim_n == 0 && frame_unlocked;
+            #[cfg(not(target_arch = "mips"))]
+            unsafe {
+                RENDER_ONLY_FRAME = render_only;
+            }
 
             telemetry::stage_begin(49); // TEMP: pad poll (SIO exchange)
             let state = poll_pad();
             telemetry::stage_end(49);
-            let mut pad = state.buttons;
-            let (live_l, live_r) = live_sticks(&state);
+            let mut pad = if render_only { ButtonState::NONE } else { state.buttons };
+            let (live_l, live_r) = if render_only {
+                ((0, 0), (0, 0))
+            } else {
+                live_sticks(&state)
+            };
             let mut lstick = live_l;
             let mut rstick = live_r;
             let mut rec_state: Option<demo::FrameState> = None;
@@ -3286,8 +3365,12 @@ pub fn main() {
             let mouse_look = {
                 let direct = !demo_run::recording() && !demo_run::playing();
                 psx_io::ui::set_mouse_look_direct(direct);
-                let d = psx_io::ui::take_mouse_look();
-                if direct { d } else { (0, 0) }
+                if render_only {
+                    (0, 0)
+                } else {
+                    let d = psx_io::ui::take_mouse_look();
+                    if direct { d } else { (0, 0) }
+                }
             };
             if save::busy() {
                 save_step(&mut pad, previous);
@@ -3314,7 +3397,9 @@ pub fn main() {
                 unsafe { OPT_MSG = "GAME DISC REMOVED" };
             }
             let go = menu == 0 && pad.pressed_since(previous, button::SELECT);
-            regions::step(&mut player, go, day, &mut fb, &font);
+            if !render_only {
+                regions::step(&mut player, go, day, &mut fb, &font);
+            }
             if menus::quit_ready() {
                 break;
             }
@@ -3677,7 +3762,7 @@ pub fn main() {
                     inv::furnace_input(chest_idx, pad, previous);
                     player.selected = held_item();
                 }
-            } else {
+            } else if !render_only {
                 // Hotbar select: L1/R1 step the 9 real slots (Bedrock's shoulder
                 // scroll), wrapping, empty slots included -- an empty slot is an
                 // empty hand, as in the original. TRIANGLE's inventory panel jumps
@@ -3768,7 +3853,7 @@ pub fn main() {
                     continue;
                 }
             }
-            if !paused && menu != MENU_DEAD {
+            if !render_only && !paused && menu != MENU_DEAD {
                 // In a GUI the pad drives the GUI, not the player.
                 let (spad, sprev, sl, sr) = if menu == 0 && !sleep::active() {
                     (world_pad, previous, lstick, rstick)
@@ -3855,24 +3940,26 @@ pub fn main() {
             // The world's own timers run on the same sim ticks, in any menu but
             // the pause menu (furnaces smelt while you browse); mining, fishing
             // and the day below take sim_n as well.
-            if world_tick(
-                &mut player,
-                &mut portal_dwell,
-                if paused { 0 } else { sim_n },
-            ) {
-                portal_travel(&mut player, day, &mut fb, &font);
-            }
-            sleep::tick(sim_n);
-            if sleep::take_skip() {
-                // In the dark, the night is over: Java resets the weather cycle
-                // when a night is slept through in rain (ServerLevel.resetWeatherCycle),
-                // and only the world clock skips (`frame` keeps counting the
-                // frames that actually happened).
-                if weather::raining() {
-                    weather::sleep_clear();
+            if !render_only {
+                if world_tick(
+                    &mut player,
+                    &mut portal_dwell,
+                    if paused { 0 } else { sim_n },
+                ) {
+                    portal_travel(&mut player, day, &mut fb, &font);
                 }
-                if !mode::time_locked() {
-                    day += DAY_LEN - day % DAY_LEN;
+                sleep::tick(sim_n);
+                if sleep::take_skip() {
+                    // In the dark, the night is over: Java resets the weather cycle
+                    // when a night is slept through in rain (ServerLevel.resetWeatherCycle),
+                    // and only the world clock skips (`frame` keeps counting the
+                    // frames that actually happened).
+                    if weather::raining() {
+                        weather::sleep_clear();
+                    }
+                    if !mode::time_locked() {
+                        day += DAY_LEN - day % DAY_LEN;
+                    }
                 }
             }
             if record_this_frame && demo_run::recording() {
@@ -3883,6 +3970,20 @@ pub fn main() {
                 player.yaw = VISTA_YAW; // FIXED yaw: A/B captures must not drift with fps
                 player.pitch = (-140i32 & 0x0FFF) as i16; // eye-level, slight down: the real gameplay view
             }
+            #[cfg(not(target_arch = "mips"))]
+            let cam = if frame_unlocked {
+                let live = snap_camera(&camera_from_player(player));
+                if sim_n > 0 || cam_cur.is_none() {
+                    cam_prev = cam_cur;
+                    cam_cur = Some(live);
+                }
+                let a = cam_prev.unwrap_or(live);
+                let b = cam_cur.unwrap_or(live);
+                interp_camera(&a, &b, psx_io::ui::frame_alpha())
+            } else {
+                camera_from_player(player)
+            };
+            #[cfg(target_arch = "mips")]
             let cam = camera_from_player(player);
             // Java's crosshair: the block ray out to 4.5 blocks, then any mob
             // whose box the ray enters first, out to the 3-block entity reach.
@@ -3924,11 +4025,10 @@ pub fn main() {
                     && bed_time(day);
             }
 
-            let mut mine_den: u32 = 0;
             if menu != 0 {
                 bow::reset();
             }
-            if menu == 0 && !sleep::active() {
+            if !render_only && menu == 0 && !sleep::active() {
                 // "Use" is ONE button, L2, as on Bedrock: a mob in front takes it
                 // first (bone tames a wolf, wheat trades with a villager), then the
                 // block under the crosshair (chest, furnace, bed, enchant table,
@@ -4760,7 +4860,9 @@ pub fn main() {
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
-            plant_adaptive_update(unsafe { PLANT_CROSS_N });
+            if !render_only {
+                plant_adaptive_update(unsafe { PLANT_CROSS_N });
+            }
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
             unsafe { FullStack::run(|| render_mobs(&cam)) };
@@ -4775,7 +4877,7 @@ pub fn main() {
             // (and recording-pause frames do not stream at all), so chunk
             // residency advances identically on both passes regardless of frame
             // pacing. Live gameplay keeps the clock-aware throttling.
-            if !(demo_run::recording() && rec_paused) {
+            if !render_only && !(demo_run::recording() && rec_paused) {
                 advance_streaming(!demo_run::input_semantic());
             }
             telemetry::stage_end(ST_MESH);
@@ -4809,7 +4911,9 @@ pub fn main() {
             // cost, so a 320x240 blend is about 77K GPU cycles against ~940K of
             // headroom -- the one place left to buy feel without spending CPU.
             screen_tint(&player);
-            tut_tick(&player);
+            if !render_only {
+                tut_tick(&player);
+            }
             let hud_tool_now = hud_tool(&player, aimed_block);
             unsafe { FullStack::run(|| draw_all_hud(&font, player, menu, hud_tool_now)) };
             if SHOW_FPS && !cheat::hud_hidden() {
@@ -4829,12 +4933,16 @@ pub fn main() {
             ui_submit_tail();
             telemetry::stage_end(ST_R_TAIL);
             #[cfg(not(target_arch = "mips"))]
-            agent_publish_frame(&player, frame, day, menu, menu_sel);
+            if !render_only {
+                agent_publish_frame(&player, frame, day, menu, menu_sel);
+            }
             frame_present(&mut fb);
-            previous = pad;
+            if !render_only {
+                previous = pad;
+            }
             // Recording-pause frames neither advance the frame clock nor enter
             // the input stream; playback always advances one recorded frame.
-            if !(demo_run::recording() && !record_this_frame) {
+            if !render_only && !(demo_run::recording() && !record_this_frame) {
                 frame = frame.wrapping_add(1);
             } else if demo_run::recording() && menu == 0 {
                 previous = demo_run::prev_buttons();
@@ -5029,6 +5137,8 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     let mut settings = false; // the settings card is up (menus.rs holds its cursors)
     let mut t: u32 = 0;
     loop {
+        #[cfg(not(target_arch = "mips"))]
+        sync_screen_mode();
         sfx::tick();
         music::tick();
         if music::pick_due() {
@@ -5559,7 +5669,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
 /// The screen shown while SAVE SETTINGS formats a blank card in one blocking
 /// call. Immediate-mode, like `present_loading`: no display list is in flight.
 fn present_formatting(fb: &mut screen::Screen, font: &FontAtlas) {
-    gpu::draw_rect_flat(0, 0, 320, 240, 14, 14, 22);
+    gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 14, 14, 22);
     let head = "FORMATTING THE CARD";
     text_now(
         font,
@@ -6594,7 +6704,7 @@ fn reset_chunk_select(
         let white = (0xF0, 0xF0, 0xF0);
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 0x18, 0x14, 0x10);
         if confirm {
             let chosen = if mask != 0 { mask } else { 1u32 << sel };
             let mut count = 0u32;
@@ -7602,6 +7712,48 @@ fn camera_from_player(p: Player) -> Camera {
     }
 }
 
+#[cfg(not(target_arch = "mips"))]
+#[derive(Copy, Clone)]
+struct CamSnap {
+    x: i32,
+    y: i32,
+    z: i32,
+    sy: i32,
+    cy: i32,
+    sp: i32,
+    cp: i32,
+    roll: i32,
+}
+
+#[cfg(not(target_arch = "mips"))]
+fn snap_camera(c: &Camera) -> CamSnap {
+    CamSnap {
+        x: c.x,
+        y: c.y,
+        z: c.z,
+        sy: c.sy,
+        cy: c.cy,
+        sp: c.sp,
+        cp: c.cp,
+        roll: c.roll,
+    }
+}
+
+#[cfg(not(target_arch = "mips"))]
+fn interp_camera(a: &CamSnap, b: &CamSnap, alpha: i32) -> Camera {
+    let lerp = |p: i32, q: i32| -> i32 { p + (((q - p) * alpha) >> 8) };
+    Camera {
+        x: lerp(a.x, b.x),
+        y: lerp(a.y, b.y),
+        z: lerp(a.z, b.z),
+        sy: lerp(a.sy, b.sy),
+        cy: lerp(a.cy, b.cy),
+        sp: lerp(a.sp, b.sp),
+        cp: lerp(a.cp, b.cp),
+        roll: lerp(a.roll, b.roll),
+    }
+}
+
 /// The held item's swing animation, in sim ticks (0.27 s).
 const SWING_TICKS: u32 = ms(267) as u32;
 /// A dig sound and arm swing every 0.23 s while mining.
@@ -7675,6 +7827,21 @@ fn agent_publish_frame(player: &Player, frame: u32, day: u32, menu: u8, menu_sel
     s.opt_page = op;
     s.opt_cursor = oc;
     psx_io::agent::publish(&s);
+}
+
+#[cfg(not(target_arch = "mips"))]
+static mut RENDER_ONLY_FRAME: bool = false;
+
+/// True on host high-FPS interpolation frames that render between simulation
+/// ticks (false on PS1 and on normal simulation frames).
+#[inline]
+pub(crate) fn render_only_frame() -> bool {
+    #[cfg(not(target_arch = "mips"))]
+    unsafe {
+        RENDER_ONLY_FRAME
+    }
+    #[cfg(target_arch = "mips")]
+    false
 }
 
 /// PC-only direct mouse look: apply the frame's uncapped mouse delta once,
@@ -8536,7 +8703,7 @@ fn emit_box_masked(
             return;
         }
         let zs = c.z + r;
-        if (c.y.abs() - r) * PROJ_H > zs * 200 || (c.x.abs() - r) * PROJ_H > zs * 160 {
+        if (c.y.abs() - r) * PROJ_H > zs * 200 || (c.x.abs() - r) * PROJ_H > zs * proj_cx() as i32 {
             return;
         }
     }
@@ -10044,7 +10211,7 @@ fn cell_in_view(cam: &Camera, wx: i32, wy: i32, wz: i32) -> bool {
     let zs = c.z + BLOCK;
     zs >= 0
         && (c.y.abs() - BLOCK) * PROJ_H <= zs * 200
-        && (c.x.abs() - BLOCK) * PROJ_H <= zs * 160
+        && (c.x.abs() - BLOCK) * PROJ_H <= zs * proj_cx() as i32
 }
 
 /// Shaped blocks this close (in all three axes) get the quad budget first.
@@ -10144,7 +10311,7 @@ fn render_plants(cam: &Camera, tick: u32) {
                 return;
             }
             let zs = c.z + r;
-            if (c.y.abs() - r) * PROJ_H > zs * 200 || (c.x.abs() - r) * PROJ_H > zs * 160 {
+            if (c.y.abs() - r) * PROJ_H > zs * 200 || (c.x.abs() - r) * PROJ_H > zs * proj_cx() as i32 {
                 return;
             }
         }
@@ -10589,7 +10756,7 @@ fn push_world_quad(
 /// True when all four corners are past the same screen edge.
 #[inline]
 fn off_screen(q: &[Proj; 4]) -> bool {
-    let (w, h) = (SCREEN_W as i16, SCREEN_H as i16);
+    let (w, h) = (screen_w(), SCREEN_H as i16);
     (q[0].x < 0 && q[1].x < 0 && q[2].x < 0 && q[3].x < 0)
         || (q[0].x >= w && q[1].x >= w && q[2].x >= w && q[3].x >= w)
         || (q[0].y < 0 && q[1].y < 0 && q[2].y < 0 && q[3].y < 0)
@@ -11410,8 +11577,8 @@ fn clip_distance_c<const P: usize>(p: &ClipVert) -> i32 {
     match P {
         0 => p.z - NEAR_Z,
         1 => FAR_Z - p.z,
-        2 => PROJ_H * p.x + CX as i32 * p.z,
-        3 => (SCREEN_W as i32 - CX as i32) * p.z - PROJ_H * p.x,
+        2 => PROJ_H * p.x + proj_cx() as i32 * p.z,
+        3 => (screen_w() as i32 - proj_cx() as i32) * p.z - PROJ_H * p.x,
         4 => PROJ_H * p.y + CY as i32 * p.z,
         _ => (SCREEN_H as i32 - CY as i32) * p.z - PROJ_H * p.y,
     }
@@ -11507,8 +11674,8 @@ fn clip_distance(p: &ClipVert, plane: usize) -> i32 {
         // Screen x = CX + H*x/z, screen y = CY + H*y/z. Clipping in camera
         // space before the divide keeps every emitted coordinate inside the
         // GPU's signed 11-bit rails without distorting an endpoint.
-        2 => PROJ_H * p.x + CX as i32 * p.z,
-        3 => (SCREEN_W as i32 - CX as i32) * p.z - PROJ_H * p.x,
+        2 => PROJ_H * p.x + proj_cx() as i32 * p.z,
+        3 => (screen_w() as i32 - proj_cx() as i32) * p.z - PROJ_H * p.x,
         4 => PROJ_H * p.y + CY as i32 * p.z,
         _ => (SCREEN_H as i32 - CY as i32) * p.z - PROJ_H * p.y,
     }
@@ -11563,7 +11730,7 @@ fn clip_project(p: &ClipVert) -> Proj {
     // SAFETY: clipping keeps NEAR_Z <= z <= FAR_Z and RECIP_LEN = FAR_Z + 1.
     let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize) };
     Proj {
-        x: (CX as i32 + ((p.x * r) >> 16)).clamp(0, SCREEN_W as i32) as i16,
+        x: (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16,
         y: (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16,
         z: p.z,
     }
@@ -11623,8 +11790,8 @@ fn clip_code(x: i32, y: i32, z: i32) -> u32 {
     let py = PROJ_H * y;
     ((z - NEAR_Z >= 0) as u32)
         | (((FAR_Z - z >= 0) as u32) << 1)
-        | (((px + CX as i32 * z >= 0) as u32) << 2)
-        | ((((SCREEN_W as i32 - CX as i32) * z - px >= 0) as u32) << 3)
+        | (((px + proj_cx() as i32 * z >= 0) as u32) << 2)
+        | ((((screen_w() as i32 - proj_cx() as i32) * z - px >= 0) as u32) << 3)
         | (((py + CY as i32 * z >= 0) as u32) << 4)
         | ((((SCREEN_H as i32 - CY as i32) * z - py >= 0) as u32) << 5)
 }
@@ -12564,7 +12731,7 @@ fn emit_face(
     let (pre_min_x, pre_max_x) = (min(min(x0, x1), min(x2, x3)), max(max(x0, x1), max(x2, x3)));
     let (pre_min_y, pre_max_y) = (min(min(y0, y1), min(y2, y3)), max(max(y0, y1), max(y2, y3)));
     if pre_max_x < -seal::GROW
-        || pre_min_x >= SCREEN_W as i32 + seal::GROW
+        || pre_min_x >= screen_w() as i32 + seal::GROW
         || pre_max_y < -seal::GROW
         || pre_min_y >= SCREEN_H as i32 + seal::GROW
     {
@@ -12755,7 +12922,7 @@ fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4
         let zc = if z > FAR_Z { FAR_Z } else { z };
         let r = unsafe { RECIP[zc as usize] };
         out[i] = Proj {
-            x: (CX as i32 + ((x * r) >> 16)).clamp(-1023, 1023) as i16,
+            x: (proj_cx() as i32 + ((x * r) >> 16)).clamp(-1023, 1023) as i16,
             y: (CY as i32 - ((y * r) >> 16)).clamp(-511, 511) as i16,
             z: zc,
         };
@@ -12813,7 +12980,7 @@ fn gte_load_camera(cam: &Camera) {
     }
     scene::load_rotation(&m);
     scene::load_translation(Vec3I32::new(0, 0, 0));
-    scene::set_screen_offset((CX as i32) << 16, (CY as i32) << 16);
+    scene::set_screen_offset((proj_cx() as i32) << 16, (CY as i32) << 16);
     scene::set_projection_plane(PROJ_H as u16);
 }
 
@@ -13013,7 +13180,7 @@ fn project_world(cam: &Camera, p: (i32, i32, i32)) -> Option<Proj> {
     // 1/z from the table -> two multiplies + shifts instead of two divides.
     let r = unsafe { RECIP[zc as usize] };
     Some(Proj {
-        x: (CX as i32 + ((xr * r) >> 16)).clamp(-1023, 1023) as i16,
+        x: (proj_cx() as i32 + ((xr * r) >> 16)).clamp(-1023, 1023) as i16,
         y: (CY as i32 - ((yr * r) >> 16)).clamp(-511, 511) as i16,
         z: zc,
     })
@@ -13034,9 +13201,10 @@ fn project_dir(cam: &Camera, dx: i32, dy: i32, dz: i32) -> Option<(i16, i16, i32
     if z2 <= 0 {
         return None; // behind the eye
     }
-    let sx = CX as i32 + x1 * PROJ_H / z2;
+    let sx = proj_cx() as i32 + x1 * PROJ_H / z2;
     let sy = CY as i32 - y2 * PROJ_H / z2;
-    if !(-90..=410).contains(&sx) || !(-90..=330).contains(&sy) {
+    let xmax = screen_w() as i32 + 90;
+    if sx < -90 || sx > xmax || !(-90..=330).contains(&sy) {
         return None;
     }
     Some((sx as i16, sy as i16, z2))
@@ -13218,6 +13386,16 @@ fn sky_dir(az: u16, el: u16) -> (i32, i32, i32) {
 /// screen is 320 wide with the projection plane at PROJ_H, so the edge of the
 /// screen is atan(160/PROJ_H) off-axis -- about 42 degrees.
 const SKY_HALF_FOV: i32 = 478;
+
+#[inline]
+fn sky_half_fov() -> i32 {
+    // atan(proj_cx / PROJ_H) in Q12 units: 478 at 320x240, 571 at 426x240.
+    if screen_w() > SCREEN_W as i16 {
+        571
+    } else {
+        SKY_HALF_FOV
+    }
+}
 /// Columns and rows in the sky mesh. 4x3 quads replaces the old 2 triangles at
 /// the same total fill, and buys per-azimuth colour, which is what makes a
 /// sunset a BAND IN THE SUN'S DIRECTION rather than a global orange wash.
@@ -13275,7 +13453,7 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
     let mut col: [(u8, u8, u8); SKY_COLS + 1] = [horizon; SKY_COLS + 1];
     let mut i = 0usize;
     while i <= SKY_COLS {
-        let off = (i as i32 - SKY_COLS as i32 / 2) * 2 * SKY_HALF_FOV / SKY_COLS as i32;
+        let off = (i as i32 - SKY_COLS as i32 / 2) * 2 * sky_half_fov() / SKY_COLS as i32;
         // cos(yaw + off), Q12: how much this column looks along +Z.
         let cs = sincos::cos_q12((off & 0x0FFF) as u16);
         let sn = sincos::sin_q12((off & 0x0FFF) as u16);
@@ -13362,8 +13540,8 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
         }
         let mut c = 0usize;
         while c < SKY_COLS {
-            let x0 = (c as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
-            let x1 = ((c + 1) as i32 * SCREEN_W as i32 / SKY_COLS as i32) as i16;
+            let x0 = (c as i32 * screen_w() as i32 / SKY_COLS as i32) as i16;
+            let x1 = ((c + 1) as i32 * screen_w() as i32 / SKY_COLS as i32) as i16;
             let top = sky_at(y0 as i32, col[c]);
             let topr = sky_at(y0 as i32, col[c + 1]);
             let bot = sky_at(y1 as i32, col[c]);
@@ -14252,7 +14430,7 @@ fn draw_menu(font: &FontAtlas, menu: u8, sel: usize, chest_idx: usize, player: P
 /// one control that leaves it.
 fn draw_death(font: &FontAtlas) {
     dim_screen();
-    let (w, h) = (SCREEN_W as i16, SCREEN_H as i16);
+    let (w, h) = (screen_w(), SCREEN_H as i16);
     ui_tri_blend([(0, 0), (w, 0), (0, h)], 96, 8, 8);
     ui_tri_blend([(w, 0), (0, h), (w, h)], 96, 8, 8);
     draw_centered(font, 96, "YOU DIED", (0xFF, 0x58, 0x48));
@@ -14606,12 +14784,13 @@ impl UiMouse {
     pub(crate) fn logical(self) -> Option<(i16, i16)> {
         let (mx, my) = self.pos?;
         let s = unsafe { UI_SCALE_Q8 } as i32;
-        let inv = |v: i16, center: i16| -> i16 {
+        let inv = |v: i16, center: i16, logical_center: i16| -> i16 {
             let d = (i32::from(v) - i32::from(center)) * 256;
             let r = if d >= 0 { (d + s / 2) / s } else { (d - s / 2) / s };
-            (i32::from(center) + r).clamp(-2048, 4095) as i16
+            (i32::from(logical_center) + r).clamp(-2048, 4095) as i16
         };
-        Some((inv(mx, 160), inv(my, 120)))
+        let off = ui_offset_x();
+        Some((inv(mx, 160 + off, 160), inv(my, 120, 120)))
     }
 }
 
@@ -14623,14 +14802,23 @@ fn apply_ui_safe(level: u8) {
 
 #[inline]
 pub(crate) fn ui_map_x(x: i16) -> i16 {
+    let off = ui_offset_x() as i32;
     let s = unsafe { UI_SCALE_Q8 } as i32;
-    (160 + (((x as i32 - 160) * s + 128) >> 8)) as i16
+    if s == 256 {
+        (x as i32 + off) as i16
+    } else {
+        (160 + off + (((x as i32 - 160) * s + 128) >> 8)) as i16
+    }
 }
 
 #[inline]
 pub(crate) fn ui_map_y(y: i16) -> i16 {
     let s = unsafe { UI_SCALE_Q8 } as i32;
-    (120 + (((y as i32 - 120) * s + 128) >> 8)) as i16
+    if s == 256 {
+        y
+    } else {
+        (120 + (((y as i32 - 120) * s + 128) >> 8)) as i16
+    }
 }
 
 /// Immediate-mode rectangle with the UI safe-area transform (main-menu and
@@ -14639,7 +14827,7 @@ pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     if w <= 0 || h <= 0 {
         return;
     }
-    if unsafe { UI_SCALE_Q8 } == 256 {
+    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
         gpu::draw_rect_flat(x, y, w as u16, h as u16, r, g, b);
         return;
     }
@@ -14655,7 +14843,7 @@ pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
 pub(crate) fn text_now(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
     let s = unsafe { UI_SCALE_Q8 };
     if s == 256 {
-        font.draw_text(x, y, text, tint);
+        font.draw_text(x.wrapping_add(ui_offset_x()), y, text, tint);
     } else {
         font.draw_text_scaled_q8(ui_map_x(x), ui_map_y(y), text, s, s, tint);
     }
@@ -14669,7 +14857,7 @@ pub(crate) fn ui_line_raw(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u
 }
 
 fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
-    if unsafe { UI_SCALE_Q8 } == 256 {
+    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
         ui_line_raw(x0, y0, x1, y1, r, g, b);
         return;
     }
@@ -14690,7 +14878,7 @@ fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
 /// from draw-mode state, so the packet leads with the material's E1 + E2 --
 /// exactly what `gpu::draw_sprite_material` writes immediately.
 fn ui_sprite(x: i16, y: i16, w: u16, h: u16, uv: (u8, u8), mat: TextureMaterial) {
-    let (x, y, w, h) = if unsafe { UI_SCALE_Q8 } == 256 {
+    let (x, y, w, h) = if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
         (x, y, w, h)
     } else {
         let x0 = ui_map_x(x);
@@ -14732,7 +14920,7 @@ fn ui_quad_textured(v: [(i16, i16); 4], uvs: [(u8, u8); 4], mat: TextureMaterial
 /// The SDK owns atlas padding, packed origins and glyph advances. This sink
 /// only copies its packets into the deferred UI arena.
 fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
-    if unsafe { UI_SCALE_Q8 } == 256 {
+    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
         let _ = font.emit_text_packets(x, y, text, tint, ui_packet);
         return;
     }
@@ -14755,12 +14943,13 @@ fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
 /// A full-screen clear/fill that ignores the UI safe-area scale: backgrounds
 /// cover the whole framebuffer, never just the HUD's scaled centre.
 fn screen_fill(r: u8, g: u8, b: u8) {
+    let w = screen_w();
     ui_quad_flat(
         [
             (0, 0),
-            (SCREEN_W as i16, 0),
+            (w, 0),
             (0, SCREEN_H as i16),
-            (SCREEN_W as i16, SCREEN_H as i16),
+            (w, SCREEN_H as i16),
         ],
         r,
         g,
@@ -14775,7 +14964,7 @@ fn rect(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     if w <= 0 || h <= 0 {
         return;
     }
-    if unsafe { UI_SCALE_Q8 } == 256 {
+    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
         ui_quad_flat([(x, y), (x + w, y), (x, y + h), (x + w, y + h)], r, g, b);
         return;
     }
@@ -14835,7 +15024,7 @@ fn sleep_fade() {
 }
 
 fn dim_screen() {
-    let (w, h) = (SCREEN_W as i16, SCREEN_H as i16);
+    let (w, h) = (screen_w(), SCREEN_H as i16);
     ui_tri_blend([(0, 0), (w, 0), (0, h)], 0, 0, 0);
     ui_tri_blend([(w, 0), (0, h), (w, h)], 0, 0, 0);
 }
@@ -14983,10 +15172,10 @@ fn draw_rain(tick: u32, cam: &Camera, rain: i32) {
         } else {
             (7i16, 17u32, (120, 140, 180))
         };
-        let x = (h % 320) as i16;
+        let x = (h % screen_w() as u32) as i16;
         // Streaks fall `speed` pixels per 30th of a second (two sim ticks).
         let y = ((h >> 8).wrapping_add(tick.wrapping_mul(speed) >> 1) % 248) as i16 - 8;
-        ui_line(x, y, x + lean as i16, y + len, c.0, c.1, c.2);
+        ui_line_raw(x, y, x + lean as i16, y + len, c.0, c.1, c.2);
         i += 1;
     }
 }
@@ -15011,12 +15200,12 @@ fn draw_snow(tick: u32, cam: &Camera, rain: i32) {
         let y = ((h >> 8).wrapping_add(tick.wrapping_mul(speed) >> 2) % 248) as i32 - 8;
         let phase = ((tick.wrapping_mul(9) + (h >> 3)) & 0x0FFF) as u16;
         let sway = (sincos::sin_q12(phase) * 3) >> 12;
-        let x = ((h % 320) as i32 + sway + lean * y / 240) as i16;
+        let x = ((h % screen_w() as u32) as i32 + sway + lean * y / 240) as i16;
         let y = y as i16;
         if near {
-            ui_line(x, y, x + 1, y + 1, c.0, c.1, c.2);
+            ui_line_raw(x, y, x + 1, y + 1, c.0, c.1, c.2);
         } else {
-            ui_line(x, y, x, y, c.0, c.1, c.2);
+            ui_line_raw(x, y, x, y, c.0, c.1, c.2);
         }
         i += 1;
     }
@@ -15061,7 +15250,7 @@ fn screen_tint(player: &Player) {
         None
     };
     if let Some(c) = tint {
-        let (w, h) = (SCREEN_W as i16, SCREEN_H as i16);
+        let (w, h) = (screen_w(), SCREEN_H as i16);
         ui_tri_blend([(0, 0), (w, 0), (0, h)], c.0, c.1, c.2);
         ui_tri_blend([(w, 0), (0, h), (w, h)], c.0, c.1, c.2);
     }
@@ -15392,7 +15581,9 @@ fn draw_hud(font: &FontAtlas, player: Player) {
     // looked like the game.
     unsafe {
         if DEATH_TOAST_T > 0 {
-            DEATH_TOAST_T -= 1;
+            if !render_only_frame() {
+                DEATH_TOAST_T -= 1;
+            }
             if HAS_DEATH {
                 let mut buf = [0u8; 40];
                 let n = death_line(&mut buf, b"LAST DEATH ");
@@ -15408,7 +15599,9 @@ fn draw_hud(font: &FontAtlas, player: Player) {
             }
         }
         if EQUIP_T > 0 {
-            EQUIP_T -= 1;
+            if !render_only_frame() {
+                EQUIP_T -= 1;
+            }
             let w = EQUIP_MSG.len() as i16 * 8;
             let x = (SCREEN_W as i16 - w) / 2;
             let lit = if EQUIP_T >= 30 {
@@ -15434,7 +15627,9 @@ fn draw_hud(font: &FontAtlas, player: Player) {
             };
         }
         if HUD_NAME_T > 0 {
-            HUD_NAME_T -= 1;
+            if !render_only_frame() {
+                HUD_NAME_T -= 1;
+            }
             let name = block_name(player.selected);
             // Fade out over the last stretch rather than blinking off.
             let lit = if HUD_NAME_T >= HUD_NAME_FADE {

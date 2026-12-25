@@ -107,28 +107,6 @@ struct Dirty {
     h: i16,
 }
 
-/// The block, its shadow and its bob.
-const BLOCK_RECT: Dirty = Dirty {
-    x: 112,
-    y: 32,
-    w: 96,
-    h: 96,
-};
-/// The message area and the bar. Two 160-wide pieces keep the dirt quad's
-/// texture coordinates inside a byte and their corners on tile lines.
-const LOWER_LEFT: Dirty = Dirty {
-    x: 0,
-    y: 128,
-    w: 160,
-    h: 64,
-};
-const LOWER_RIGHT: Dirty = Dirty {
-    x: 160,
-    y: 128,
-    w: 160,
-    h: 64,
-};
-
 /// Dirt over `r`: one textured quad whose texture window wraps the 16x16 tile,
 /// so the repeat costs no more than a single tile would. One texel is one
 /// pixel, so the two triangles of a quad cannot disagree on a texel.
@@ -162,30 +140,49 @@ fn draw_backdrop(bt: &BlockTex) {
     let full = unsafe { FULL_PAINTS > 0 };
     if full {
         unsafe { FULL_PAINTS -= 1 };
-        // Two halves: a quad's texture coordinates are bytes, and 160 is a
-        // whole number of tiles.
-        dirt(
-            mat,
-            &Dirty {
-                x: 0,
-                y: 0,
-                w: 160,
-                h: 240,
-            },
-        );
-        dirt(
-            mat,
-            &Dirty {
-                x: 160,
-                y: 0,
-                w: 160,
-                h: 240,
-            },
-        );
+        // 160-wide pieces keep a quad's texture coordinates inside a byte.
+        // On PC widescreen the physical framebuffer is 426 wide; cover it all.
+        let sw = crate::screen_w();
+        let mut x = 0i16;
+        while x < sw {
+            let w = (sw - x).min(160);
+            dirt(
+                mat,
+                &Dirty {
+                    x,
+                    y: 0,
+                    w,
+                    h: 240,
+                },
+            );
+            x += w;
+        }
     } else {
-        dirt(mat, &BLOCK_RECT);
-        dirt(mat, &LOWER_LEFT);
-        dirt(mat, &LOWER_RIGHT);
+        let sw = crate::screen_w();
+        let cx = sw / 2;
+        dirt(
+            mat,
+            &Dirty {
+                x: cx - 48,
+                y: 32,
+                w: 96,
+                h: 96,
+            },
+        );
+        let mut x = 0i16;
+        while x < sw {
+            let w = (sw - x).min(160);
+            dirt(
+                mat,
+                &Dirty {
+                    x,
+                    y: 128,
+                    w,
+                    h: 64,
+                },
+            );
+            x += w;
+        }
     }
 }
 
@@ -480,7 +477,7 @@ pub fn fade_packet(now: u32) -> Option<FadePacket> {
             // GP0 62h: semi-transparent flat rectangle, grey `step`.
             colour: packet::FLAT_RECT | packet::SEMI_TRANSPARENT | step * 0x0001_0101,
             origin: 0,
-            size: (240 << 16) | 320,
+            size: (240 << 16) | crate::screen_w() as u32,
         })
     }
 }

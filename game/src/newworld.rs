@@ -97,7 +97,7 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<u8> {
         let grey = (0x90, 0x90, 0x98);
         let amber = (0xFF, 0xD0, 0x60);
         let fits = NEED <= room(&space);
-        gpu::draw_rect_flat(0, 0, 320, 240, 0x18, 0x14, 0x10);
+        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         text(font, 12, "NEW WORLD", white);
         text(font, 36, "<             >", grey);
         text(font, 36, name, white);
