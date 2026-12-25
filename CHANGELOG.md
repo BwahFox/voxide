@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 | 2026-12-25
+
+- Demo playback now runs on a VBlank-paced tick clock so a take recorded at 60 Hz keeps its real duration on a console/host that renders slower than the recording: when recorded ticks are behind elapsed VBlanks the frame skips rendering while still stepping its input, simulation, actions and deterministic streaming budget, and frames with recorded `sim_n > 1` hold the displayed picture until due. Recorded START presses that close crafting/inventory/container menus are replayed while the pause tree stays blocked from gameplay.
+- Starting a recording or playback no longer registers the confirm button still held from the start prompt as a jump: the first frame's held buttons baseline the edge detector and the held-jump delay is reset for both passes.
+- Fixed the diagnostic receipts/gate disc link: gate builds now use `GATE_PGO_VARIANT=hot=250` (less inlining than shipping's `hot=500`) so the extra receipts code fits in RAM again; shipping keeps `hot=500+order`, passes the cache/inline gates and leaves 2,728 B free RAM.
+- Version bumped to 1.1.2 (`VERSION`, crate manifest/lock, release docs). The native PC port is included in the 1.1.2 release alongside the PS1 disc.
+
 ## 1.1.1 | 2026-12-25
 
 - Shaped-block rendering no longer starves the per-frame 256-quad plant/shape pool: shaped blocks and wire now pass a whole-cell frustum test before projecting, nearby shapes (within 6 blocks on every axis) draw first, and world quads wholly past a screen edge no longer take a packet. This fixes flickering/missing stairs, doors, beds and fences in dense builds (817 shaped blocks: 9.8 -> 15.6 fps in the headless PSoXide replay) without changing the pool budget.
