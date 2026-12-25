@@ -13407,10 +13407,14 @@ const SKY_HALF_FOV: i32 = 478;
 
 #[inline]
 fn sky_half_fov() -> i32 {
-    // atan(proj_cx / PROJ_H) in Q12 units: 478 at 320x240, 571 at 426x240.
-    if screen_w() > SCREEN_W as i16 {
-        571
-    } else {
+    // atan(proj_cx / PROJ_H) in Q12 units: 478 at 320x240, 571 at 426x240,
+    // and the exact wider half-angle for arbitrary PC window aspects.
+    #[cfg(not(target_arch = "mips"))]
+    {
+        sincos::atan2_q12_fine(proj_cx() as i32, PROJ_H) as i32
+    }
+    #[cfg(target_arch = "mips")]
+    {
         SKY_HALF_FOV
     }
 }
