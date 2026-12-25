@@ -26,7 +26,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 0.9.0 (demo system, entity sync, raw-axis v1 convert, attract no-repeat, snow spread, menu latch, plant caps, colored wool, drop push, virtual creative fix, PCSLOGO2001 intro, frozen UI layout revisions) | 13,992 B |
 | 0.9.1 (calibrated DualShock demo-cancel deadzone, compact boot intro helpers) | 14,376 B |
 | 1.0.0 (v25 slot inventory, boats/rails + vehicle icons, world copy, textured/spinning drops, refreshed demos, cold-helper size pass) | 17,416 B (7,336 B boot-overlay headroom; diagnostic receipts disc also links) |
-| 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,128 B (5,048 B boot-overlay headroom; diagnostic receipts disc also links) |
+| 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,464 B (5,384 B boot-overlay headroom; diagnostic receipts disc also links) |
 
 The 2026-12-21 trim keeps the same gameplay limits: the shared face arena 1280 -> 1248
 in 0.5.2 and -> 1224 in 0.6.0 (still fits a ring of survey-maximum chunks plus the

@@ -1063,10 +1063,22 @@ pub(crate) fn demo_snapshot_scratch() -> &'static mut [u8] {
     }
 }
 
+/// Zero the whole card job in place. Assigning `JOB = CardJob::new()` made
+/// LLVM build the ~45 KB value on the 32 KB PS1 stack first (crashing after
+/// cancelling the record-demo prompt); write the all-zero idle job directly.
+#[inline(never)]
+#[optimize(size)]
+fn clear_job() {
+    unsafe {
+        let p = core::ptr::addr_of_mut!(JOB) as *mut u8;
+        core::ptr::write_bytes(p, 0, core::mem::size_of::<CardJob<JOB_FRAMES>>());
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn reset_demo_scratch() {
-    unsafe { JOB = CardJob::new() };
+    clear_job();
 }
 
 #[inline(never)]
@@ -1163,7 +1175,7 @@ pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
         WRONG_CARD = false;
         WRITING = false;
         FORMAT_OK = false;
-        JOB = CardJob::new();
+        clear_job();
         JOB.begin();
     }
     true

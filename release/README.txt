@@ -19,10 +19,13 @@ New in v1.1.0 (sloped rails and VOXS v26):
   rider, and drop back as items when their supporting rail pops.
 - On-screen keyboard shortcuts: L3 toggles Shift, R3 switches symbols,
   Square backspaces, Triangle inserts a space and Start confirms the field.
+- Fixed freeze after backing out of RECORD DEMO without recording (the
+  card-job scratch reset overflowed the PS1 stack); cancelling returns to the
+  pause menu and the world resumes normally.
 - VOXS v26: same layout as v25 with the new rail palette states (ids 233..238;
   all old ids unchanged). Reads v25 and v24 saves; v23 and older convert via
   docs/SAVE-CONVERSION.md. Host save tools accept v26.
-- PS1 shipping link leaves 15,128 B free RAM and 5,048 B boot-overlay
+- PS1 shipping link leaves 15,464 B free RAM and 5,384 B boot-overlay
   headroom; PGO layout refreshed.
 
 Includes the v1.0.0 release (1.0 / 0.10 slot inventory):
