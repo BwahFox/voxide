@@ -83,8 +83,8 @@ Implementation notes (0.9.0):
   that timer for its remaining duration, and raising the volume while it is
   pending starts a real title piece. World volume-0 scheduling still uses the
   normal game delay immediately.
-- The release build uses `opt-level = 2`; the shipping PGO link has 18,744 B
-  free RAM and 8,664 B boot-overlay headroom in 1.0.0 (see `LIMITS.md`).
+- The release build uses `opt-level = 2`; the shipping PGO link has 18,216 B
+  free RAM and 8,136 B boot-overlay headroom in 1.0.0 (see `LIMITS.md`).
 - Entity replay: mobs, arrows, item drops, particles, primed TNT, lightning,
   fire and crops/saplings are deterministic from the clean snapshot start.
   `reset_runtime_state` (main.rs) plus the module resets give recording start

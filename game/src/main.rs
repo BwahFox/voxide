@@ -4664,7 +4664,7 @@ fn main() {
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
-            plant_adaptive_update(unsafe { PLANT_N });
+            plant_adaptive_update(unsafe { PLANT_CROSS_N });
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
             unsafe { FullStack::run(|| render_mobs(&cam)) };
@@ -9766,18 +9766,22 @@ const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and d
 /// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
 /// 192 for cross plants.
 const SHAPE_RESERVE: usize = 64;
-/// Adaptive cross-sprite distance: when the shared quad pool gets near the
-/// cross-plant budget, shrink the far plant radius quickly; only grow it back
-/// after staying well under the budget for a while, so distance changes do not
-/// flicker while walking through a dense field. The scale is a Q8 factor of
-/// the linear far radius (256 = full PLANT_SPRITE_FAR).
+/// Cross-sprite plants get their own 192-quad budget; the other 64 stay
+/// available for shaped blocks and drops even when they were emitted first.
+const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
+/// Adaptive cross-sprite distance: when the cross-plant quads get near their
+/// budget (shaped blocks and drops do not count), shrink the far plant radius
+/// quickly; only grow it back after staying well under the budget for a while,
+/// so distance changes do not flicker while walking through a dense field. The
+/// scale is a Q8 factor of the linear far radius (256 = full PLANT_SPRITE_FAR).
 const PLANT_SCALE_MAX: u16 = 256;
 const PLANT_SCALE_MIN: u16 = 64;
-const PLANT_HIGH_WATER: usize = 168; // 87.5% of the 192 cross-plant budget
-const PLANT_LOW_WATER: usize = 80; // ~42% -- a wide hysteresis band
+const PLANT_HIGH_WATER: usize = 188; // ~98% of the 192 cross-plant budget
+const PLANT_LOW_WATER: usize = 120; // ~62% -- a wide hysteresis band
 const PLANT_RELAX_FRAMES: u16 = 60; // grow one step only after ~2 s below low
 static mut PLANT_SCALE: u16 = PLANT_SCALE_MAX;
 static mut PLANT_RELAX: u16 = 0;
+static mut PLANT_CROSS_N: usize = 0;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
 static mut PLANT_N: usize = 0;
@@ -9795,12 +9799,12 @@ fn plant_adaptive_update(used: usize) {
     unsafe {
         if used >= PLANT_HIGH_WATER {
             PLANT_RELAX = 0;
-            let next = (PLANT_SCALE as i32 * 3 / 4).max(PLANT_SCALE_MIN as i32);
+            let next = (PLANT_SCALE as i32 * 7 / 8).max(PLANT_SCALE_MIN as i32);
             PLANT_SCALE = next as u16;
         } else if used < PLANT_LOW_WATER {
             if PLANT_SCALE < PLANT_SCALE_MAX {
                 if PLANT_RELAX >= PLANT_RELAX_FRAMES {
-                    PLANT_SCALE = (PLANT_SCALE + 64).min(PLANT_SCALE_MAX);
+                    PLANT_SCALE = (PLANT_SCALE + 16).min(PLANT_SCALE_MAX);
                     PLANT_RELAX = 0;
                 } else {
                     PLANT_RELAX += 1;
@@ -9819,6 +9823,7 @@ fn plant_adaptive_reset() {
     unsafe {
         PLANT_SCALE = PLANT_SCALE_MAX;
         PLANT_RELAX = 0;
+        PLANT_CROSS_N = 0;
         world::PLANT_SPRITE_FAR_LIMIT = PLANT_SPRITE_FAR;
     }
 }
@@ -9852,6 +9857,7 @@ fn render_plants(cam: &Camera, tick: u32) {
     render_drops(cam, tick);
     let bt = unsafe { BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
+    let mut cross_n = 0usize;
     world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
         let cdx = wx + BLOCK / 2 - cam.x;
         let cdz = wz + BLOCK / 2 - cam.z;
@@ -9893,7 +9899,7 @@ fn render_plants(cam: &Camera, tick: u32) {
         // shaving the already-tiny distant half of each cross.
         let near_enough = plant_d2 < PLANT_SINGLE_D2;
         let ncross = if near_enough { 2 } else { 1 };
-        if unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS - SHAPE_RESERVE {
+        if cross_n + 2 > CROSS_PLANT_QUADS || unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS {
             return;
         }
         // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
@@ -9962,10 +9968,12 @@ fn render_plants(cam: &Camera, tick: u32) {
                     );
                     PLANT_N = n + 1;
                 }
+                cross_n += 1;
             }
             c += 1;
         }
     });
+    unsafe { PLANT_CROSS_N = cross_n };
 }
 
 /// Where the sheet's two faces sit across the frame's cell, in world units.
