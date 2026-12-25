@@ -97,13 +97,21 @@ pub fn input(pad: ButtonState, previous: ButtonState) -> bool {
         return true;
     }
     let page = unsafe { PAGE };
+    #[cfg(not(target_arch = "mips"))]
+    let ui = crate::ui_mouse();
+    #[cfg(not(target_arch = "mips"))]
+    let wheel_next = ui.wheel < 0;
+    #[cfg(not(target_arch = "mips"))]
+    let wheel_prev = ui.wheel > 0;
+    #[cfg(target_arch = "mips")]
+    let (wheel_next, wheel_prev) = (false, false);
     if pressed(button::CROSS) && page + 1 == PAGES {
         return true;
     }
-    if pressed(button::CROSS) || pressed(button::RIGHT) || pressed(button::R1) {
+    if pressed(button::CROSS) || pressed(button::RIGHT) || pressed(button::R1) || wheel_next {
         unsafe { PAGE = (page + 1) % PAGES };
         sfx::blip();
-    } else if pressed(button::LEFT) || pressed(button::L1) {
+    } else if pressed(button::LEFT) || pressed(button::L1) || wheel_prev {
         unsafe { PAGE = (page + PAGES - 1) % PAGES };
         sfx::blip();
     }

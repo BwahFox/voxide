@@ -3047,6 +3047,10 @@ pub fn main() {
         // reads as a fresh press and drops you into the world with the options menu
         // already open.
         let mut previous = poll_pad().buttons;
+        #[cfg(not(target_arch = "mips"))]
+        {
+            let _ = psx_io::ui::take_mouse_look();
+        }
         // Real pad edge state for demo playback cancel (kept separate from the
         // recorded pad fed to gameplay).
         let mut real_prev = previous;
@@ -3152,6 +3156,15 @@ pub fn main() {
 
         // PLAY GAME or the world list may still be held after the title exits.
         let mut menu_held = menu_tree::latch_buttons(previous);
+        #[cfg(not(target_arch = "mips"))]
+        {
+            let mut id = 0u16;
+            while id < 128 {
+                psx_io::agent::set_item_name(id as u8, block_name(id as u8));
+                id += 1;
+            }
+            psx_io::agent::set_ready();
+        }
         loop {
             // Stop any SFX voice whose sample has ended. Ahead of everything that
             // might start one, so a sound keyed this frame is not cut by the
@@ -3269,6 +3282,13 @@ pub fn main() {
                 rstick = rv;
                 rec_state = Some(st);
             }
+            #[cfg(not(target_arch = "mips"))]
+            let mouse_look = {
+                let direct = !demo_run::recording() && !demo_run::playing();
+                psx_io::ui::set_mouse_look_direct(direct);
+                let d = psx_io::ui::take_mouse_look();
+                if direct { d } else { (0, 0) }
+            };
             if save::busy() {
                 save_step(&mut pad, previous);
                 if menus::quit_ready() {
@@ -3323,6 +3343,10 @@ pub fn main() {
                 }
             }
 
+            #[cfg(not(target_arch = "mips"))]
+            {
+                ui_poll_mouse(menu != 0);
+            }
             let was_in_menu = menu != 0;
             // Capture menu/modal ownership before a confirmation, menu close or
             // modal button can leak into the world on the same or next poll.
@@ -3372,6 +3396,13 @@ pub fn main() {
             }
 
             if menu != 0 {
+                #[cfg(not(target_arch = "mips"))]
+                {
+                    let ui = ui_mouse();
+                    if ui.right && matches!(menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS | 1) {
+                        pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
+                    }
+                }
                 let n = match menu {
                     1 => 0,        // the crafting strip navigates itself (craft.rs)
                     2 => 0,        // the container panes navigate themselves (inv.rs)
@@ -3569,6 +3600,14 @@ pub fn main() {
                         }
                     }
                 } else if menu == MENU_CHEAT {
+                    #[cfg(not(target_arch = "mips"))]
+                    {
+                        let (ns, click) = cheat::mouse_hover(menu_sel);
+                        menu_sel = ns;
+                        if click {
+                            pad = ButtonState::from_bits(pad.bits() | button::CROSS);
+                        }
+                    }
                     match cheat::input(pad, previous, menu_sel, &mut player) {
                         cheat::Act::None => {}
                         cheat::Act::Time(t) => {
@@ -3740,6 +3779,10 @@ pub fn main() {
                 // (== capped fps delta) so pace is fps-independent. Edge actions inside
                 // update_player (jump, fly toggle) fire only on the first sub-tick (prev_i).
                 telemetry::stage_begin(ST_SIM);
+                #[cfg(not(target_arch = "mips"))]
+                if menu == 0 && !sleep::active() {
+                    apply_mouse_look(&mut player, mouse_look.0, mouse_look.1);
+                }
                 let mut st = 0;
                 while st < sim_n {
                     let prev_i = if st == 0 { sprev } else { spad };
@@ -4785,6 +4828,8 @@ pub fn main() {
             // reaches last, so they paint over the world.
             ui_submit_tail();
             telemetry::stage_end(ST_R_TAIL);
+            #[cfg(not(target_arch = "mips"))]
+            agent_publish_frame(&player, frame, day, menu, menu_sel);
             frame_present(&mut fb);
             previous = pad;
             // Recording-pause frames neither advance the frame clock nor enter
@@ -7570,6 +7615,90 @@ const HURT_FLASH_TICKS: u8 = ms(133) as u8;
 /// Invulnerability after a mob, arrow or blast hit: 10 game ticks, 0.5 s
 /// (minecraft.wiki/w/Damage#Invulnerability timer).
 const PLAYER_HURT_CD: i32 = units::java_ticks(10);
+
+#[cfg(not(target_arch = "mips"))]
+fn agent_publish_frame(player: &Player, frame: u32, day: u32, menu: u8, menu_sel: usize) {
+    let mut s = voxide_agent::Snapshot::new();
+    s.frame = frame;
+    s.in_world = true;
+    s.menu = menu;
+    s.menu_sel = menu_sel as u32;
+    s.px = player.x;
+    s.py = player.y;
+    s.pz = player.z;
+    s.bx = world_to_block_x(player.x);
+    s.by = world_to_block_y(player.y);
+    s.bz = world_to_block_z(player.z);
+    s.yaw = player.yaw;
+    s.pitch = player.pitch;
+    s.health = player.health;
+    s.food = player.food;
+    s.air = player.air;
+    let mut flags = 0u32;
+    if player.on_ground { flags |= 1; }
+    if player.fly { flags |= 2; }
+    if player.sneaking { flags |= 4; }
+    if player.sprinting { flags |= 8; }
+    if mode::creative() { flags |= 16; }
+    if mode::peaceful() { flags |= 32; }
+    s.flags = flags;
+    s.selected = player.selected;
+    s.xp = player.xp;
+    s.day = day;
+    s.dimension = world::dimension();
+    unsafe {
+        let n = inventory::INV_SLOTS.min(voxide_agent::INV_SLOTS);
+        let mut i = 0;
+        while i < n {
+            let it = STOCK.slots[i];
+            s.slots[i] = voxide_agent::Item {
+                item: it.item,
+                count: it.count,
+                durability: it.durability,
+            };
+            i += 1;
+        }
+        let (page, cx, cy, carry) = inv::agent_ui_state();
+        s.page = page;
+        s.cur_x = cx;
+        s.cur_y = cy;
+        s.carry = voxide_agent::Item {
+            item: carry.item,
+            count: carry.count,
+            durability: carry.durability,
+        };
+    }
+    let (col, tier) = craft::agent_state();
+    s.craft_col = col;
+    s.craft_tier = tier;
+    let (op, oc) = menus::agent_state();
+    s.opt_page = op;
+    s.opt_cursor = oc;
+    psx_io::agent::publish(&s);
+}
+
+/// PC-only direct mouse look: apply the frame's uncapped mouse delta once,
+/// bypassing the right stick's maximum turn rate so fast flicks work. Demo
+/// recording/playback keeps the PS1 stick path so takes remain reproducible.
+#[cfg(not(target_arch = "mips"))]
+fn apply_mouse_look(player: &mut Player, yaw_q8: i32, pitch_q8: i32) {
+    if yaw_q8 == 0 && pitch_q8 == 0 {
+        return;
+    }
+    let lp = unsafe { SET_LOOK_PCT };
+    let lpy = unsafe { SET_LOOK_PCT_Y };
+    let yaw_q8 = yaw_q8 * lp / 100;
+    let mut pitch_q8 = pitch_q8 * lpy / 100;
+    if unsafe { SET_INVERT_Y } {
+        pitch_q8 = -pitch_q8;
+    }
+    let yq = yaw_q8 + player.yaw_frac;
+    player.yaw_frac = yq & 255;
+    player.yaw = ((player.yaw as i32 + (yq >> 8)) & 0x0FFF) as u16;
+    let pq = pitch_q8 + player.pitch_frac;
+    player.pitch_frac = pq & 255;
+    player.pitch = (player.pitch as i32 + (pq >> 8)).clamp(-1024, 1024) as i16;
+}
 
 /// inline(never) across the gameplay loop's big callees is load-bearing, not
 /// taste: the loop is one enormous function and MIPS conditional branches only
@@ -14429,6 +14558,62 @@ fn ui_quad_add_depth(v: [(i16, i16); 4], c: (u8, u8, u8), slot: usize) {
 /// shrink the HUD and menus toward the centre for televisions that overscan.
 static mut UI_SCALE_Q8: u16 = 230;
 const UI_SAFE_SCALES: [u16; 4] = [256, 230, 205, 192];
+
+// -- PC-only mouse cursor navigation for menus/inventory --------------------
+#[cfg(not(target_arch = "mips"))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct UiMouse {
+    /// Position in raw 320x240 screen pixels.
+    pub pos: Option<(i16, i16)>,
+    pub moved: bool,
+    pub left: bool,
+    pub right: bool,
+    pub wheel: i32,
+}
+
+#[cfg(not(target_arch = "mips"))]
+static mut UI_MOUSE: UiMouse = UiMouse {
+    pos: None,
+    moved: false,
+    left: false,
+    right: false,
+    wheel: 0,
+};
+
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn ui_poll_mouse(active: bool) {
+    let (pos, moved, left, right, wheel) = psx_io::ui::poll_mouse(active);
+    unsafe {
+        UI_MOUSE = UiMouse {
+            pos,
+            moved,
+            left,
+            right,
+            wheel,
+        };
+    }
+}
+
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn ui_mouse() -> UiMouse {
+    unsafe { UI_MOUSE }
+}
+
+#[cfg(not(target_arch = "mips"))]
+impl UiMouse {
+    /// Mouse position mapped back through the UI safe-area transform, i.e.
+    /// into the same 320x240 logical coordinates the menu layout uses.
+    pub(crate) fn logical(self) -> Option<(i16, i16)> {
+        let (mx, my) = self.pos?;
+        let s = unsafe { UI_SCALE_Q8 } as i32;
+        let inv = |v: i16, center: i16| -> i16 {
+            let d = (i32::from(v) - i32::from(center)) * 256;
+            let r = if d >= 0 { (d + s / 2) / s } else { (d - s / 2) / s };
+            (i32::from(center) + r).clamp(-2048, 4095) as i16
+        };
+        Some((inv(mx, 160), inv(my, 120)))
+    }
+}
 
 fn apply_ui_safe(level: u8) {
     unsafe {
