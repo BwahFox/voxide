@@ -34,7 +34,7 @@ New in v1.1.3 (playtest fixes):
   bow reset, and pause-close Circle/Cross/Square tails now reach world input in
   recording as in playback (only START stays latched so a held close press
   cannot reopen pause). Existing pre-1.1.3 demos can still desync.
-- Shipping PS1 link still leaves 2,728 B free RAM with 840 B boot-overlay
+- Shipping PS1 link leaves 2,760 B free RAM with 872 B boot-overlay
   headroom; version bumped to 1.1.3 (`VERSION`, crate manifest/lock, release
   docs) and PS1/PC stay in sync.
 

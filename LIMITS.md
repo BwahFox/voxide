@@ -29,7 +29,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,464 B (5,384 B boot-overlay headroom; diagnostic receipts disc also links) |
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
-| 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism) | 2,728 B (`psoxide-pgo ram`; 840 B boot-overlay headroom; cache/inline gates pass) |
+| 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
@@ -168,7 +168,7 @@ slot. Total per-world chest capacity rises from 16 x 27 x 64 = 27,648 items to
 (still 27 x 4-byte stack records per chest). The per-chunk block-run arena
 budget was trimmed from 6,144 to 6,016 B (still ~50% over the 4,018 B largest
 measured chunk) to pay for the extra chest registry; the shipping link keeps
-its 2,728 B free RAM and 840 B boot-overlay headroom.
+its 2,760 B free RAM and 872 B boot-overlay headroom.
 
 ## Block states
 
