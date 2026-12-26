@@ -168,6 +168,10 @@ pub struct Config {
     pub load_slot: Option<u8>,
     /// Host startup shortcut: play a CD demo index (0-based) immediately.
     pub demo_cd: Option<usize>,
+    /// Legacy Windows 98 benchmark: measure this many frames after a 60-frame
+    /// warmup, write a performance report and exit. Used by PERF.BAT.
+    pub benchmark_frames: Option<u32>,
+    pub benchmark_report: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -199,6 +203,8 @@ impl Default for Config {
             new_world: None,
             load_slot: None,
             demo_cd: None,
+            benchmark_frames: None,
+            benchmark_report: None,
         }
     }
 }
@@ -809,6 +815,11 @@ struct Host {
     gamepad: PadRaw,
     pad: PadInput,
     present_count: u32,
+    bench_last: Option<Instant>,
+    bench_sum_ms: f64,
+    bench_min_ms: f64,
+    bench_max_ms: f64,
+    bench_count: u32,
     shot_written: bool,
     disc: Disc,
     card: CardState,
@@ -1077,6 +1088,11 @@ pub fn init(mut cfg: Config) {
         gamepad: PadRaw::default(),
         pad: PadInput::default(),
         present_count: 0,
+        bench_last: None,
+        bench_sum_ms: 0.0,
+        bench_min_ms: f64::MAX,
+        bench_max_ms: 0.0,
+        bench_count: 0,
         shot_written: false,
         disc,
         card,
@@ -2335,6 +2351,70 @@ pub fn pad_input() -> PadInput {
     host().pad
 }
 
+/// Measure one rendered+presented benchmark frame. Returns true when the
+/// requested measurement window is complete and the report has been written.
+fn benchmark_tick(hst: &mut Host, w: usize, h: usize) -> bool {
+    const WARMUP: u32 = 60;
+    let Some(target) = hst.cfg.benchmark_frames else {
+        return false;
+    };
+    let now = Instant::now();
+    let frame = hst.present_count;
+    if frame <= WARMUP {
+        if frame == WARMUP {
+            hst.bench_last = Some(now);
+        }
+        return false;
+    }
+    if let Some(prev) = hst.bench_last {
+        let dt = now.duration_since(prev).as_secs_f64() * 1000.0;
+        hst.bench_sum_ms += dt;
+        if dt < hst.bench_min_ms {
+            hst.bench_min_ms = dt;
+        }
+        if dt > hst.bench_max_ms {
+            hst.bench_max_ms = dt;
+        }
+        hst.bench_count = hst.bench_count.saturating_add(1);
+    }
+    hst.bench_last = Some(now);
+    if hst.bench_count >= target {
+        let n = hst.bench_count.max(1);
+        let total = hst.bench_sum_ms;
+        let avg = total / n as f64;
+        let fps = if total > 0.0 { n as f64 * 1000.0 / total } else { 0.0 };
+        let (ww, wh) = hst
+            .sdl
+            .as_ref()
+            .map(|s| s.window_size())
+            .unwrap_or((w as i32, h as i32));
+        let report = format!(
+            "VoXide Deluxe Windows 98 benchmark\nframes={}\nwarmup={}\ntotal_ms={:.2}\navg_ms={:.2}\nfps={:.2}\nmin_ms={:.2}\nmax_ms={:.2}\nframebuffer={}x{}\nwindow={}x{}\nrenderer=ps1-software\n",
+            n,
+            WARMUP,
+            total,
+            avg,
+            fps,
+            hst.bench_min_ms,
+            hst.bench_max_ms,
+            w,
+            h,
+            ww,
+            wh
+        );
+        let path = hst.cfg.benchmark_report.clone().unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("perf.txt")))
+                .unwrap_or_else(|| PathBuf::from("perf.txt"))
+        });
+        let _ = fs::write(&path, report.as_bytes());
+        println!("{}", report);
+        return true;
+    }
+    false
+}
+
 pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
     pump_events();
     let hst = host();
@@ -2358,6 +2438,9 @@ pub fn present_frame(rgba: &[u8], w: usize, h: usize) {
     hst.present_count += 1;
     if hst.sdl.is_some() {
         present_argb_to_sdl(hst, &argb, w, h);
+    }
+    if benchmark_tick(hst, w, h) {
+        cleanup_and_exit(0);
     }
     if let Some(path) = hst.cfg.shot.clone() {
         if !hst.shot_written && hst.present_count >= hst.cfg.frames.max(1) {

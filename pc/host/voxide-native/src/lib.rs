@@ -309,6 +309,28 @@ pub fn run_cli(args: &[String], prog: &str) {
             a if a.starts_with("--agent-listen=") => {
                 cfg.agent_listen = Some(a[15..].to_string());
             }
+            "--benchmark" => {
+                i += 1;
+                let n = args
+                    .get(i)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(600)
+                    .clamp(1, 100_000);
+                cfg.benchmark_frames = Some(n);
+            }
+            a if a.starts_with("--benchmark=") => {
+                let n = a[12..].parse::<u32>().unwrap_or(600).clamp(1, 100_000);
+                cfg.benchmark_frames = Some(n);
+            }
+            "--perf-file" => {
+                i += 1;
+                if i < args.len() {
+                    cfg.benchmark_report = Some(PathBuf::from(&args[i]));
+                }
+            }
+            a if a.starts_with("--perf-file=") => {
+                cfg.benchmark_report = Some(PathBuf::from(&a[12..]));
+            }
             "--exit-after-frames" => cfg.exit_after_frames = true,
             "--play" => {}
             "help" | "--help" | "-h" => {
@@ -355,6 +377,23 @@ pub fn run_cli(args: &[String], prog: &str) {
     if cfg.agent_listen.is_some() && cfg.shot.is_none() {
         cfg.exit_after_frames = false;
         cfg.frames = u32::MAX;
+    }
+    // Legacy Windows 98 benchmark: deterministic seed-42 new world, PS1
+    // software renderer, no 60 Hz pacing, 60-frame warmup then N measured
+    // rendered/GDI-presented frames. Writes PERF.TXT next to the executable
+    // (or --perf-file PATH) and exits.
+    if let Some(n) = cfg.benchmark_frames {
+        cfg.skip_intro = true;
+        cfg.headless = false;
+        cfg.new_world = Some((42, false, false));
+        cfg.render_mode = RenderMode::Ps1;
+        cfg.res_scale = 1;
+        cfg.geometry_correction = false;
+        cfg.texture_filter = false;
+        cfg.widescreen = false;
+        cfg.fps_limit = 0;
+        cfg.exit_after_frames = true;
+        cfg.frames = n.saturating_add(60);
     }
     voxide_host::init(cfg);
     voxide_game::main();
