@@ -3,9 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    // Link the system SDL2 / SDL2_mixer libraries (hand-written FFI in src/sdl.rs).
-    println!("cargo:rustc-link-lib=SDL2");
-    println!("cargo:rustc-link-lib=SDL2_mixer");
+    // Linux/Unix uses SDL2; the legacy Windows 98 build uses the Win32 GDI
+    // backend in voxide-host/src/win98.rs and links only user32/gdi32/kernel32.
+    if env::var("CARGO_FEATURE_LEGACY_WIN98").is_err() {
+        println!("cargo:rustc-link-lib=SDL2");
+        println!("cargo:rustc-link-lib=SDL2_mixer");
+    }
 
     // Generate host-compilable copies of the shared PS1 source files into
     // OUT_DIR. The copies keep the code in lock-step with game/src (read on

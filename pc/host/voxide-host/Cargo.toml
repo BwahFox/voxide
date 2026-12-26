@@ -10,6 +10,10 @@ doctest = false
 name = "voxide_host"
 path = "src/lib.rs"
 
+[features]
+default = []
+legacy-win98 = []
+
 [dependencies]
 voxide-agent = { path = "../voxide-agent" }
 voxide-ps1-gpu = { path = "../voxide-ps1-gpu" }

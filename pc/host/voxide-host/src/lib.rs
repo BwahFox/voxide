@@ -7,7 +7,11 @@
 
 #![allow(static_mut_refs)]
 
+#[cfg(not(feature = "legacy-win98"))]
 #[path = "../../../src/sdl.rs"]
+pub mod sdl;
+#[cfg(feature = "legacy-win98")]
+#[path = "win98.rs"]
 pub mod sdl;
 mod agent;
 mod gl_gpu;
@@ -177,10 +181,10 @@ impl Default for Config {
             assets_dir: None,
             speed: 1.0,
             mouse_sensitivity: 1.0,
-            res_scale: 2,
-            geometry_correction: true,
+            res_scale: if cfg!(feature = "legacy-win98") { 1 } else { 2 },
+            geometry_correction: !cfg!(feature = "legacy-win98"),
             texture_filter: false,
-            render_mode: RenderMode::Pc,
+            render_mode: if cfg!(feature = "legacy-win98") { RenderMode::Ps1 } else { RenderMode::Pc },
             widescreen: false,
             fps_limit: 60,
             mouse_ui: true,
@@ -205,17 +209,29 @@ pub fn default_card_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Ok(x) = std::env::var("XDG_DATA_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("voxide-pc").join("memorycard.mcd");
+    #[cfg(feature = "legacy-win98")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                return dir.join("memorycard.mcd");
+            }
         }
+        PathBuf::from("memorycard.mcd")
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("voxide-pc")
-        .join("memorycard.mcd")
+    #[cfg(not(feature = "legacy-win98"))]
+    {
+        if let Ok(x) = std::env::var("XDG_DATA_HOME") {
+            if !x.is_empty() {
+                return PathBuf::from(x).join("voxide-pc").join("memorycard.mcd");
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("voxide-pc")
+            .join("memorycard.mcd")
+    }
 }
 
 /// Persistent PC-port settings file (F2 menu):
@@ -227,16 +243,28 @@ pub fn settings_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("voxide-pc").join("settings.conf");
+    #[cfg(feature = "legacy-win98")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                return dir.join("settings.conf");
+            }
         }
+        PathBuf::from("settings.conf")
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".config")
-        .join("voxide-pc")
-        .join("settings.conf")
+    #[cfg(not(feature = "legacy-win98"))]
+    {
+        if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+            if !x.is_empty() {
+                return PathBuf::from(x).join("voxide-pc").join("settings.conf");
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home)
+            .join(".config")
+            .join("voxide-pc")
+            .join("settings.conf")
+    }
 }
 
 fn parse_bool_text(v: &str) -> Option<bool> {
@@ -897,7 +925,8 @@ pub fn init(mut cfg: Config) {
         .as_deref()
         .map(parse_tape)
         .unwrap_or_default();
-    let scale = Sdl::scale_value(cfg.scale.unwrap_or(3), 320, 240);
+    let default_scale_pref = if cfg!(feature = "legacy-win98") { 0 } else { 3 };
+    let scale = Sdl::scale_value(cfg.scale.unwrap_or(default_scale_pref), 320, 240);
     let (init_w, init_h, init_scale) = match cfg.window_size {
         Some((w, hh)) if w > 0 && hh > 0 => (w as usize, hh as usize, 1usize),
         _ => (320usize, 240usize, scale),
@@ -2578,6 +2607,9 @@ pub fn disc_path_for_lba(lba: u32) -> Option<PathBuf> {
 pub fn play_sfx_voice(voice: u8, tag: &str, rate: u32, samples: &[i16], volume: i32, loops: bool) {
     let h = host();
     let Some(mixer) = h.mixer.as_mut() else { return };
+    if !mixer.ok {
+        return;
+    }
     let path = if let Some(p) = h.sfx_written.get(tag) {
         p.clone()
     } else {
@@ -2606,6 +2638,9 @@ pub fn stop_sfx_voice(voice: u8) {
 pub fn play_xa_music(path: &Path, channel: u8, looping: bool, volume_pct: i32) -> bool {
     let h = host();
     let Some(mixer) = h.mixer.as_mut() else { return true };
+    if !mixer.ok {
+        return true;
+    }
     let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let key = format!("{name}:{channel}");
     let wav = if let Some(p) = h.xa_cache.get(&key) {

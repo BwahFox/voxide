@@ -84,6 +84,7 @@ pub mod redstone {
 pub mod render;
 pub mod save;
 pub mod sim;
+#[cfg(not(feature = "legacy-win98"))]
 pub mod sdl;
 pub mod shim;
 pub mod signs;
