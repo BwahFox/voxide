@@ -59,3 +59,18 @@ it). `docs/WIN98.md` is also included in the staged Windows 98 folder as
 - Audio is currently silent (`Mixer.ok = false`) to keep the first port free of
   WinMM/SDL audio dependencies; adding waveOut output is the next optional
   step.
+
+## Benchmark mode
+
+For VM performance tuning, run:
+
+```bat
+PERF.BAT
+```
+
+or `VOXIDE.EXE --benchmark 600 --scale 2 --perf-file C:\VOXIDE-PERF.TXT`.
+`--benchmark N` enters a deterministic seed-42 world, renders 60 warmup
+frames plus N measured frames uncapped with the PS1 software renderer and GDI
+presentation, writes `avg_ms`, `fps`, `min_ms`, `max_ms`, framebuffer/window
+sizes to the report, and exits. `PERF.BAT` and `PERF-README.txt` are included
+alongside `VOXIDE.EXE` in the staged Windows 98 folder.
