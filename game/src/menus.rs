@@ -295,7 +295,9 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
         Kind::Tutorial | Kind::Difficulty => dir != 0 || cross,
         _ => false,
     };
-    if crate::demo_run::recording() && locked_change {
+    if crate::demo_run::recording()
+        && (locked_change || kind == Kind::ResetChunk)
+    {
         unsafe { OPT_MSG = "LOCKED WHILE RECORDING" };
         sfx::blip();
         return None;

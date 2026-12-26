@@ -2253,8 +2253,10 @@ fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
 // dividing (R3000 div stalls ~36 cycles; projection is the render hot loop).
 static mut RECIP: [i32; RECIP_LEN] = [0; RECIP_LEN];
 
-// Per-chest storage, keyed by the chest block's world position.
-const MAX_CHESTS: usize = 16;
+// Per-chest storage, keyed by the chest block's world position. 24 chests
+// (up from 16) times 27 double-stack slots (CHEST_STACK = 127) stores about
+// three times the old 16 x 27 x 64 capacity in the same VOXS v26 record shape.
+const MAX_CHESTS: usize = 24;
 static mut CHEST_X: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Y: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Z: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
@@ -2268,7 +2270,9 @@ static mut CHEST_D: [u8; MAX_CHESTS] = [0; MAX_CHESTS];
 
 // Per-furnace state, keyed by the furnace block's world position.
 const MAX_FURNACES: usize = 8;
-const SMELT_TIME: u16 = units::java_ticks(200) as u16; // 10 s an item (minecraft.wiki/w/Smelting)
+// Deliberate VoXide pace: 5 s an item (half Java's 10 s); the old compressed
+// clock value, restored because 10 s felt slow in playtesting.
+const SMELT_TIME: u16 = units::secs(5) as u16;
 /// FURN_FUEL counts half item-smelts: one coal smelts 8 items, a log or a
 /// plank 1.5 (minecraft.wiki/w/Smelting#Fuel).
 const COAL_SMELTS: u16 = 8;
@@ -2280,7 +2284,12 @@ static mut FURN_USED: [bool; MAX_FURNACES] = [false; MAX_FURNACES];
 static mut FURN_D: [u8; MAX_FURNACES] = [0; MAX_FURNACES]; // dimension, as CHEST_D
 static mut FURN_IN: [u8; MAX_FURNACES] = [AIR; MAX_FURNACES]; // input ore (AIR = empty)
 static mut FURN_IN_N: [u16; MAX_FURNACES] = [0; MAX_FURNACES];
-static mut FURN_FUEL: [u16; MAX_FURNACES] = [0; MAX_FURNACES]; // coal units
+static mut FURN_FUEL: [u16; MAX_FURNACES] = [0; MAX_FURNACES]; // half-smelts
+/// The fuel item FURN_FUEL was loaded with (coal, wood or planks), so the
+/// furnace can show it and give the right item back. Older saves' reserved
+/// pad byte is 0 and reads as coal; new saves store it in that pad byte, which
+/// does not change the VOXS v25/v26 layout.
+static mut FURN_FUEL_KIND: [u8; MAX_FURNACES] = [COAL_ORE; MAX_FURNACES];
 static mut FURN_OUT: [u8; MAX_FURNACES] = [AIR; MAX_FURNACES];
 static mut FURN_OUT_N: [u16; MAX_FURNACES] = [0; MAX_FURNACES];
 static mut FURN_PROG: [u16; MAX_FURNACES] = [0; MAX_FURNACES];
@@ -3392,13 +3401,14 @@ pub fn main() {
                 // result so recording and playback see identical input.
                 let l = lstick;
                 let r = rstick;
-                let st = demo::FrameState::from_raw_sticks(
+                let st = demo::FrameState::from_raw_sticks_outer(
                     pad.bits(),
                     l.0,
                     l.1,
                     r.0,
                     r.1,
                     unsafe { SET_MOVE_DZ },
+                    live_move_outer(),
                     unsafe { SET_LOOK_DZ },
                     sim_n,
                 );
@@ -3438,7 +3448,6 @@ pub fn main() {
             {
                 menu = MENU_OPTIONS;
                 menu_sel = 0;
-                player.bob_amp = 0;
                 menus::open_pause();
                 unsafe { OPT_MSG = "GAME DISC REMOVED" };
             }
@@ -3485,6 +3494,16 @@ pub fn main() {
             // Capture menu/modal ownership before a confirmation, menu close or
             // modal button can leak into the world on the same or next poll.
             let world_pad = menu_tree::world_pad(pad, was_in_menu || menu != 0, &mut menu_held);
+            // Recording suspends in the pause pages (those frames are not in
+            // the demo stream), so only START stays latched across the pause
+            // to stop a still-held close press reopening the menu; other menu
+            // buttons must keep the same edge as playback, which skips the
+            // pause frames altogether.
+            if demo_run::recording()
+                && matches!(menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS)
+            {
+                menu_held = ButtonState::from_bits(menu_held.bits() & button::START);
+            }
             // Bedrock PS layout: SQUARE toggles crafting, TRIANGLE the inventory.
             // Each opener only acts from the world or its own menu -- SQUARE means
             // "withdraw" inside the chest/furnace panels. Only the pause menu
@@ -3526,7 +3545,11 @@ pub fn main() {
                     menu = if menu == 0 { MENU_OPTIONS } else { 0 };
                     menu_sel = 0;
                     if menu == MENU_OPTIONS {
-                        player.bob_amp = 0; // level the frozen world behind the pause menu
+                        if !demo_run::recording() {
+                            // Level the frozen view behind the pause menu; a demo
+                            // pauses without replaying that visual state change.
+                            player.bob_amp = 0;
+                        }
                         menus::open_pause();
                     }
                 }
@@ -3818,7 +3841,7 @@ pub fn main() {
                     inv::furnace_input(chest_idx, pad, previous);
                     player.selected = held_item();
                 }
-            } else if !render_only {
+            } else if !render_only && !rec_paused {
                 // Hotbar select: L1/R1 step the 9 real slots (Bedrock's shoulder
                 // scroll), wrapping, empty slots included -- an empty slot is an
                 // empty hand, as in the original. TRIANGLE's inventory panel jumps
@@ -3890,6 +3913,11 @@ pub fn main() {
             // Record only gameplay frames: pause pages stay out of the input
             // stream and freeze the frame clock (sim_n == 0).
             let record_this_frame = demo_run::recording() && !paused && sim_n > 0;
+            // A recording frame that is not part of the take (pause pages, the
+            // unrecorded frame that opens or closes one) must not advance any
+            // simulation/streaming state either: playback skips those frames,
+            // so running one here desyncs the take.
+            let recording_frame = !demo_run::recording() || record_this_frame;
             if record_this_frame {
                 let full = demo_run::input_near_full()
                     || match rec_state {
@@ -3909,7 +3937,7 @@ pub fn main() {
                     continue;
                 }
             }
-            if !render_only && !paused && menu != MENU_DEAD {
+            if !render_only && !paused && menu != MENU_DEAD && recording_frame {
                 // In a GUI the pad drives the GUI, not the player.
                 let (spad, sprev, sl, sr) = if menu == 0 && !sleep::active() {
                     (world_pad, previous, lstick, rstick)
@@ -3996,7 +4024,7 @@ pub fn main() {
             // The world's own timers run on the same sim ticks, in any menu but
             // the pause menu (furnaces smelt while you browse); mining, fishing
             // and the day below take sim_n as well.
-            if !render_only {
+            if !render_only && recording_frame {
                 if world_tick(
                     &mut player,
                     &mut portal_dwell,
@@ -4081,10 +4109,10 @@ pub fn main() {
                     && bed_time(day);
             }
 
-            if menu != 0 {
+            if menu != 0 && !paused {
                 bow::reset();
             }
-            if !render_only && menu == 0 && !sleep::active() {
+            if !render_only && menu == 0 && !sleep::active() && recording_frame {
                 // "Use" is ONE button, L2, as on Bedrock: a mob in front takes it
                 // first (bone tames a wolf, wheat trades with a villager), then the
                 // block under the crosshair (chest, furnace, bed, enchant table,
@@ -4265,7 +4293,6 @@ pub fn main() {
                             if demo_run::recording() && !music::disc_is_game() {
                                 menu = MENU_OPTIONS;
                                 menu_sel = 0;
-                                player.bob_amp = 0;
                                 menus::open_pause();
                                 unsafe { OPT_MSG = "GAME DISC REMOVED" };
                             }
@@ -4949,7 +4976,7 @@ pub fn main() {
             // (and recording-pause frames do not stream at all), so chunk
             // residency advances identically on both passes regardless of frame
             // pacing. Live gameplay keeps the clock-aware throttling.
-            if !render_only && !(demo_run::recording() && rec_paused) {
+            if !render_only && recording_frame {
                 advance_streaming(!demo_run::input_semantic());
             }
             telemetry::stage_end(ST_MESH);
@@ -4983,7 +5010,7 @@ pub fn main() {
             // cost, so a 320x240 blend is about 77K GPU cycles against ~940K of
             // headroom -- the one place left to buy feel without spending CPU.
             screen_tint(&player);
-            if !render_only {
+            if !render_only && recording_frame {
                 tut_tick(&player);
             }
             let hud_tool_now = hud_tool(&player, aimed_block);
@@ -6124,6 +6151,17 @@ static mut PADS: Controllers = Controllers::new();
 /// reads as neutral before the deadzone, without changing old demo playback.
 static mut LIVE_STICK_CENTER: [u8; 4] = [128; 4];
 static mut LIVE_STICK_CENTER_VALID: bool = false;
+/// Movement-stick full-speed radius (centred counts). The old 127-count
+/// endpoint left a full throw short of D-pad speed on worn pads; saturate at
+/// 100 instead so a full push matches D-pad walking/sprinting.
+const MOVE_OUTER: i16 = 100;
+
+/// Outer full-scale radius for the live movement stick, kept above the
+/// configured radial deadzone.
+#[inline]
+fn live_move_outer() -> i16 {
+    unsafe { MOVE_OUTER.max(SET_MOVE_DZ + 1).min(127) }
+}
 
 /// Left/right stick as signed counts from the session's captured rest centre.
 #[inline(never)]
@@ -8093,7 +8131,9 @@ fn update_player(
     let (lx, ly) = if semantic {
         (left.0 as i32, left.1 as i32)
     } else {
-        Deadzone::new(unsafe { SET_MOVE_DZ })
+        let dz = unsafe { SET_MOVE_DZ };
+        Deadzone::new(dz)
+            .with_outer(live_move_outer())
             .scaled(left.0, left.1)
             .map_or((0, 0), |(x, y)| (x as i32, y as i32))
     };
@@ -17146,6 +17186,7 @@ fn furn_register_in(x: i32, y: i32, z: i32, d: u8) {
                 FURN_IN[i] = AIR;
                 FURN_IN_N[i] = 0;
                 FURN_FUEL[i] = 0;
+                FURN_FUEL_KIND[i] = COAL_ORE;
                 FURN_OUT[i] = AIR;
                 FURN_OUT_N[i] = 0;
                 FURN_PROG[i] = 0;
@@ -17164,8 +17205,13 @@ fn furn_remove(x: i32, y: i32, z: i32) {
             if FURN_IN[i] != AIR {
                 inv_give(FURN_IN[i], FURN_IN_N[i]);
             }
-            // Refund only whole unburnt coal (partial fuel is lost, as in Java).
-            inv_give(COAL_ORE, FURN_FUEL[i] / (COAL_SMELTS * FUEL_PER_SMELT));
+            // Return the remaining fuel as its own item; a partial burn rounds
+            // up to one item (less than one item gained, never lost).
+            let kind = FURN_FUEL_KIND[i];
+            let unit = fuel_smelts(kind);
+            if FURN_FUEL[i] > 0 && unit > 0 {
+                inv_give(kind, (FURN_FUEL[i] + unit - 1) / unit);
+            }
             if FURN_OUT[i] != AIR {
                 inv_give(FURN_OUT[i], FURN_OUT_N[i]);
             }
@@ -17180,9 +17226,12 @@ fn furn_deposit(i: usize, item: u8) {
         let have = inv_count(item) > 0 || crate::mode::virtual_creative();
         let f = fuel_smelts(item);
         if f > 0 {
-            if have {
+            if have && (FURN_FUEL[i] == 0 || FURN_FUEL_KIND[i] == item) {
                 if !creative {
                     let _ = inv_take(item);
+                }
+                if FURN_FUEL[i] == 0 {
+                    FURN_FUEL_KIND[i] = item;
                 }
                 FURN_FUEL[i] = FURN_FUEL[i].saturating_add(f); // coal 8 smelts, wood/planks 1.5
             }
