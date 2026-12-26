@@ -50,6 +50,11 @@ if ! LIBSRC=$(find_libdir); then
     exit 1
 fi
 
+# Use the library made by win98-unicows.sh when there is one.
+if [ -z "${VOXIDE_UNICOWS_LIB:-}" ] && [ -f "$ROOT/pc/win98-unicows/unicows.lib" ]; then
+    VOXIDE_UNICOWS_LIB="$ROOT/pc/win98-unicows/unicows.lib"
+fi
+
 LIBS="$ROOT/pc/target/win98-libs"
 mkdir -p "$LIBS"
 for name in kernel32 user32 gdi32 advapi32 winmm ws2_32 msvcrt shell32 ole32 imm32; do
@@ -67,13 +72,16 @@ for name in kernel32 user32 gdi32 advapi32 winmm ws2_32 msvcrt shell32 ole32 imm
         ln -sf "$src" "$LIBS/$name.lib"
     fi
 done
-if [ ! -f "$LIBSRC/unicows.lib" ] && [ ! -f "$LIBSRC/UNICOWS.LIB" ]; then
-    # Windows 98 SE exports the Unicode entry points in kernel32 itself;
-    # rust9x still asks lld for a unicows archive, so provide an empty one
-    # unless a real MSLU import library is supplied.
+if [ -n "${VOXIDE_UNICOWS_LIB:-}" ]; then
+    # An MSLU import library to use instead; ship unicows.dll with the game.
+    cp --remove-destination "$VOXIDE_UNICOWS_LIB" "$LIBS/unicows.lib"
+elif [ ! -f "$LIBSRC/unicows.lib" ] && [ ! -f "$LIBSRC/UNICOWS.LIB" ]; then
+    # Placeholder so the link succeeds. The result does NOT run on Windows 98,
+    # whose Unicode entry points are stubs: see win98-unicows.sh.
+    echo "win98-build: warning: no unicows.lib; this EXE will not run on Windows 98" >&2
     llvm-lib /nologo /llvmlibempty /out:"$LIBS/unicows.lib" >/dev/null 2>&1
 fi
 
-export RUSTFLAGS="-C link-arg=/LIBPATH:$LIBS -C link-arg=/SAFESEH:NO -C link-arg=/NXCOMPAT:NO ${RUSTFLAGS:-}"
+export RUSTFLAGS="-C link-arg=/LIBPATH:$LIBS -C link-arg=/SAFESEH:NO -C link-arg=/NXCOMPAT:NO -C link-arg=/SUBSYSTEM:WINDOWS,4.00 -C link-arg=/ENTRY:mainCRTStartup ${RUSTFLAGS:-}"
 exec cargo +rust9x build --release --target i686-rust9x-windows-msvc \
     --features legacy-win98 --bin voxide-pc "$@"

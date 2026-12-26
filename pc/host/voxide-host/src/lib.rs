@@ -1013,7 +1013,13 @@ pub fn init(mut cfg: Config) {
         }
     }
     let mixer = if cfg.headless { None } else { Some(sdl::Mixer::new()) };
-    let audio_dir = std::env::temp_dir().join(format!("voxide-pc-audio-{}", std::process::id()));
+    // std::env::temp_dir() panics on Windows 98 (GetTempPathW fails, error 87).
+    let temp = if cfg!(feature = "legacy-win98") {
+        PathBuf::from("C:\\WINDOWS\\TEMP")
+    } else {
+        std::env::temp_dir()
+    };
+    let audio_dir = temp.join(format!("voxide-pc-audio-{}", std::process::id()));
     let _ = fs::create_dir_all(&audio_dir);
     let agent = match cfg.agent_listen.as_deref() {
         Some(addr) => match agent::AgentServer::bind(addr) {
