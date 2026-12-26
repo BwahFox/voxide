@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 1.1.2 (2026-12-25).
+can fill up has a stated behaviour when it does. Numbers are as of 1.1.3 (2026-12-25).
 
 ## RAM
 
@@ -29,7 +29,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,464 B (5,384 B boot-overlay headroom; diagnostic receipts disc also links) |
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
-| Unreleased 1.1.2 playtest fixes (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism) | 2,728 B (`psoxide-pgo ram`; 840 B boot-overlay headroom; cache/inline gates pass) |
+| 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism) | 2,728 B (`psoxide-pgo ram`; 840 B boot-overlay headroom; cache/inline gates pass) |
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
@@ -158,7 +158,7 @@ Not stopped by walls: lava, fire and lumistone (their light still goes through b
 own chunk), and the light the mob-spawn rule sees (main.rs `block_light`, taxicab). Leaves, glass and
 water let light through without dimming it (Java dims leaves and water one and two levels more).
 
-## Chests and block storage (unreleased 1.1.2 fixes)
+## Chests and block storage (1.1.3)
 
 A world holds up to 24 chests (was 16), each with its 27 real stack slots; a
 chest slot stores up to 127 stackable items (`CHEST_STACK`, a double stack),
