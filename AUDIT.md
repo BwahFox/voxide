@@ -2,6 +2,31 @@
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki
 
+## 2026-12-25: 1.1.2 playtest fixes (deliberate deviations)
+
+- **Smelting 5 s a item (Java 10 s).** Restored the old pre-clock-pass VoXide
+  compression (half Java's 200 game ticks) after playtesting; `SMELT_TIME` in
+  `game/src/main.rs`.
+- **Furnace fuel display/return.** The fuel slot shows the fuel item and whole
+  smelts left; Cross withdraws remaining fuel (partial rounds up to one item),
+  Square withdraws half or deposits one. Fuel item kind is stored in the
+  furnace record's reserved pad byte (0 in older saves = coal); layout and
+  record size stay VOXS v25/v26.
+- **Chests: 24 chests x 27 slots x 127-item double stacks (~3x old total
+  capacity).** A deliberate VoXide storage rule using the existing v26 stack
+  count byte; taking splits a 64-item hand stack and leaves the rest. Paid for
+  by trimming the block-run arena budget 6,144 -> 6,016 B/chunk (~50% over the
+  largest measured chunk at 4,018 B).
+- **Movement stick outer radius 100 counts.** Full joystick throw saturates at
+  100 centred counts (clamped above the configured deadzone) so it matches
+  D-pad walking/sprinting on worn sticks; recordings encode the same radius.
+- **Demo pause determinism.** Non-recorded pause frames (opening/closing and
+  pause pages) do not run simulation, streaming, world ticks, tutorial/swing or
+  bow reset, and recording locks RESET CHUNK during a take. Before this, the
+  opening pause frame still advanced one streaming slice (and tutorial/visual
+  state), so pausing during a take could desync playback; existing takes made
+  before the fix can still differ.
+
 ## 2026-12-23: snow spreading (0.9.0)
 
 Dirt spreading uses the same 3x3x3 neighbourhood and 5/20 roll as grass. If an

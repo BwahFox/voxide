@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased | 2026-12-25
+
+- Furnace fuel is now a visible, removable stack-like slot: the slot draws the fuel item (coal, wood or planks) with the number of whole smelts left (8 on coal, 7 after one item), Cross on an empty hand takes the remaining fuel back (partial fuel rounds up to one item, half via Square), and Cross/Square with a fuel stack in hand deposit it (no mixing a second fuel kind into a loaded slot). The fuel kind rides in the furnace record's reserved pad byte; older saves (pad 0) read as coal, keeping the VOXS v25/v26 layout and byte compatibility unchanged.
+- Smelting time restored to 5 s an item (half Java's 10 s, the pre-clock-pass VoXide pace) after playtesting found 10 s too slow.
+- Fixed Square placing one item when carrying a stack: it now works on empty chest/furnace/inventory slots too (it used the empty slot's item, max stack 0, instead of the carried item), and the slot prompt switches to `X PLACE [] ONE` while carrying.
+- Chests store more: each of the 27 slots holds a double stack of up to 127 stackable items, and worlds can register up to 24 chests (were 16); taking from a double stack fills the hand with a normal 64 stack and leaves the remainder. That roughly triples total chest capacity using the existing v26 chest records and stack-count byte. The block-run storage budget trims 6,144 -> 6,016 B/chunk (~50% over the largest measured chunk) to pay for the extra registry, leaving the shipping link at 2,728 B free RAM and its previous boot-overlay headroom.
+- Movement joystick saturation now uses an outer radius of 100 centred counts (kept above the configured deadzone), so a full stick throw walks/sprints at D-pad speed instead of stopping short at the old 127-count endpoint; recorded demos encode the same outer radius.
+- Demo recording pause determinism: pause pages and the unrecorded frame that opens/closes them no longer advance streaming, world ticks, tutorial/swing state, actions or the bow reset, so they match playback (which skips those frames). Only START stays latched across the pause to stop a still-held close press reopening the menu; recording also locks RESET CHUNK in the pause menu. Smelting while paused stays frozen as before. Existing demos recorded before this fix may still desync.
+- Version still 1.1.2 (unreleased playtest fixes); PS1 and PC stay in sync (24-chest PC save limit, furnace fuel-kind pad byte, shared chest-stack codecs).
+
 ## 1.1.2 | 2026-12-25
 
 - Demo playback now runs on a VBlank-paced tick clock so a take recorded at 60 Hz keeps its real duration on a console/host that renders slower than the recording: when recorded ticks are behind elapsed VBlanks the frame skips rendering while still stepping its input, simulation, actions and deterministic streaming budget, and frames with recorded `sim_n > 1` hold the displayed picture until due. Recorded START presses that close crafting/inventory/container menus are replayed while the pause tree stays blocked from gameplay.

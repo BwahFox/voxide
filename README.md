@@ -203,6 +203,12 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   furnace output to pack, armor off, grid cell to pack, crafts all on the
   result slot); Circle drops the stack in hand into the world or closes the
   screen when empty. L3 sorts the hotbar by name
+- Chests hold 27 slots of up to 127 items each (double stacks) and up to 24
+  chests can stand in a world. Taking from a double stack fills the hand with
+  a normal 64 stack and leaves the rest in the chest slot. Craft a furnace
+  from 8 cobblestone; its fuel slot shows the fuel item and the number of
+  smelts left (8 on coal, 7 after one item), Cross takes it back, Square takes
+  half, and wood or planks are valid fuel too. Smelting takes 5 s a item.
 - Tools are real inventory items with durability on each stack: crafting a
   replacement keeps the old tool in your pack/hotbar, and the tool you are
   holding decides mining speed/attack damage. The off-hand holds a real stack
@@ -464,6 +470,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**Unreleased (1.1.2 playtest fixes)**: furnace fuel is visible and removable (the fuel slot shows its item and smelts left; Cross takes it back, Square takes half; fuel kind is kept in the existing furnace pad byte, read as coal in older saves), smelting is 5 s an item again, Square places one item into an empty chest/furnace slot and the prompt says `PLACE/ONE`, chests store double stacks (up to 127 items per slot) and up to 24 chests can stand in a world (about 3x the old total chest capacity with the same VOXS v26 record layout), a full movement-stick throw reaches D-pad sprint speed (outer saturation at 100 counts), and demo recording skips all simulation/streaming on pause frames so pausing during a take no longer desyncs playback.
 
 **1.1.2**: demo and PC-port polish. Demo playback now keeps a 60 Hz take's real duration on slower PS1/PC frames using a VBlank-paced clock (skipping intermediate renders while preserving simulation and deterministic streaming), replays recorded START presses that close crafting/inventory/container menus without opening pause, and stops the confirm button still held from the start prompt from being recorded as a jump. The diagnostics/gate disc builds with `hot=250` so its receipts state fits again; the shipping link leaves 2,728 B free RAM. The native PC port adds the PC OpenGL renderer default (window-sized framebuffer, ultrawide FOV, perspective-correct textures, smooth pre-seal float vertices, optional PS1 renderer), F2 settings, title screen and title-menu mouse UI, direct keyboard typing for signs and world name/seed fields (demos keep the pad OSK), fast PS1-compatible memory-card I/O, and the demo playback/START/jump fixes above.
 

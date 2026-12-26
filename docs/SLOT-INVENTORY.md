@@ -25,6 +25,11 @@ Minecraft-style slots. It is the 0.10/1.0 foundation work described in
   world -> place block -> save -> title -> load (edit + inventory restored),
   storage/player page navigation and off-hand placement. Free RAM rose to about
   53 KiB after removing count tables/old readers.
+  1.1.2 playtest follow-up: a world holds 24 chests (were 16) and each chest slot
+  holds a double stack up to 127 stackable items (`CHEST_STACK`); taking splits
+  off a normal 64 stack. Furnace fuel is shown by item and smelts left and can
+  be withdrawn with Cross/Square, with the fuel kind in the record's pad byte
+  (old pad 0 reads as coal).
 - Off-hand behavior: real stack, swap-hands, off-hand torch light, and L2
   fallback placement of an off-hand block/torch while the main hand holds a
   tool or is empty.
