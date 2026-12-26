@@ -348,54 +348,15 @@ impl ItemStack {
 
 /// Add a stack to any fixed slot array (player storage or a chest): merge into
 /// matching stacks first, then fill empty slots in order. Returns leftovers.
-#[cfg_attr(not(test), optimize(size))]
-pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
-    if stack.is_empty() {
-        return ItemStack::EMPTY;
-    }
-    let max = stack.max_stack();
-    let mut i = 0;
-    while i < slots.len() {
-        if slots[i].matches(&stack) && slots[i].count < max {
-            let left = slots[i].add_count(stack.count as u16) as u8;
-            stack.count = left;
-            if stack.count == 0 {
-                return ItemStack::EMPTY;
-            }
-        }
-        i += 1;
-    }
-    i = 0;
-    while i < slots.len() {
-        if slots[i].is_empty() {
-            let room = if stack.count > max { max } else { stack.count };
-            slots[i] = ItemStack {
-                item: stack.item,
-                count: room,
-                durability: stack.durability,
-            };
-            stack.count -= room;
-            if stack.count == 0 {
-                return ItemStack::EMPTY;
-            }
-        }
-        i += 1;
-    }
-    stack
-}
-
-/// Move a stack into chest slots, topping up matching double stacks to
-/// [`CHEST_STACK`] before using empty slots. Unlike [`add_stack_to_slots`],
-/// which caps stackable items at the normal 64 player stack, this uses the
-/// chest's 127-item capacity for matching slots.
+/// Chest slots accept double stacks up to [`CHEST_STACK`] for stackable items.
 #[inline(never)]
 #[cfg_attr(not(test), optimize(size))]
-pub fn add_stack_to_chest_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
+fn add_stack_to_slots_cap(slots: &mut [ItemStack], mut stack: ItemStack, chest: bool) -> ItemStack {
     if stack.is_empty() {
         return ItemStack::EMPTY;
     }
     let max = stack.max_stack();
-    let cap = if max > 1 { CHEST_STACK } else { max };
+    let cap = if chest && max > 1 { CHEST_STACK } else { max };
     let mut i = 0;
     while i < slots.len() {
         if slots[i].matches(&stack) && slots[i].count < cap {
@@ -426,6 +387,20 @@ pub fn add_stack_to_chest_slots(slots: &mut [ItemStack], mut stack: ItemStack) -
         i += 1;
     }
     stack
+}
+
+#[inline(never)]
+#[cfg_attr(not(test), optimize(size))]
+pub fn add_stack_to_slots(slots: &mut [ItemStack], stack: ItemStack) -> ItemStack {
+    add_stack_to_slots_cap(slots, stack, false)
+}
+
+/// Move a stack into chest slots, topping up matching double stacks to
+/// [`CHEST_STACK`] before using empty slots.
+#[inline(never)]
+#[cfg_attr(not(test), optimize(size))]
+pub fn add_stack_to_chest_slots(slots: &mut [ItemStack], stack: ItemStack) -> ItemStack {
+    add_stack_to_slots_cap(slots, stack, true)
 }
 
 /// Number of `item` in a slot slice.
