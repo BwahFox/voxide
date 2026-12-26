@@ -1179,42 +1179,30 @@ fn furnace_quick_in(slot_idx: usize) {
         if st.is_empty() {
             return;
         }
-        if crate::smelt_result(st.item) != AIR {
-            let same = FURN_IN[OPEN_IDX] == st.item;
-            let cur = if same {
-                FURN_IN_N[OPEN_IDX]
-            } else if FURN_IN[OPEN_IDX] == AIR {
-                0
-            } else {
-                64
-            };
-            let room = 64u16.saturating_sub(cur);
-            if room > 0 {
-                let add = (st.count as u16).min(room) as u8;
-                FURN_IN[OPEN_IDX] = st.item;
-                FURN_IN_N[OPEN_IDX] = cur + add as u16;
-                let left = st.count - add;
-                if left == 0 {
-                    STOCK.slots[slot_idx] = ItemStack::EMPTY;
-                } else {
-                    STOCK.slots[slot_idx].count = left;
-                }
-                crate::mark_world_dirty();
-                sfx::blip();
-                return;
+        let can_in = crate::smelt_result(st.item) != AIR
+            && (FURN_IN[OPEN_IDX] == AIR
+                || (FURN_IN[OPEN_IDX] == st.item && FURN_IN_N[OPEN_IDX] < 64));
+        if can_in {
+            STOCK.slots[slot_idx] = ItemStack::EMPTY;
+            CARRY = st;
+            CARRY_FROM = Src::Stock(slot_idx);
+            cross_slot(Src::FurnIn);
+            if !CARRY.is_empty() {
+                STOCK.slots[slot_idx] = CARRY;
+                clear_carry();
             }
+            crate::mark_world_dirty();
+            sfx::blip();
+            return;
         }
-        let f = fuel_smelts(st.item);
-        if f > 0 {
-            if FURN_FUEL[OPEN_IDX] == 0 || FURN_FUEL_KIND[OPEN_IDX] == st.item {
-                if FURN_FUEL[OPEN_IDX] == 0 {
-                    FURN_FUEL_KIND[OPEN_IDX] = st.item;
-                }
-                FURN_FUEL[OPEN_IDX] = FURN_FUEL[OPEN_IDX]
-                    .saturating_add(f.saturating_mul(st.count as u16));
-                STOCK.slots[slot_idx] = ItemStack::EMPTY;
-                crate::mark_world_dirty();
-            }
+        if is_fuel(st.item)
+            && (FURN_FUEL[OPEN_IDX] == 0 || FURN_FUEL_KIND[OPEN_IDX] == st.item)
+        {
+            STOCK.slots[slot_idx] = ItemStack::EMPTY;
+            CARRY = st;
+            CARRY_FROM = Src::Stock(slot_idx);
+            deposit_fuel(false);
+            return;
         }
         sfx::blip();
     }
