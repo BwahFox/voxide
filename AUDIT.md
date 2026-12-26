@@ -2,7 +2,7 @@
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki
 
-## 2026-12-25: 1.1.2 playtest fixes (deliberate deviations)
+## 2026-12-25: 1.1.3 playtest fixes (deliberate deviations)
 
 - **Smelting 5 s a item (Java 10 s).** Restored the old pre-clock-pass VoXide
   compression (half Java's 200 game ticks) after playtesting; `SMELT_TIME` in
@@ -24,8 +24,10 @@ VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wik
   pause pages) do not run simulation, streaming, world ticks, tutorial/swing or
   bow reset, and recording locks RESET CHUNK during a take. Before this, the
   opening pause frame still advanced one streaming slice (and tutorial/visual
-  state), so pausing during a take could desync playback; existing takes made
-  before the fix can still differ.
+  state), and the old menu latch hid a still-held pause-close Circle/Cross/Square
+  on recording while playback saw it as a fresh world press (a Circle tail
+  replayed as a sneak toggle in the 1.1.2 playtest demo, shifting the player path
+  onto a lava pocket). Existing takes made before the fix can still differ.
 
 ## 2026-12-23: snow spreading (0.9.0)
 

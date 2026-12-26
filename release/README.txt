@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.1.2
+VoXide Deluxe (PSX)  -  v1.1.3
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -7,13 +7,35 @@ top of the PSoXide SDK.
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
-native PC port is also included in the 1.1.2 release downloads as a separate
+native PC port is also included in the 1.1.3 release downloads as a separate
 Linux x86_64 zip with the map editor and PC README, now at 1:1 parity with the
 PS1 build (PC OpenGL renderer, F2 settings, title mouse UI, keyboard text
 entry, demo fixes and PS1-compatible saves; only the PS1 license screen and
 audio-CD drive are absent).
 
-New in v1.1.2 (demo and PC polish):
+New in v1.1.3 (playtest fixes):
+- Furnace fuel is visible and removable: the fuel slot shows the fuel item
+  (coal, wood or planks) and whole smelts left, Cross takes the remaining fuel
+  back (partial fuel rounds up to one item), Square takes half or deposits one,
+  and the fuel kind is stored in the existing furnace pad byte (older saves
+  read as coal; VOXS v26 layout unchanged).
+- Smelting is 5 s an item again (half Java's 10 s), and Square places one item
+  into an empty chest/furnace slot with the `PLACE/ONE` prompt.
+- Chests hold double stacks of up to 127 items per slot and up to 24 chests can
+  stand in a world (~3x the old total capacity, same v26 record layout); taking
+  fills a normal 64 stack and leaves the remainder.
+- Full movement-stick throw now saturates at 100 centred counts so joystick
+  walking/sprinting matches D-pad speed; recorded demos encode the same radius.
+- Demo recording pause determinism: pause frames and pause open/close frames no
+  longer advance simulation, streaming, world ticks, tutorial/swing, actions or
+  bow reset, and pause-close Circle/Cross/Square tails now reach world input in
+  recording as in playback (only START stays latched so a held close press
+  cannot reopen pause). Existing pre-1.1.3 demos can still desync.
+- Shipping PS1 link still leaves 2,728 B free RAM with 840 B boot-overlay
+  headroom; version bumped to 1.1.3 (`VERSION`, crate manifest/lock, release
+  docs) and PS1/PC stay in sync.
+
+Includes the v1.1.2 release (demo and PC polish):
 - Demo playback keeps a 60 Hz take's real duration on slower PS1/PC frames
   using a VBlank-paced tick clock (skipping intermediate renders while
   preserving simulation and deterministic streaming), replays recorded START
