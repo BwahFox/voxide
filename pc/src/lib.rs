@@ -250,7 +250,7 @@ pub const LAVA_MAX_RUN: u8 = 3;
 
 pub const MAX_HEALTH: i32 = 20;
 pub const MAX_FOOD: i32 = 20;
-pub const MAX_CHESTS: usize = 16;
+pub const MAX_CHESTS: usize = 24;
 pub const MAX_FURNACES: usize = 8;
 pub const TAMED_CAP: usize = 4;
 pub const HOTBAR_VIS: usize = 9;

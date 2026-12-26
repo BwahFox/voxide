@@ -121,6 +121,9 @@ pub struct Furnace {
     pub output: u8,
     pub input_n: u16,
     pub fuel: u16,
+    /// Fuel item id in the reserved pad byte (0/coal/wood/planks; 0 reads as
+    /// coal in the game). Kept so PC saves stay byte-compatible with the PS1.
+    pub fuel_kind: u8,
     pub output_n: u16,
     pub progress: u16,
 }
@@ -135,6 +138,7 @@ impl Furnace {
             output: AIR,
             input_n: 0,
             fuel: 0,
+            fuel_kind: crate::COAL_ORE,
             output_n: 0,
             progress: 0,
         }
@@ -716,7 +720,11 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
         put_i16(&mut buf, off + 2, f.y as i16);
         put_i16(&mut buf, off + 4, f.z as i16);
         buf[off + 6] = f.dim;
-        buf[off + 7] = 0;
+        buf[off + 7] = if f.fuel_kind == crate::WOOD || f.fuel_kind == crate::PLANK {
+            f.fuel_kind
+        } else {
+            crate::COAL_ORE
+        };
         let o = off + CUR.pos;
         buf[o] = f.input;
         buf[o + 1] = f.output;
@@ -950,6 +958,12 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         if !l.half_fuel {
             f.fuel = f.fuel.saturating_mul(2);
         }
+        let fk = buf[off + 7];
+        f.fuel_kind = if fk == crate::WOOD || fk == crate::PLANK {
+            fk
+        } else {
+            crate::COAL_ORE
+        };
         f.output_n = get_u16(buf, o + 6);
         f.progress = get_u16(buf, o + 8);
         off += furn_rec(l);
@@ -1596,6 +1610,7 @@ mod tests {
         f.output = crate::IRON_INGOT;
         f.input_n = 4;
         f.fuel = 10;
+        f.fuel_kind = crate::WOOD;
         f.output_n = 2;
         f.progress = 42;
         ws.furnaces.push(f);
@@ -1738,6 +1753,7 @@ mod tests {
         assert_eq!(d.furnaces[0].output, crate::IRON_INGOT);
         assert_eq!(d.furnaces[0].input_n, 4);
         assert_eq!(d.furnaces[0].fuel, 10);
+        assert_eq!(d.furnaces[0].fuel_kind, crate::WOOD);
         assert_eq!(d.furnaces[0].output_n, 2);
         assert_eq!(d.furnaces[0].progress, 42);
         assert_eq!(d.edits.len(), 4);
