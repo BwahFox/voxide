@@ -1662,11 +1662,12 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
     ui_text(font, GRID_X + 2 * SLOT, TOP_Y - 10, "IN", MC_INK);
     ui_text(font, GRID_X + 4 * SLOT, TOP_Y - 10, "FUEL", MC_INK);
     ui_text(font, GRID_X + 6 * SLOT, TOP_Y - 10, "OUT", MC_INK);
-    // progress bar between input and output
+    // Progress bar between input and output, below the slot row so it never
+    // crosses the fuel slot. Full scale matches the current smelt time.
     let pg = unsafe { FURN_PROG[idx] } as i32;
-    let w = (pg * 36 / 200).clamp(0, 36) as i16;
+    let w = (pg * 48 / SMELT_TIME as i32).clamp(0, 48) as i16;
     if w > 0 {
-        rect(GRID_X + 3 * SLOT + 2, TOP_Y + 6, w, 3, 240, 160, 50);
+        rect(GRID_X + 3 * SLOT + 2, TOP_Y + 21, w, 3, 240, 160, 50);
     }
     slot_prompt(font);
 }
