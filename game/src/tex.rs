@@ -12,15 +12,15 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
 // Eight full rows of 16 (seven until the armour icons, five before the second
-// icon set), plus row 8's three vehicle icons (boats, minecarts, rails). The
-// atlas sits at VRAM (384,0); a 4bpp page is 256x256 texels, so the page could
-// hold SIXTEEN rows (256 tiles). The original 128 tiles fill the main CLUT band
-// at y=256..511 exactly; the three extra icons park their opaque/alpha CLUTs in
-// free columns x=400..447 at rows 256/257, clear of the portal bank strip
-// (row 430) and colored wool (x=640..655, y=256..270). Everything here stays
-// clear of the framebuffers (x<320) and font page (x=320).
+// icon set), plus row 8's four extra tiles (boats, minecarts, rails and the
+// placed furnace face). The atlas sits at VRAM (384,0); a 4bpp page is
+// 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
+// 128 tiles fill the main CLUT band at y=256..511 exactly; the extra tiles park
+// their opaque/alpha CLUTs in free columns x=400..463 at rows 256/257, clear of
+// the portal bank strip (row 430) and colored wool (x=640..655, y=256..270).
+// Everything here stays clear of the framebuffers (x<320) and font page (x=320).
 pub const BASE_TILES: usize = 128;
-pub const TILE_COUNT: usize = 131;
+pub const TILE_COUNT: usize = 132;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -250,6 +250,7 @@ pub const T_SIGN: u8 = 127; // wooden sign board with painted text lines
 pub const T_I_BOAT: u8 = 128; // boat item/hotbar icon
 pub const T_I_MINECART: u8 = 129; // minecart item/hotbar icon
 pub const T_I_RAIL: u8 = 130; // rail block item/hotbar icon
+pub const T_FURNACE: u8 = 131; // placed furnace face, from the hotbar icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -261,7 +262,7 @@ const CLUT_Y: u16 = 256;
 /// at x=639), clear of the portal's bank strip at row 430.
 const WOOL_CLUT_X: u16 = 640;
 const WOOL_CLUT_Y: u16 = 256;
-/// Opaque/alpha CLUT slots for the three extra icons, in the free columns
+/// Opaque/alpha CLUT slots for the four extra tiles, in the free columns
 /// right of the main 16-halfword CLUT column at y=256..257.
 const EXTRA_CLUT_X: u16 = 400;
 const EXTRA_CLUT_Y: u16 = CLUT_Y;
@@ -901,7 +902,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1291,7 +1292,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2148,6 +2149,7 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
             Some(ICONS[(T_I_BOW - T_I_COAL + 1 + tile - T_I_BUCKET) as usize])
         }
         T_I_BOAT..=T_I_RAIL => Some(EXTRA_ICONS[(tile - T_I_BOAT) as usize]),
+        T_FURNACE => Some(&I_FURNACE),
         _ => None,
     }
 }
@@ -3789,9 +3791,9 @@ pub fn upload() -> BlockTex {
     }
 
     // One CLUT per tile: the original 128 stack normal rows at CLUT_Y.. and
-    // STP (blend) variants at CLUT_Y + BASE_TILES.. . The three extra vehicle
-    // icons use free columns beside the CLUT band; colored wool keeps its rows
-    // right of the page. Each CLUT is 16 texels wide (32 bytes).
+    // STP (blend) variants at CLUT_Y + BASE_TILES.. . The extra tiles use free
+    // columns beside the CLUT band; colored wool keeps its rows right of the
+    // page. Each CLUT is 16 texels wide (32 bytes).
     let mut bt = BlockTex::EMPTY;
     bt.tpage = tpage.uv_word(0);
     let mut t = 0;

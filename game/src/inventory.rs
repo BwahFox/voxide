@@ -384,6 +384,49 @@ pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> Item
     stack
 }
 
+/// Move a stack into chest slots, topping up matching double stacks to
+/// [`CHEST_STACK`] before using empty slots. Unlike [`add_stack_to_slots`],
+/// which caps stackable items at the normal 64 player stack, this uses the
+/// chest's 127-item capacity for matching slots.
+#[cfg_attr(not(test), optimize(size))]
+pub fn add_stack_to_chest_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
+    if stack.is_empty() {
+        return ItemStack::EMPTY;
+    }
+    let max = stack.max_stack();
+    let cap = if max > 1 { CHEST_STACK } else { max };
+    let mut i = 0;
+    while i < slots.len() {
+        if slots[i].matches(&stack) && slots[i].count < cap {
+            let room = cap.saturating_sub(slots[i].count) as u16;
+            let take = (stack.count as u16).min(room) as u8;
+            slots[i].count += take;
+            stack.count -= take;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < slots.len() {
+        if slots[i].is_empty() {
+            let room = if stack.count > cap { cap } else { stack.count };
+            slots[i] = ItemStack {
+                item: stack.item,
+                count: room,
+                durability: stack.durability,
+            };
+            stack.count -= room;
+            if stack.count == 0 {
+                return ItemStack::EMPTY;
+            }
+        }
+        i += 1;
+    }
+    stack
+}
+
 /// Number of `item` in a slot slice.
 #[cfg_attr(not(test), optimize(size))]
 pub fn count_item_in_slots(slots: &[ItemStack], item: u8) -> u16 {
@@ -1201,6 +1244,28 @@ mod tests {
             ItemStack::from_chest_bytes([16, 255, 0, 0]).count,
             CHEST_STACK
         );
+    }
+
+    #[test]
+    fn chest_quick_move_tops_up_double_stacks() {
+        let mut chest = [ItemStack::EMPTY; CHEST_SLOTS];
+        chest[0] = ItemStack::new(16, 63);
+        assert!(add_stack_to_chest_slots(&mut chest, ItemStack::new(16, 64)).is_empty());
+        assert_eq!(chest[0].count, CHEST_STACK);
+        assert!(chest[1].is_empty());
+
+        // Full chest slot: the remainder spills to the next free slot or stays
+        // in the source stack when every chest slot is full.
+        chest[0] = ItemStack { item: 16, count: 100, durability: 0 };
+        let left = add_stack_to_chest_slots(&mut chest[..1], ItemStack::new(16, 64));
+        assert_eq!(chest[0].count, CHEST_STACK);
+        assert_eq!(left.count, 37);
+
+        // A 64-item chest stack accepts another 63 to reach 127.
+        chest[0] = ItemStack::new(16, 64);
+        let left = add_stack_to_chest_slots(&mut chest[..1], ItemStack::new(16, 64));
+        assert_eq!(chest[0].count, CHEST_STACK);
+        assert_eq!(left.count, 1);
     }
 
     #[test]

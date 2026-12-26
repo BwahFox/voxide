@@ -1057,10 +1057,10 @@ pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Pla
                     let left = STOCK.add_stack(st);
                     if left.is_empty() {
                         STOCK.offhand = ItemStack::EMPTY;
-                        sfx::blip();
                     } else {
-                        sfx::blip();
+                        STOCK.offhand = left;
                     }
+                    sfx::blip();
                 }
             },
             Src::Grid(i) => {
@@ -1104,7 +1104,7 @@ fn triangle_stock_to_chest(slot_idx: usize) {
             return;
         }
         STOCK.slots[slot_idx] = ItemStack::EMPTY;
-        let left = inventory::add_stack_to_slots(&mut CHEST_INV[OPEN_IDX], st);
+        let left = inventory::add_stack_to_chest_slots(&mut CHEST_INV[OPEN_IDX], st);
         if !left.is_empty() {
             STOCK.slots[slot_idx] = left;
         }
@@ -1167,6 +1167,88 @@ pub fn chest_input(idx: usize, pad: ButtonState, previous: ButtonState) {
 }
 
 // -- furnace input / draw ---------------------------------------------------------------
+
+/// Quick-move (Triangle) a player stack into the open furnace: smeltable
+/// stacks fill the input slot up to 64, otherwise fuel stacks load the fuel
+/// slot (matching the hand deposit rules).
+#[inline(never)]
+#[optimize(size)]
+fn furnace_quick_in(slot_idx: usize) {
+    unsafe {
+        let st = STOCK.slots[slot_idx];
+        if st.is_empty() {
+            return;
+        }
+        if crate::smelt_result(st.item) != AIR {
+            let same = FURN_IN[OPEN_IDX] == st.item;
+            let cur = if same {
+                FURN_IN_N[OPEN_IDX]
+            } else if FURN_IN[OPEN_IDX] == AIR {
+                0
+            } else {
+                64
+            };
+            let room = 64u16.saturating_sub(cur);
+            if room > 0 {
+                let add = (st.count as u16).min(room) as u8;
+                FURN_IN[OPEN_IDX] = st.item;
+                FURN_IN_N[OPEN_IDX] = cur + add as u16;
+                let left = st.count - add;
+                if left == 0 {
+                    STOCK.slots[slot_idx] = ItemStack::EMPTY;
+                } else {
+                    STOCK.slots[slot_idx].count = left;
+                }
+                crate::mark_world_dirty();
+                sfx::blip();
+                return;
+            }
+        }
+        let f = fuel_smelts(st.item);
+        if f > 0 {
+            if FURN_FUEL[OPEN_IDX] == 0 || FURN_FUEL_KIND[OPEN_IDX] == st.item {
+                if FURN_FUEL[OPEN_IDX] == 0 {
+                    FURN_FUEL_KIND[OPEN_IDX] = st.item;
+                }
+                FURN_FUEL[OPEN_IDX] = FURN_FUEL[OPEN_IDX]
+                    .saturating_add(f.saturating_mul(st.count as u16));
+                STOCK.slots[slot_idx] = ItemStack::EMPTY;
+                crate::mark_world_dirty();
+            }
+        }
+        sfx::blip();
+    }
+}
+
+/// Quick-move the fuel slot back into the pack, returning whole fuel items
+/// (partial fuel rounds up to one, like taking it with Cross).
+#[inline(never)]
+#[optimize(size)]
+fn furnace_quick_fuel() {
+    unsafe {
+        let fuel = FURN_FUEL[OPEN_IDX];
+        if fuel == 0 {
+            return;
+        }
+        let kind = FURN_FUEL_KIND[OPEN_IDX];
+        let unit = fuel_smelts(kind).max(1);
+        let total = ((fuel as u32 + unit as u32 - 1) / unit as u32).min(64) as u16;
+        let left = STOCK.add_stack(ItemStack::new(kind, total as u8));
+        let placed = total.saturating_sub(left.count as u16);
+        if placed > 0 {
+            let used = placed.saturating_mul(unit);
+            if used >= fuel {
+                FURN_FUEL[OPEN_IDX] = 0;
+                FURN_FUEL_KIND[OPEN_IDX] = COAL_ORE;
+                FURN_PROG[OPEN_IDX] = 0;
+            } else {
+                FURN_FUEL[OPEN_IDX] = fuel - used;
+            }
+            crate::mark_world_dirty();
+        }
+        sfx::blip();
+    }
+}
 
 #[inline(never)]
 #[optimize(size)]
@@ -1237,6 +1319,8 @@ pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
                 } else {
                     deposit_fuel(true);
                 }
+            } else if pressed(button::TRIANGLE) {
+                furnace_quick_fuel();
             }
         }
         Src::FurnOut => {
@@ -1268,17 +1352,17 @@ pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
             }
             if pressed(button::TRIANGLE) {
                 match src {
-                    Src::Stock(i) => triangle_storage(i),
+                    Src::Stock(i) => furnace_quick_in(i),
                     Src::FurnIn => {
                         let st = get_src(Src::FurnIn);
                         if !st.is_empty() {
                             let left = unsafe { STOCK.add_stack(st) };
                             if left.is_empty() {
                                 set_src(Src::FurnIn, ItemStack::EMPTY);
-                                sfx::blip();
                             } else {
-                                sfx::blip();
+                                set_src(Src::FurnIn, left);
                             }
+                            sfx::blip();
                         }
                     }
                     _ => {}
@@ -1573,11 +1657,15 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
         };
         let mut cx = 0;
         while cx < COLS {
-            let src = furn_loc(cx, cy);
-            let x = GRID_X + cx as i16 * SLOT;
-            draw_slot_at(font, x, y, src, creative);
-            if cx == unsafe { CUR_X } && cy == unsafe { CUR_Y } && src.is_some() {
-                draw_cursor_at(x, y);
+            // The top row only has the three furnace slots (input, fuel,
+            // output); the other columns are dead navigation cells, not slots.
+            if cy != 0 || cx == 2 || cx == 4 || cx == 6 {
+                let src = furn_loc(cx, cy);
+                let x = GRID_X + cx as i16 * SLOT;
+                draw_slot_at(font, x, y, src, creative);
+                if cx == unsafe { CUR_X } && cy == unsafe { CUR_Y } && src.is_some() {
+                    draw_cursor_at(x, y);
+                }
             }
             cx += 1;
         }
