@@ -388,6 +388,7 @@ pub fn add_stack_to_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> Item
 /// [`CHEST_STACK`] before using empty slots. Unlike [`add_stack_to_slots`],
 /// which caps stackable items at the normal 64 player stack, this uses the
 /// chest's 127-item capacity for matching slots.
+#[inline(never)]
 #[cfg_attr(not(test), optimize(size))]
 pub fn add_stack_to_chest_slots(slots: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
     if stack.is_empty() {
