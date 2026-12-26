@@ -426,7 +426,10 @@ pub fn face_tile(block: u8, dir: usize) -> u8 {
             2 | 3 => tex::T_CRAFT_TOP,
             _ => tex::T_CRAFT_SIDE,
         },
-        FURNACE => tex::T_STONE,
+        FURNACE => match dir {
+            2 | 3 => tex::T_STONE,
+            _ => tex::T_FURNACE,
+        },
         JUKEBOX => match dir {
             2 | 3 => tex::T_PLANK,
             _ => tex::T_JUKEBOX,
