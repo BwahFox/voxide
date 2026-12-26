@@ -23,7 +23,10 @@ New in v1.1.3 (playtest fixes):
   into an empty chest/furnace slot with the `PLACE/ONE` prompt.
 - Chests hold double stacks of up to 127 items per slot and up to 24 chests can
   stand in a world (~3x the old total capacity, same v26 record layout); taking
-  fills a normal 64 stack and leaves the remainder.
+  fills a normal 64 stack and leaves the remainder, and Triangle quick move
+  tops up matching chest stacks to 127 and fills a furnace input/fuel slot.
+- Placed furnaces use the furnace hotbar art on their side faces (stone top and
+  bottom) instead of plain stone.
 - Full movement-stick throw now saturates at 100 centred counts so joystick
   walking/sprinting matches D-pad speed; recorded demos encode the same radius.
 - Demo recording pause determinism: pause frames and pause open/close frames no
