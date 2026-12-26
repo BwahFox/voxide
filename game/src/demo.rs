@@ -391,7 +391,27 @@ impl FrameState {
         look_dz: i16,
         sim_n: u32,
     ) -> FrameState {
-        let l = scale_stick(left_x, left_y, move_dz);
+        Self::from_raw_sticks_outer(
+            buttons, left_x, left_y, right_x, right_y, move_dz, 127, look_dz, sim_n,
+        )
+    }
+
+    /// As [`from_raw_sticks`](Self::from_raw_sticks), with a separate outer
+    /// saturation radius for the movement stick (live gameplay maps a full
+    /// throw to full speed at the calibrated outer radius so a joystick's top
+    /// speed matches the D-pad).
+    pub fn from_raw_sticks_outer(
+        buttons: u16,
+        left_x: i16,
+        left_y: i16,
+        right_x: i16,
+        right_y: i16,
+        move_dz: i16,
+        move_outer: i16,
+        look_dz: i16,
+        sim_n: u32,
+    ) -> FrameState {
+        let l = scale_stick_outer(left_x, left_y, move_dz, move_outer);
         let r = scale_stick(right_x, right_y, look_dz);
         let (ld, ls) = encode_stick(l.0, l.1);
         let (rd, rs) = encode_stick(r.0, r.1);
@@ -460,13 +480,21 @@ fn isqrt_u32(mut value: u32) -> u32 {
 /// `Deadzone::new(deadzone).scaled`). Inputs and outputs are centred counts.
 #[inline]
 pub fn scale_stick(x: i16, y: i16, deadzone: i16) -> (i16, i16) {
+    scale_stick_outer(x, y, deadzone, 127)
+}
+
+/// [`scale_stick`] with the outer full-scale radius `outer` (mirrors
+/// `Deadzone::new(deadzone).with_outer(outer).scaled`), so a shorter stick
+/// throw or an off-centre calibration still reaches 127 at a full push.
+#[inline]
+pub fn scale_stick_outer(x: i16, y: i16, deadzone: i16, outer: i16) -> (i16, i16) {
     let inner = if deadzone < 0 { 0 } else { deadzone as i32 };
     let (fx, fy) = (x as i32, y as i32);
     let magnitude = isqrt_u32((fx * fx + fy * fy) as u32) as i32;
     if magnitude <= inner {
         return (0, 0);
     }
-    let span = (127 - inner).max(1);
+    let span = (outer as i32 - inner).max(1);
     let scaled = (((magnitude - inner) * 127) / span).min(127);
     (
         ((fx * scaled) / magnitude) as i16,

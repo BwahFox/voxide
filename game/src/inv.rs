@@ -148,7 +148,7 @@ fn slot_prompt(font: &FontAtlas) {
     let text = if unsafe { CARRY.is_empty() } {
         "X TAKE  [] HALF  /\\ QUICK  O BACK"
     } else {
-        "X TAKE  [] HALF  /\\ QUICK  O DROP"
+        "X PLACE [] ONE   /\\ QUICK  O DROP"
     };
     prompt_line(font, text);
 }
@@ -317,11 +317,23 @@ fn cross_slot(src: Src) {
     let carry = unsafe { CARRY };
     if carry.is_empty() {
         if !slot.is_empty() {
-            unsafe {
-                CARRY = slot;
-                CARRY_FROM = src;
+            if matches!(src, Src::Chest(_)) && slot.count > inventory::MAX_STACK {
+                // Split a double stack: hand gets one normal 64 stack, the
+                // remainder stays in the chest slot.
+                let take = ItemStack::new(slot.item, inventory::MAX_STACK);
+                slot.count -= inventory::MAX_STACK;
+                set_src(src, slot);
+                unsafe {
+                    CARRY = take;
+                    CARRY_FROM = src;
+                }
+            } else {
+                unsafe {
+                    CARRY = slot;
+                    CARRY_FROM = src;
+                }
+                set_src(src, ItemStack::EMPTY);
             }
-            set_src(src, ItemStack::EMPTY);
             sfx::blip();
         }
         return;
@@ -330,13 +342,27 @@ fn cross_slot(src: Src) {
         set_src(src, carry);
         clear_carry();
     } else if slot.matches(&carry) && inventory::item_max_stack(slot.item) > 1 {
-        let left = slot.add_count(carry.count as u16) as u8;
-        set_src(src, slot);
-        if left == 0 {
-            clear_carry();
+        let cap = if matches!(src, Src::Chest(_)) {
+            inventory::CHEST_STACK
         } else {
-            unsafe { CARRY.count = left };
+            inventory::MAX_STACK
+        };
+        let room = (cap as u16).saturating_sub(slot.count as u16);
+        let add = (carry.count as u16).min(room) as u8;
+        if add > 0 {
+            slot.count += add;
+            set_src(src, slot);
+            if add == carry.count {
+                clear_carry();
+            } else {
+                unsafe { CARRY.count -= add };
+            }
         }
+    } else if matches!(src, Src::Chest(_)) && slot.count > inventory::MAX_STACK {
+        // A big chest stack cannot be carried whole; merge or empty its
+        // neighbours first (a same-kind hand merged above).
+        sfx::blip();
+        return;
     } else {
         set_src(src, carry);
         unsafe {
@@ -354,7 +380,12 @@ fn square_slot(src: Src, one: bool) {
     let carry = unsafe { CARRY };
     if one {
         if !carry.is_empty() && (slot.is_empty() || slot.matches(&carry)) {
-            let max = inventory::item_max_stack(slot.item) as u16;
+            let item = if slot.is_empty() { carry.item } else { slot.item };
+            let max = if matches!(src, Src::Chest(_)) && inventory::item_max_stack(item) > 1 {
+                inventory::CHEST_STACK
+            } else {
+                inventory::item_max_stack(item)
+            } as u16;
             let room = max.saturating_sub(slot.count as u16);
             if room > 0 {
                 if slot.is_empty() {
@@ -675,9 +706,16 @@ fn deposit_fuel(one: bool) {
     if carry.is_empty() || !is_fuel(carry.item) {
         return;
     }
+    if unsafe { FURN_FUEL[OPEN_IDX] > 0 && FURN_FUEL_KIND[OPEN_IDX] != carry.item } {
+        sfx::blip();
+        return;
+    }
     let f = fuel_smelts(carry.item);
     let n = if one { 1 } else { carry.count as u16 };
     unsafe {
+        if FURN_FUEL[OPEN_IDX] == 0 {
+            FURN_FUEL_KIND[OPEN_IDX] = carry.item;
+        }
         FURN_FUEL[OPEN_IDX] = FURN_FUEL[OPEN_IDX].saturating_add(f.saturating_mul(n));
         let left = carry.count as u16 - n;
         if left == 0 {
@@ -685,6 +723,36 @@ fn deposit_fuel(one: bool) {
         } else {
             CARRY.count = left as u8;
         }
+    }
+    crate::mark_world_dirty();
+    sfx::blip();
+}
+
+/// Take the furnace's remaining fuel back into the hand as its fuel item.
+/// A partial item rounds up to one (so a single burning coal can always be
+/// recovered); `half` takes half the resulting stack rounded up.
+#[inline(never)]
+#[optimize(size)]
+fn withdraw_fuel(half: bool) {
+    unsafe {
+        let fuel = FURN_FUEL[OPEN_IDX];
+        if fuel == 0 {
+            return;
+        }
+        let kind = FURN_FUEL_KIND[OPEN_IDX];
+        let unit = fuel_smelts(kind).max(1);
+        let total = ((fuel as u32 + unit as u32 - 1) / unit as u32).min(64) as u16;
+        let take = if half { (total + 1) / 2 } else { total };
+        let taken_fuel = take.saturating_mul(unit);
+        if taken_fuel >= fuel {
+            FURN_FUEL[OPEN_IDX] = 0;
+            FURN_FUEL_KIND[OPEN_IDX] = COAL_ORE;
+            FURN_PROG[OPEN_IDX] = 0;
+        } else {
+            FURN_FUEL[OPEN_IDX] = fuel - taken_fuel;
+        }
+        CARRY = ItemStack::new(kind, take as u8);
+        CARRY_FROM = Src::FurnFuel;
     }
     crate::mark_world_dirty();
     sfx::blip();
@@ -1158,9 +1226,17 @@ pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
     match src {
         Src::FurnFuel => {
             if pressed(button::CROSS) {
-                deposit_fuel(false);
+                if unsafe { CARRY.is_empty() } {
+                    withdraw_fuel(false);
+                } else {
+                    deposit_fuel(false);
+                }
             } else if pressed(button::SQUARE) {
-                deposit_fuel(true);
+                if unsafe { CARRY.is_empty() } {
+                    withdraw_fuel(true);
+                } else {
+                    deposit_fuel(true);
+                }
             }
         }
         Src::FurnOut => {
@@ -1232,11 +1308,17 @@ fn draw_slot_at(font: &FontAtlas, x: i16, y: i16, src: Option<Src>, creative: bo
             draw_icon(x + 1, y + 1, item, 128);
         }
         Src::FurnFuel => {
-            // fuel is stored as burn units, not a stack; draw coal only while
-            // some fuel remains so the slot reads as loaded.
+            // Fuel is stored as half-smelt burn units, not a stack. Draw its
+            // item and the number of whole smelts still left on it (8 on one
+            // coal; 7 after one item).
             let fuel = unsafe { FURN_FUEL[OPEN_IDX] };
             if fuel > 0 {
-                draw_icon(x + 1, y + 1, COAL_ORE, 128);
+                let kind = unsafe { FURN_FUEL_KIND[OPEN_IDX] };
+                draw_icon(x + 1, y + 1, kind, 128);
+                let smelts = fuel / FUEL_PER_SMELT;
+                if smelts > 0 {
+                    draw_count(x, y, smelts);
+                }
             }
         }
         _ => {
@@ -1278,7 +1360,11 @@ fn cursor_item_name(page: u8) -> &'static str {
                 if k == AIR { "" } else { block_name(k) }
             }
             Some(Src::FurnFuel) => {
-                if FURN_FUEL[OPEN_IDX] > 0 { block_name(COAL_ORE) } else { "" }
+                if FURN_FUEL[OPEN_IDX] > 0 {
+                    block_name(FURN_FUEL_KIND[OPEN_IDX])
+                } else {
+                    ""
+                }
             }
             Some(s) => {
                 let st = get_src(s);

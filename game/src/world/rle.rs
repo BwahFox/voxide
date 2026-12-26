@@ -18,12 +18,13 @@ use super::*;
 
 /// Average bytes per resident chunk. The largest chunk measured was 4,018
 /// bytes plus the 514-byte offset table kept alongside (48 generated chunks
-/// and 250 ring chunks from the train/unseen routes), so this leaves ~50%
-/// headroom for edits and for terrain rougher than the routes saw.
+/// and 250 ring chunks from the train/unseen routes), so 6,016 leaves ~50%
+/// headroom for edits and rougher terrain. (Trimmed from 6,144 to pay for the
+/// extra chest registry without growing the boot-overlay budget.)
 pub(super) const BLK_BUDGET: usize = if cfg!(feature = "ram-stress-blk") {
     3200
 } else {
-    6144
+    6016
 };
 const BLK_BYTES: usize = NCHUNKS * BLK_BUDGET;
 /// Slack given to a region beyond what it needs, so most edits grow in place.

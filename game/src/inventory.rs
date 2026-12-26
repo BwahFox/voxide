@@ -23,6 +23,10 @@ pub const MAIN_SLOTS: usize = 27;
 pub const INV_SLOTS: usize = HOTBAR_SLOTS + MAIN_SLOTS;
 pub const ARMOR_SLOTS: usize = 4;
 pub const CHEST_SLOTS: usize = 27;
+/// Chests pack a double standard stack in each slot (up to 127 items), keeping
+/// their 27-slot save record unchanged while doubling chest capacity. Taking
+/// into the normal 64-item inventory splits off a normal stack.
+pub const CHEST_STACK: u8 = 127;
 /// Old count-per-kind inventory id space (`BLOCK_KINDS`).
 pub const LEGACY_KINDS: usize = 128;
 
@@ -320,6 +324,24 @@ impl ItemStack {
             Self::with_durability(b[0], b[1], d)
         } else {
             Self::new(b[0], b[1])
+        }
+    }
+
+    /// Decode a chest slot's 4-byte record, preserving an over-64 stack up to
+    /// [`CHEST_STACK`] for stackable items.
+    #[cfg_attr(not(test), optimize(size))]
+    pub fn from_chest_bytes(b: [u8; 4]) -> Self {
+        let d = u16::from_le_bytes([b[2], b[3]]);
+        if b[0] == AIR || b[1] == 0 || !is_valid_item(b[0]) {
+            Self::EMPTY
+        } else if item_is_durable(b[0]) {
+            Self::with_durability(b[0], b[1], d)
+        } else {
+            Self {
+                item: b[0],
+                count: b[1].min(CHEST_STACK),
+                durability: 0,
+            }
         }
     }
 }
@@ -665,7 +687,13 @@ pub fn read_chest_slots(buf: &[u8]) -> Option<[ItemStack; CHEST_SLOTS]> {
     let mut slots = [ItemStack::EMPTY; CHEST_SLOTS];
     let mut i = 0usize;
     while i < CHEST_SLOTS {
-        slots[i] = get_stack(buf, i * SLOT_RECORD_BYTES);
+        let at = i * SLOT_RECORD_BYTES;
+        slots[i] = ItemStack::from_chest_bytes([
+            buf[at],
+            buf[at + 1],
+            buf[at + 2],
+            buf[at + 3],
+        ]);
         i += 1;
     }
     Some(slots)
@@ -1153,6 +1181,26 @@ mod tests {
         assert!(write_chest_slots(&chest, &mut cbuf));
         assert_eq!(read_chest_slots(&cbuf), Some(chest));
         assert!(read_chest_slots(&cbuf[..CHEST_SLOTS_BYTES - 1]).is_none());
+    }
+
+    #[test]
+    fn chest_slots_keep_double_stacks_while_player_slots_cap_at_64() {
+        let big = ItemStack {
+            item: 16,
+            count: CHEST_STACK,
+            durability: 0,
+        };
+        assert_eq!(ItemStack::from_chest_bytes(big.to_bytes()), big);
+        assert_eq!(ItemStack::from_bytes(big.to_bytes()).count, MAX_STACK);
+        let mut chest = [ItemStack::EMPTY; CHEST_SLOTS];
+        chest[0] = big;
+        let mut buf = [0u8; CHEST_SLOTS_BYTES];
+        assert!(write_chest_slots(&chest, &mut buf));
+        assert_eq!(read_chest_slots(&buf).unwrap()[0].count, CHEST_STACK);
+        assert_eq!(
+            ItemStack::from_chest_bytes([16, 255, 0, 0]).count,
+            CHEST_STACK
+        );
     }
 
     #[test]

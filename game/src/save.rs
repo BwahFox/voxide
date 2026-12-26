@@ -18,8 +18,9 @@ use crate::inventory::{
 };
 use crate::{
     Player, AIR, BLOCK_KINDS, CHEST, CHEST_D, CHEST_INV, CHEST_USED, CHEST_X, CHEST_Y, CHEST_Z,
-    EDITS, FURNACE, FURN_D, FURN_FUEL, FURN_IN, FURN_IN_N, FURN_OUT, FURN_OUT_N, FURN_PROG,
-    FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS, MAX_EDITS, MAX_FURNACES, STOCK,
+    COAL_ORE, EDITS, FURNACE, FURN_D, FURN_FUEL, FURN_FUEL_KIND, FURN_IN, FURN_IN_N, FURN_OUT,
+    FURN_OUT_N, FURN_PROG, FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS, MAX_EDITS,
+    MAX_FURNACES, STOCK,
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
 use psx_mc::{
@@ -803,9 +804,22 @@ fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
 const fn furn_rec(l: Layout) -> usize {
     l.pos + 10
 }
+// Slot chests are fixed 116-byte records (position + 27 stacks); the v24
+// compatibility window can still read a 16-chest packed save of up to 280 B
+// each. Budget the larger of the two so doubling MAX_CHESTS does not grow BUF
+// or the card-job queue while old saves still fit.
+const LEGACY_MAX_CHESTS: usize = 16;
+const SLOT_CHEST_BYTES: usize =
+    MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES);
+const LEGACY_CHEST_BYTES: usize =
+    LEGACY_MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS);
 const MAX_PAYLOAD: usize =
     CUR.hdr
-        + MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS)
+        + if SLOT_CHEST_BYTES > LEGACY_CHEST_BYTES {
+            SLOT_CHEST_BYTES
+        } else {
+            LEGACY_CHEST_BYTES
+        }
         + MAX_FURNACES * furn_rec(CUR)
         + crate::edits::CARD_MAX
         + crate::sign::SAVE_MAX;
@@ -1004,7 +1018,9 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
                 put_i16(buf, off + 2, FURN_Y[i] as i16);
                 put_i16(buf, off + 4, FURN_Z[i] as i16);
                 buf[off + 6] = FURN_D[i];
-                buf[off + 7] = 0;
+                // Reserved pad byte now carries the fuel item (0 in older
+                // saves reads back as coal); the record size/layout is unchanged.
+                buf[off + 7] = FURN_FUEL_KIND[i];
                 let o = off + CUR.pos;
                 buf[o] = FURN_IN[i];
                 buf[o + 1] = FURN_OUT[i];
@@ -2040,6 +2056,12 @@ fn read_contents(buf: &[u8], l: Layout) {
             FURN_OUT[i] = kind(buf[o + 1]);
             FURN_IN_N[i] = get_u16(buf, o + 2);
             FURN_FUEL[i] = get_u16(buf, o + 4);
+            let fk = buf[off + 7];
+            FURN_FUEL_KIND[i] = if fk == crate::WOOD || fk == crate::PLANK {
+                fk
+            } else {
+                COAL_ORE
+            };
             FURN_OUT_N[i] = get_u16(buf, o + 6);
             FURN_PROG[i] = get_u16(buf, o + 8);
         }

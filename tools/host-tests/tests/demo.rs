@@ -85,6 +85,17 @@ fn stick_codec_round_trips_and_scales_like_psx_pad() {
             assert_eq!(ours, theirs, "dz {dz} raw {x},{y}");
         }
     }
+    // Movement sticks saturate at a shorter outer radius so a full throw
+    // reaches D-pad speed even on a pad that cannot hit 127 counts.
+    for &(outer, x, y) in &[(100i16, 100i16, 0i16), (100, 0, -100), (100, -100, 0), (80, 80, 0)] {
+        let ours = scale_stick_outer(x, y, 60, outer);
+        let theirs = psx_pad::Deadzone::new(60)
+            .with_outer(outer)
+            .scaled(x, y)
+            .map_or((0, 0), |p| p);
+        assert_eq!(ours, theirs, "outer {outer} raw {x},{y}");
+        assert_eq!(ours.1.abs().max(ours.0.abs()), 127);
+    }
 }
 
 #[test]
