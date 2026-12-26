@@ -29,6 +29,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.0 (v26 sloped-rail states + minecart slope physics, auto-shaping, PGO layout refresh) | 15,464 B (5,384 B boot-overlay headroom; diagnostic receipts disc also links) |
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
+| Unreleased 1.1.2 playtest fixes (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism) | 2,728 B (`psoxide-pgo ram`; 840 B boot-overlay headroom; cache/inline gates pass) |
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
@@ -156,6 +157,18 @@ face scratch, which is empty while a mesh sets its lighting up. Far-LOD chunks a
 Not stopped by walls: lava, fire and lumistone (their light still goes through blocks, within their
 own chunk), and the light the mob-spawn rule sees (main.rs `block_light`, taxicab). Leaves, glass and
 water let light through without dimming it (Java dims leaves and water one and two levels more).
+
+## Chests and block storage (unreleased 1.1.2 fixes)
+
+A world holds up to 24 chests (was 16), each with its 27 real stack slots; a
+chest slot stores up to 127 stackable items (`CHEST_STACK`, a double stack),
+and taking fills the hand with a normal 64 stack and leaves the rest in the
+slot. Total per-world chest capacity rises from 16 x 27 x 64 = 27,648 items to
+24 x 27 x 127 = 82,296 items (~3x) with the VOXS v26 chest record unchanged
+(still 27 x 4-byte stack records per chest). The per-chunk block-run arena
+budget was trimmed from 6,144 to 6,016 B (still ~50% over the 4,018 B largest
+measured chunk) to pay for the extra chest registry; the shipping link keeps
+its 2,728 B free RAM and 840 B boot-overlay headroom.
 
 ## Block states
 

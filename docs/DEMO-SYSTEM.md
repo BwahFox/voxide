@@ -589,6 +589,16 @@ stall playback:
   but still honors recorded START presses while a crafting/inventory/container
   menu is open: those frames close the menu during recording and are part of
   the input stream, so dropping them would leave playback stuck in the menu.
+  Every non-recorded recording frame (pause pages and the frames opening or
+  closing them) must also skip the frame's gameplay simulation, world ticks,
+  tutorial/swing update, bow reset and deterministic chunk-streaming call, just
+  as playback skips those frames entirely; otherwise pausing during a take can
+  change chunk residency or visual state on the recording but not the replay
+  (the opening-pause frame used to advance one extra streaming slice). Only
+  START stays latched across the pause so a still-held close press cannot
+  reopen the menu; other menu buttons use the normal recorded edge state on the
+  first recorded frame. RESET CHUNK is locked while recording like the other
+  simulation-changing pause actions.
 - **Card writes during recording:** not captured, but allowed by suspending or
   ending the recording as described under Recording pause and card actions
   below. Playback disables all card writes/format/delete/save paths and never
